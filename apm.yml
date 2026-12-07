@@ -1,0 +1,61 @@
+name: rever
+version: 0.1.0
+dependencies:
+  apm:
+    - git: longbridge/gpui-kit
+      ref: c9fbc41e6511c38f98579d2b9f778d3b6896142f
+      path: skills/gpui-kit
+    - git: longbridge/gpui-kit
+      ref: c9fbc41e6511c38f98579d2b9f778d3b6896142f
+      path: skills/gpui-kit-design-guides
+    - git: multica-ai/andrej-karpathy-skills
+      ref: 2c606141936f1eeef17fa3043a72095b4765b9c2
+      path: skills/karpathy-guidelines
+    - git: gastownhall/beads
+      ref: 22e91788612dfe46f9d3f2ca831aa1ced6602bb1
+      path: internal/templates/skills/beads
+    - git: alex-oleshkevich/skills
+      ref: 255de540f0ab6a59a15b8894f490aad1ea6335a7
+      path: plan-precision
+    - git: alex-oleshkevich/skills
+      ref: c39c467babfd8a6555f38a8d538396c759506dd5
+      path: guided-code-steps
+    - git: apollographql/skills
+      ref: 9dda1397730370aeb8df4ff8f2015c34c86b5003
+      path: skills/rust-best-practices
+    - git: mohitmishra786/low-level-dev-skills
+      ref: bdc58472fa9f309ed1b3f7d985a0d8e9bd8f4608
+      path: skills/rust/cargo-workflows
+    - git: mohitmishra786/low-level-dev-skills
+      ref: bdc58472fa9f309ed1b3f7d985a0d8e9bd8f4608
+      path: skills/rust/rust-debugging
+    - git: mohitmishra786/low-level-dev-skills
+      ref: bdc58472fa9f309ed1b3f7d985a0d8e9bd8f4608
+      path: skills/rust/rust-security
+    - git: mohitmishra786/low-level-dev-skills
+      ref: bdc58472fa9f309ed1b3f7d985a0d8e9bd8f4608
+      path: skills/rust/rust-profiling
+    - git: mohitmishra786/low-level-dev-skills
+      ref: bdc58472fa9f309ed1b3f7d985a0d8e9bd8f4608
+      path: skills/rust/rust-build-times
+    - git: mohitmishra786/low-level-dev-skills
+      ref: bdc58472fa9f309ed1b3f7d985a0d8e9bd8f4608
+      path: skills/profilers/flamegraphs
+    - git: geoffjay/claude-plugins
+      ref: 0ab5ae1b22bf5b9f9c1a1c458304cb7b1bb1034a
+      path: plugins/rust-tokio-expert/skills/tokio-patterns
+    - git: geoffjay/claude-plugins
+      ref: 0ab5ae1b22bf5b9f9c1a1c458304cb7b1bb1034a
+      path: plugins/rust-tokio-expert/skills/tokio-troubleshooting
+    - git: trailofbits/skills
+      ref: 2be6433b39e009cd2b6fd3be1895f6b1faa5af9a
+      path: plugins/rust-review/skills/rust-review
+    - git: trailofbits/skills
+      ref: 2be6433b39e009cd2b6fd3be1895f6b1faa5af9a
+      path: plugins/sharp-edges/skills/sharp-edges
+    - git: trailofbits/skills
+      ref: 2be6433b39e009cd2b6fd3be1895f6b1faa5af9a
+      path: plugins/property-based-testing/skills/property-based-testing
+    - git: trailofbits/skills
+      ref: 2be6433b39e009cd2b6fd3be1895f6b1faa5af9a
+      path: plugins/mutation-testing/skills/mutation-testing

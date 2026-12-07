@@ -1,0 +1,313 @@
+# rever: architecture
+
+The core is an Elm-style loop with no UI dependency. The UI and the assistant talk to it through messages, and the GUI is gpui with gpui-component, brought in through `gpui-kit`. PLAN.md §4 points here. Crate versions were checked on crates.io on 2026-12-07 (docs/research/crates.md).
+
+## 1. Shape
+
+```
+  gpui UI           ACP agent           MCP tool call
+     │ UiMsg           │ AgentEvent         │ McpRequest
+     ▼                 └─────────┬──────────┘
+  ui channel              results channel (bounded)
+     └────────┬──────────────────┘
+              ▼   biased: UI first
+     ┌─────────────────────────┐
+     │ update(&mut State, Msg) │   pure, one task
+     │        → Vec<Effect>    │
+     └─────┬─────────────┬─────┘
+           │             ▼
+           │      effect runner      git, ssh, http, store, agent, MCP
+           │      (tokio tasks)  ── results come back as Msg
+           ▼
+  watch<Arc<State>> ──► gpui: one ReviewModel entity ──► views
+```
+
+Rules:
+
+1. **`rever-core` has no UI dependency.** CI fails if it pulls in gpui. A text-mode (TUI) frontend could be added later on the same `Core` interface; nothing is built for it now.
+2. **Everything that changes domain state is a message.** The UI, the ACP agent and MCP tool calls all send `Msg`s. `update` is the only code that changes `State`.
+3. **`update` does no I/O.** It returns `Effect`s; the effect runner performs them on tokio and turns each result into a `Msg`. Replies to MCP calls are effects too.
+4. **The UI only sends and observes.** `Core::send` returns nothing. Results, including "posting", "failed" and "offline", come back as state, so every in-flight and error state has to exist in `State` and on screen.
+5. **Presentation state stays in gpui.** Cursor, scroll, folds, text being typed, hover and selection live in gpui entities (mostly gpui-component's `DiffState`). The test: if it matters after a restart or to the agent, it is domain state.
+
+## 2. Crates
+
+| Crate | Kind | Contents |
+|---|---|---|
+| `rever-model` | lib, pure | `Msg`, `UiMsg`, `State`, `Effect`, `update`, the settings schema, re-anchoring. No tokio, files, processes, network, clock or gpui |
+| `rever-core` | lib, no UI | `Core`, the runtime thread and the effect runner: git and ssh, forges, state files, agents and MCP, terminals, keyring, settings files, highlighting |
+| `rever-ui` | lib, gpui | generic widgets on `gpui-kit` with no rever types: window shell with three resizable, collapsible panels, title bar, status bar, panel header, icon button, menus and popovers, empty state, shortcut sheet, settings scaffold, chat transcript and composer, terminal view, the theme. Starts in E2 |
+| `rever` | bin, GUI subsystem on Windows | the app: maps `State` to `rever-ui` widgets and `Diff`; one main window and the settings window |
+| `rever-cli` | bin, console | `askpass` (git's `GIT_ASKPASS`) and `mcp` (a stdio bridge to the core's MCP server on `127.0.0.1`). Both are driven over stdio, which a Windows GUI-subsystem binary can't offer |
+| `rever-testkit` | dev-only | fixture repo builder, stress fixture, fake ACP agent, recorded forge responses |
+
+`rever-model` never depends on `rever-core`, and `rever-ui` on neither. Split further only when compile times call for it. One process runs one `Core`.
+
+## 3. The core
+
+### Interface
+
+```rust
+pub struct Core;                                       // Clone + Send + Sync handle
+
+impl Core {
+    pub fn start(config: CoreConfig) -> Result<Core, StartError>;   // CoreConfig::from_platform() for the real dirs
+    pub fn send(&self, msg: UiMsg);
+    pub fn state(&self) -> watch::Receiver<Arc<State>>;
+    pub fn shutdown(&self);                            // finishes queued settings writes, joins the thread
+}
+```
+
+- `start` spawns an OS thread that owns a small tokio runtime, the `update` task and the effect runner, takes `rever.lock` and loads settings, and returns at once. If another rever holds the lock, `start` returns an error and the binary exits saying so. `shutdown` stops the tasks and joins that thread; the runtime is never dropped from inside an async context.
+- `send` never blocks and never fails. `UiMsg`s go on their own unbounded channel, which `update` polls first; a person can't flood it. If the core has stopped, the message is dropped and `State::core` already says so.
+- Effect results go on a bounded channel that effect tasks `await`, so a noisy agent waits instead of growing memory.
+- `state()` works on any executor (`tokio::sync::watch`). A slow reader skips intermediate states; it never sees a stale one. E0 tests `state()` and `shutdown()` from gpui's `TestAppContext`.
+
+### Messages, state, effects
+
+```rust
+pub enum Msg {
+    Ui(UiMsg),
+    Git(JobId, Result<GitOutput, GitError>),
+    Forge(JobId, Result<ForgeReply, ForgeError>),
+    Store(JobId, Result<StoreReply, StoreError>),
+    Agent(ChatId, AgentEvent),                                // tokens coalesced in the agent task
+    Mcp(McpReqId, McpRequest),
+    Terminal(TerminalId, TerminalEvent),                      // title, bell, exit(code); never output bytes
+    Settings(Arc<Settings>),
+    Tick(Instant),
+}
+
+pub enum UiMsg {
+    OpenProject(Source), OpenReview(ProjectId, Target), CloseReview(ReviewId), Refresh(ReviewId),
+    SaveDraft(ReviewId, DraftInput), DeleteDraft(ReviewId, DraftId), PostNow(ReviewId, DraftInput), DismissPost(ReviewId, PostId),
+    Reply(ReviewId, ThreadId, String, Publish), Resolve(ReviewId, ThreadId, bool),
+    MarkViewed(ReviewId, RepoPath, bool), Submit(ReviewId, Verdict, String), Export(ReviewId, PathBuf),
+    ComparePushes(ReviewId, PushIx, PushIx), ExpandFile(ReviewId, FileIx),
+    StartChat(ReviewId, AgentId), Prompt(ChatId, String, PromptContext), CancelPrompt(ChatId), RefreshAgentOptions(AgentId),
+    SetSetting(Scope, SettingKey, Value), ReloadSettings, DismissNotice(NoticeId), ClearCache,
+    OpenTerminal(ProjectId), TerminalInput(TerminalId, Bytes), ResizeTerminal(TerminalId, Size), CloseTerminal(TerminalId),
+}
+
+pub enum Effect {
+    Git(JobId, GitJob), Forge(JobId, ForgeCall), Store(JobId, StoreOp),
+    Agent(ChatId, AgentCall), McpReply(McpReqId, McpReply), Terminal(TerminalId, TerminalCall), Cancel(JobId),
+}
+
+pub struct State {
+    pub core: CoreStatus,                              // running, offline, stopping
+    pub settings: Arc<Settings>,
+    pub projects: Arc<[Project]>,
+    pub reviews: Arc<BTreeMap<ReviewId, Arc<Review>>>,
+    pub chats: Arc<BTreeMap<ChatId, Arc<Chat>>>,       // one per (review, agent)
+    pub agent_options: Arc<BTreeMap<AgentId, Arc<AgentOptions>>>, // cached, or the agent's start error
+    pub terminals: Arc<[Terminal]>,                    // terminal_id, project_id, title, running or exited(code), grid handle
+    pub notices: Arc<[Notice]>,                        // status-bar messages with ids, cleared by Tick or DismissNotice
+}
+
+pub struct Review {
+    pub source: Source, pub target: Target, pub mr_state: Option<MrState>, // open, draft, merged, closed
+    pub heads: Arc<[Push]>, pub base_sha: Sha, pub start_sha: Sha, pub head_sha: Sha, // start_sha differs from base only on GitLab
+    pub overview: Option<Arc<Overview>>,               // description, general threads, outdated threads
+    pub files: Arc<[Arc<FileDiff>]>,
+    pub threads: Arc<[Arc<Thread>]>, pub drafts: Arc<[Draft]>, pub viewed: Arc<HashMap<RepoPath, BlobSha>>,
+    pub load: Load,                                    // loading, ready, failed(error), stale(new head)
+    pub submit: SubmitState,                           // idle, sending, failed(error); disabled while offline
+    pub pending_review_id: Option<String>,             // GitHub pending review being filled, for resume
+    pub posting: Arc<[PendingPost]>,                   // comment-now and reply-now in flight, text kept on failure
+    pub caps: Capabilities,
+}
+
+pub enum Source { Local { path }, Ssh { host, path }, Forge { account_id, repo } }
+pub enum Target { WorkingTree, Branch { base, head }, Mr { number }, Commit { sha }, Range { from, to } }
+pub struct FileDiff { old_path, new_path, status, mode_change, kind /* text|binary|symlink|submodule|lfs */, hunks, patch: Arc<str>, full_context: bool, generated }
+pub enum Anchor { Line { path, side, start_line, end_line }, File { path }, Reply { thread_id }, General }
+pub struct Draft { draft_id, anchor: Anchor, body, anchor_head_sha, remote_id: Option<String>, outdated: bool }
+
+pub fn update(state: &mut State, msg: Msg) -> Vec<Effect>;
+```
+
+- **Every user-visible async state is a field.** `Load`, `SubmitState` and `posting` exist so the UI must draw loading, in-flight and failed states. A failed post keeps its text in `PendingPost`; the UI puts it back in the composer and sends `DismissPost`.
+- **Structural sharing.** `Arc` everywhere and `Arc<BTreeMap>` for the few reviews and chats, so publishing a new `Arc<State>` after a message copies a few pointers. Files that didn't change keep their `Arc<FileDiff>`, and the UI compares pointers to see what changed.
+- **Jobs are cancellable.** Each review owns its `JobId`s. `CloseReview`, or opening another target, emits `Effect::Cancel` for every job still running, and late results for unknown jobs are dropped in `update`.
+- **Time is a message.** `update` never reads a clock; `Tick` carries one. That keeps `update` deterministic in tests.
+- **MCP calls are answered from `State`** when it holds the answer, so the agent sees what the user sees. `read_file` for a revision or file not in `State` emits `Effect::Git`, and its result becomes `Effect::McpReply`. The reply channel stays in the effect runner, keyed by `McpReqId`.
+
+### Effect runner
+
+| Effect | Runs as | Notes |
+|---|---|---|
+| `Git` | local: `git` run directly, calls in parallel; ssh: one `ssh host sh -s` per batch | ssh batches send the script over stdin and read length-prefixed output blocks (PLAN §5). One spawn helper for every child process |
+| `Forge` | `reqwest` on the runtime | one `Http` client: auth, pagination, `ETag`, GraphQL `errors`, `Retry-After`, backoff |
+| `Store` | `spawn_blocking`: read one JSON file, or replace it atomically (`tempfile`, fsync, rename) | one file per review, project and agent; saves to the same file queue on its mutex, and the newest `State` is what gets written (D28) |
+| `Agent` | one task per ACP process (`agent-client-protocol`, v1) | tokens coalesced to one `Msg::Agent` per frame; the permission policy is applied here, before `update` sees anything. Remote agents start as `ssh host sh -s` with a start script on stdin (PLAN §7) |
+| MCP | `rmcp` server over `transport-async-rw` on a `127.0.0.1` TCP listener | the `rever-cli mcp` bridge connects and presents the session token; each tool call becomes `Msg::Mcp`, each answer an `Effect::McpReply` |
+| `Terminal` | `alacritty_terminal`'s PTY and event loop, one OS thread per tab | output goes into the tab's `Arc<FairMutex<Term>>` and bumps a per-tab frame counter the GUI watches; only title, bell and exit become `Msg::Terminal` |
+
+Settings: `toml_edit` reads and writes `settings.toml`, keeping comments; writes are atomic through `tempfile` in the same directory, after resolving a symlinked file. The GUI sends `ReloadSettings` when a window regains focus; changes arrive as `Msg::Settings`. No file watcher.
+
+Logs: `tracing-subscriber` with `tracing-appender`, daily files in the state directory (the data directory on macOS and Windows, where `etcetera` has no state directory), seven kept. A panic hook writes the panic and backtrace through `tracing`.
+
+## 4. The GUI
+
+### Window
+
+```
+┌ Root (gpui-component) ─────────────────────────────────────────────┐
+│ TitleBar   project ▾  /  target ▾                   Submit review 2 │
+├────────────┬────────────────────────────────────┬──────────────────┤
+│ Sidebar    │ ReviewPane                         │ AssistantPanel   │
+│ Explorer   │  Overview: description, threads    │  ChatView        │
+│ Changes    │  Diff (gpui-component)             │  (markdown)      │
+│ History    │   annotation ► ThreadView          │                  │
+│            │   annotation ► Composer            │  PromptInput     │
+│            ├────────────────────────────────────┤                  │
+│            │ TerminalPanel: TabBar, TerminalView│                  │
+├────────────┴────────────────────────────────────┴──────────────────┤
+│ StatusBar   notices · filters (whitespace hidden, viewed hidden)    │
+└─────────────────────────────────────────────────────────────────────┘
+ overlays: Picker · Palette · Submit popover · menus     own window: Settings
+```
+
+The three columns sit in `h_resizable`, and every panel collapses (D7). `DockArea` would add tabs and drag-docking that the design doesn't use. v1 has one main window.
+
+### Reuse map (gpui-kit 0.13: gpui-component, gpui-base, Lucide icons)
+
+| Region | Built from | What rever writes |
+|---|---|---|
+| Diff | `diff::Diff` and `DiffState`: unified and split, sticky file headers, file collapse, line-range selection events, `on_add_annotation` (the hover "+"), annotation slots, gutter markers, span highlights, word diff (`with_inline_unit`), folding unchanged lines, `next_change`, `scroll_to_file`, `scroll_to_line` | `ThreadView`, `Composer`, mapping drafts and threads to `DiffAnnotation`s, width-based split fallback, empty states |
+| Plain file view | `input` in read-only mode with the code font | Explorer's unchanged files |
+| Sidebar | `tree`, `list`, `tab` | Explorer, Changes and History (pushes, commits) |
+| Pickers, palette | `searchable_list`, `command` | MR, branch, file, thread and shortcut sources |
+| Markdown | `TextView` with `markdown_raw_html(false)`, `on_link_click` and `image_source` | showing the full URL before a link opens; refusing remote images |
+| Assistant | `MessageScroller` (virtualized transcript that follows the tail, with a jump-to-latest button), `Message` and `MessageGroup`, `TextViewState::push_str` for streamed markdown (stream fade set to zero, no decorative motion), `input` for the composer, `popover` for the agent, model and effort pickers in the composer bar | context chips, tool-call rows, "Draft comment", Stop |
+| Settings window | `setting::{Settings, SettingPage, SettingSection}` with bool, dropdown, number and string fields | User/Project scope switch, override reset, agent pages with Refresh |
+| Chrome | `title_bar`, `status_bar`, `popover`, `menu`, `kbd`, `tooltip` | the Submit popover with its draft list |
+| Theme | `Theme` | the mockup's oklch tokens converted to `Hsla` |
+
+Not used: `notification` (no toasts, D11), `dock`, the built-in syntax highlighter.
+
+### Who owns what
+
+```mermaid
+flowchart TD
+  C[Core: watch Arc&lt;State&gt;] --> W[Workspace]
+  W --> RM[ReviewModel entity]
+  RM -.observe.-> SB[Sidebar]
+  RM -.observe.-> RP[ReviewPane]
+  RP --> DS[DiffState entity]
+  RP --> TV[ThreadView entities]
+  RP --> CP[Composer entities]
+  W --> AM[ChatModel entity] -.observe.-> AP[AssistantPanel]
+  W --> TP[TerminalPanel] --> TE[TerminalView entities]
+  CP -->|Core::send| C
+  SB -->|scroll_to_file| DS
+```
+
+- `Workspace` holds the `Core` handle and one `cx.spawn` loop on `state()`. When a review's `Arc` changes it updates `ReviewModel`; views `cx.observe` that entity and never touch channels. `observe_window_activation` sends `Refresh` and `ReloadSettings`.
+- `ReviewPane` calls `DiffState::set_files` only when a target or head loads, because it replaces every file and resets scroll, selection and expanded context. On a new head it saves the scroll anchor first and restores it after. Threads, drafts, pending posts and collapse go through the calls that keep that state. E0 confirmed them: `set_mode`, `set_file_collapsed`, `set_all_files_collapsed`, `collapse_unchanged` and `expand_unchanged` keep scroll and selection, annotations are passed per render, and `set_context_lines` keeps scroll but clears expanded context.
+- Repaints are coalesced to one per frame; streamed agent tokens only re-render `AssistantPanel`.
+- `TerminalView` repaints when its tab's frame counter moves: it locks the grid only to copy the visible cells, batches same-style cells into one shaped run per row, and draws with the code font. Keys go out as `TerminalInput`; in its key context `Terminal` every key goes to the shell except Ctrl-Shift chords, ``Ctrl-` `` and `Ctrl-,` (on macOS every Cmd chord stays with the app, and the terminal keys are Control chords, since ``Cmd-` `` cycles windows).
+- The Overview is the first entry of the diff list when `Diff` has a leading slot that scrolls with it. E0 checks; without one, the Overview is its own view, opened from the Changes sidebar.
+
+### Feeding the diff
+
+```
+ git diff -U<whole file> (files that start expanded) ─┐
+ git diff -U3 (generated, lockfiles, > 5k changed)  ──┴► per-file patch ──► DiffFile::parse_with (background)
+ core: forge hunks decide which lines take comments; drafts re-anchor across heads
+ DiffState::with_syntax_highlighter(core highlight fn) ──► tree-sitter per hunk side, gpui background executor
+```
+
+- Files that start expanded get full-file context, and `with_context_lines(Some(3))` folds it, so expanding needs no second git call. Both sides of the file are in that patch, and a full-context patch is one hunk, so highlighting sees the whole file.
+- Files that start collapsed get `-U3`. Expanding one sends `ExpandFile`, which fetches its full-context patch and resets that file through `set_files` once.
+- Commentable lines come from the forge's own hunks; expanded context is read-only (PLAN D16).
+- Syntax colors go through `DiffState::with_syntax_highlighter`, which calls the core's pure `highlight(language, text)` once per hunk side off the main thread and caches the styles. The hook sees one hunk at a time, so a `-U3` hunk that starts inside a multi-line string or comment colors wrongly (E0: every line of such a hunk); full-context files are one hunk and color correctly. Span highlights are only for a few spans, such as search matches: `Diff` rebuilds their index on every render, and E0 measured 79 ms per frame when syntax colors went that way.
+- Split falls back to unified while the pane is narrower than the split minimum, and the toolbar shows the effective mode. Asking for split in a narrow pane hides the assistant panel when that makes room (PLAN §2.6).
+
+### Keys
+
+- gpui `actions!` in the `rever` namespace, with key contexts `Workspace`, `Sidebar`, `Diff`, `Composer`, `Reply`, `Chat`, `Picker`, `Terminal`.
+- `keymap.toml` holds one table per key context (`[Diff]`, `[Workspace]`), each entry a keystroke and an action name. rever parses it with `toml_edit`, builds each action by name (`cx.build_action`) and binds it with `KeyBinding::load`. The component's own `Diff` context keeps its scrolling and copy keys; rever adds `j k n p N P ] [ c s v u ?` on top.
+- The "single-key shortcuts" setting is user-only. Changing it clears and re-binds the keymap at once.
+
+## 5. Testing
+
+| Tier | Covers | How |
+|---|---|---|
+| `update` | every domain rule: drafts, comment now, submit and resume, outdated drafts, push compare, viewed marks, refresh, cancellation, MCP answers | pure tests: feed `Msg`s built in Rust, assert `State` and the returned `Effect`s. `proptest` for re-anchoring. No runtime |
+| Effect runner | git, parsers, forges, store, agents, MCP bridge | fixture repos, `httpmock` with recorded JSON, the fake ACP agent, a temp state directory, `insta` |
+| GUI | mapping state to annotations, focus, popovers, settings window, split fallback, empty states | gpui `TestAppContext` |
+| Performance | frame budget | the bench in PLAN §8 |
+
+## 6. Gates
+
+| Gate | Check |
+|---|---|
+| UI fence | `cargo tree -e normal` lists no `gpui` for `rever-core` and `rever-model`, and no `tokio` for `rever-model` |
+| Pure update | `rever-model` depends on nothing but `serde`; its `clippy.toml` bans files, processes, sockets, `Instant::now` and `SystemTime::now` |
+| UI never blocks | `clippy.toml` in `rever` bans `std::fs`, `std::process` and blocking network calls |
+| Licenses | `cargo deny check licenses bans advisories sources`. Allow-list: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, CC0-1.0, Unlicense, 0BSD, BSL-1.0. Exceptions, each with its reason: `cbindgen` and `option-ext` (MPL-2.0, run only at build time); `dwrote` (MPL-2.0, gpui's Windows font backend through zed-font-kit, shipped unmodified, its source available upstream). Unmaintained-crate advisories in the gpui stack get an `ignore` entry with a reason until gpui-kit moves. `cargo about` writes the notices file |
+| Tests | `cargo nextest run --workspace` on Linux, macOS, Windows |
+
+## 7. Crates
+
+| Concern | Choice | Version | License | Instead of |
+|---|---|---|---|---|
+| GUI | `gpui-kit`: gpui-component, gpui-base, the platform crates and Lucide icons, pinning `gpui-pre` | 0.13.0, `gpui-pre =0.3.16` | Apache-2.0 | `gpui-component` alone: no platform crate, so no window; official `gpui` 0.2.2: gpui-component doesn't build on it |
+| Elm loop | our own `update` in `rever-core` | — | — | `crux_core` 0.20: built for shells that perform the effects; `gpui_tea` 0.1: too young; `iced`: a different toolkit |
+| Collections | `Arc<BTreeMap>` and `Arc<[T]>` from std | — | — | `rpds`: structural sharing for maps that hold a handful of entries |
+| Runtime | `tokio`, owned by the core | ≥ 1.54.1 | MIT | `gpui_tokio`: not on crates.io, and unneeded |
+| Serialization | `serde`, `serde_json` | 1.0.229, ≥ 1.0.157 | MIT/Apache | — |
+| HTTP | `reqwest` with its default rustls (aws-lc-rs and the platform verifier), `json`, `stream`; custom CAs through `tls_certs_merge` | 0.13.5 | MIT/Apache | `octocrab`, `gitlab`: three auth, retry and error models over about 20 endpoints |
+| GitHub GraphQL | query strings and serde structs | — | — | `graphql_client`: codegen for about five queries |
+| Storage | JSON files through `serde_json`, replaced atomically with `tempfile` | — | — | `rusqlite`: a database for per-review documents nobody queries across (PLAN D28) |
+| Git | the system `git` CLI (≥ 2.40 here, ≥ 2.30 on remotes), paths as `bstr` | bstr 1.14 | MIT/Apache | `gix`: can't serve the ssh path (D5); `gix-attributes`: replaced by `check-attr --source` |
+| Highlighting | `tree-sitter`, `tree-sitter-highlight`, one crate per curated grammar (docs/research/crates.md lists the 23) | 0.27.2 | MIT | `tree-sitter-language-pack`: mixed grammar licenses behind one label |
+| Word diff | gpui-component's inline diff; `similar` for draft re-anchoring | similar 2.7 | Apache-2.0 | `similar` 3.2: a second copy next to gpui-component's 2.7 |
+| Agents | `agent-client-protocol` (v1, no `process` feature), `rmcp` (`server`, `transport-async-rw`) | 5.6.1, ≥ 3.12.1 | Apache-2.0 | — |
+| Terminal | `alacritty_terminal`, with its `tty` module for PTY and ConPTY | 0.26.0 | Apache-2.0 | `portable-pty` plus `vte`: two crates and our own grid, scrollback and selection; `wezterm-term`: not published on crates.io |
+| Escape sequences | `vte`, stripping control sequences from agent stderr and remote output | 0.15.0 | Apache-2.0/MIT | `strip-ansi-escapes`: pins a second `vte` |
+| Secrets | `keyring-core` with `zbus-secret-service-keyring-store` (`rt-tokio-crypto-rust`), `apple-native-keyring-store`, `windows-native-keyring-store`; `secrecy` | 1.1.0; 1.0.1, 1.0.3, 1.1.0; 0.10.3 | MIT/Apache | `keyring` 4: a sample wrapper over the same crates, per its README |
+| Settings | `toml_edit` (`serde`), `tempfile` for atomic writes | 0.25.21, 3.27.0 | MIT/Apache | `toml`: drops comments on write; `jsonc-parser`: settings are TOML (PLAN D29); `notify`: a watcher, replaced by re-reading on focus |
+| Commands | `which` for `PATHEXT` on Windows, `shlex` for `$EDITOR` with arguments | 8.0.7, 2.0.1 | MIT, MIT/Apache | — |
+| Fuzzy filter | `frizbee` | 0.13.0 | MIT | `fuzzy-matcher`: unmaintained since 2020; `nucleo-matcher`: MPL-2.0 |
+| Paths, time | `etcetera`, `jiff` | 0.11.0, 1.1.0 | MIT/Apache, MIT/Unlicense | `dirs`, `directories`: pull in `option-ext` (MPL-2.0) |
+| Errors, logs | `thiserror` (core), `anyhow` (binaries), `tracing`, `tracing-subscriber`, `tracing-appender` | 2.0, 1.0.105, 0.1, 0.3.23, 0.2.5 | MIT/Apache, MIT | `human-panic`, `sentry`: stderr reports, or data leaving the machine |
+| CLI helpers | `clap` | 4.6 | MIT/Apache | — |
+| Tests | `insta`, `proptest`, `httpmock` (with `record`), `tempfile`, `cargo-nextest` | 1.49, 1.12, 0.9, 3.27, 0.9 | MIT/Apache | `wiremock`, `mockito`: no recording |
+| License gates | `cargo-deny`, `cargo-about` | 0.22, 0.9 | MIT/Apache | — |
+| Packages | `cargo-packager` (build tool) | 0.11.8 | MIT/Apache | `cargo-bundle`: no `.dmg`, experimental MSI |
+
+## 8. Traps
+
+1. **Tokio code outside the runtime panics.** reqwest, `tokio::process` and timers need the core's reactor. GUI code must never call them; it sends a `UiMsg`. The UI clippy ban enforces most of this.
+2. **Child processes flash console windows on Windows.** Spawn every `git`, `ssh` and agent process with `CREATE_NO_WINDOW` (`creation_flags(0x0800_0000)`), in the one spawn helper in the effect runner. Resolve the program with `which` first: `Command` finds `.exe` but not `npx.cmd`.
+3. **`gpui-pre` is a snapshot published by gpui-component's maintainer**, not by Zed. `gpui-kit` pins it exactly; bump them together. There is no drop-in fallback: losing gpui-component means losing `Diff`, `input`, `TextView`, `tree`, `setting` and the rest, so a failed E0 means re-planning, not switching crates.
+4. **`diff::Diff` at our scale.** E0 on the stress fixture (2,000 files, a 50k-line file, a 20k-character line), Linux, headless: scroll p99 3.7 ms, jump 2.6 ms, composer typing 11.5 ms, peak RSS 829 MB. The unified/split switch takes about 105 ms inside `Diff` (`rebuild_at_anchor` and the relayout after it), growing with row count; accepted (PLAN D27). If a later release misses the frame budget, the fallback is our own `list`-based view over the same core.
+5. **`DiffState::set_files` resets the view.** It replaces every file and resets scroll, selection and expanded context. Call it only when a target or head loads, or when one collapsed file gets its full context.
+6. **Annotation height changes while typing.** The composer grows inside a virtualized list; M0 checks that the list re-measures only that item and that IME works inside an annotation.
+7. **Watch receivers drop intermediate states.** That's intended. Anything the user must see once, such as a failed submit, stays in `State` until the user acts on it; it is never a transient value that a skipped state could hide.
+8. **`update` must stay fast.** It runs on one task. Anything heavier than a few milliseconds, such as parsing a patch, is an effect, not work inside `update`.
+9. **Terminal output must not reach `update`.** A `yes` in a tab would flood the one `update` task and every `State` publish. Bytes stay in the effect runner's grid; the GUI holds the grid lock only while copying the visible cells. Shells run through `alacritty_terminal`'s `tty`, not the spawn helper; ConPTY opens no console window.
+10. **The remote agent's start script must end in `exec`.** POSIX `sh -s` stops reading stdin after the line it runs, so everything after the `exec` line belongs to the agent. Any output the script prints before `exec` corrupts the ACP stream.
+11. **GitHub's REST review endpoint rejects replies and file-level comments with 422.** Submit through GraphQL (PLAN §6). A REST reply needs the thread's root comment id.
+12. **Grammar licenses.** Every grammar crate and highlight query goes through `cargo deny` or the asset manifest. Fifteen grammar crates ship no license text and need a `clarify` entry for `cargo about`. nvim-treesitter queries use Neovim-only predicates; check each before copying.
+
+## 9. Decisions
+
+| # | Decision |
+|---|---|
+| A1 | Elm-style core: `Msg` in, `update` → `Effect`s, `watch<Arc<State>>` out. The UI, the ACP agent and MCP calls are all message sources |
+| A2 | Every in-flight and failed state is a `State` field; `Core::send` returns nothing |
+| A3 | Presentation state (cursor, scroll, folds, typing, hover) stays in gpui entities |
+| A4 | GUI on `gpui-kit` 0.13 / `gpui-pre =0.3.16`, with `diff::Diff` for the diff view; a `list`-based view is the M0 fallback for the diff only |
+| A5 | Crates: pure `rever-model`, `rever-core` with the runtime and no UI, generic `rever-ui` with no rever types, the `rever` app; `rever-cli` holds only `askpass` and `mcp` (§2) |
+| A6 | No TUI or headless frontend now; the `Core` interface leaves room for one |
+| A7 | License allow-list is permissive only (§6). MPL-2.0 stays out of anything that ships, which rules out `nucleo`, `cynic`, `imbl` and `dirs`; build-time-only tools and the unmodified `dwrote` in the gpui stack are listed exceptions |
+| A8 | Terminal output is the one stream outside `update`: the effect runner owns each PTY and its grid, the GUI reads the grid and repaints at most once per frame, and only tab lifecycle (open, title, exit) and keystrokes are messages |
+| A9 | Two channels into `update`: unbounded for `UiMsg`, polled first; bounded for effect results, which wait when full |
+| A10 | MCP is an `rmcp` server on `127.0.0.1` with a session token, reached through `rever-cli mcp`; replies are `Effect::McpReply` |
+| A11 | The tokio runtime lives on its own OS thread, started by `Core::start` and joined by `shutdown` |
+| A12 | Rust 1.100.0, pinned in `rust-toolchain.toml`: gpui-kit 0.13 needs `str::trim_prefix`, stable since 1.100 |
+| A13 | Syntax colors reach `Diff` through `with_syntax_highlighter` with the core's pure `highlight` function, never as span highlights (E0) |

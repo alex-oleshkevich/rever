@@ -1,0 +1,80 @@
+---
+name: diff-view
+description: What gpui-component's `diff::Diff` and `DiffState` do in rever, measured in E0. Use before touching `ReviewPane` or the diff view, syntax colors, annotations (threads, drafts, the composer), file collapse, unified/split, context lines, scroll position, or the diff's frame time or memory.
+---
+
+# The diff view
+
+rever's diff is gpui-component 0.13's `diff::Diff`, kept after E0 (PLAN D27). The source is under
+`~/.cargo/registry/src/*/gpui-component-0.13.0/src/diff/` (`state.rs`, `mod.rs`,
+`presentation.rs`, `document.rs`); line numbers below are for 0.13.0, so grep again after a
+gpui-kit bump. Full evidence: `docs/research/e0-diff-findings.md` and
+`docs/research/e0-diff-followup-findings.md`.
+
+## What each call keeps
+
+| Call | Effect |
+|---|---|
+| `set_files` (state.rs:696) | resets everything: scroll, selection, expanded context, geometry, horizontal scroll. Call only when a target or head loads, or once when a collapsed file gets its full context; save the scroll anchor first and restore it after |
+| `set_mode`, `set_file_collapsed`, `set_files_collapsed`, `set_all_files_collapsed`, `collapse_unchanged`, `expand_unchanged` | keep scroll and selection (`rebuild_at_anchor`, state.rs:1559) |
+| `set_context_lines` (state.rs:748) | keeps scroll, clears expanded context |
+| `set_inline_unit` (word diff) | resets only the presentation |
+| annotations (`Diff::annotations`, mod.rs:364) | a render-time prop, not state: pass threads, drafts and the composer every render. `sync_annotations` remeasures only rows whose set changed, so a growing composer costs one row |
+| `scroll_to_file`, `scroll_to_line`, `next_change` | navigation; a jump costs about 2.6 ms p99 |
+
+There is no leading slot above the first file, so the Overview is its own view.
+
+## Syntax colors
+
+- Pass the core's pure `highlight` through `DiffState::with_syntax_highlighter` (state.rs:489), a
+  `Fn(&str language, &str text) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync`. Map each
+  `Kind` with `cx.theme().highlight_theme.style(name)`.
+- It runs on the background executor, once per hunk side, one file at a time, and caches the
+  result. The first paint shows uncolored rows; colors arrive as files finish.
+- Syntax colors never go through `span_highlights`: `Diff` rebuilds that index every render, which
+  cost about 75 ms per frame even with only seven files' spans, and 679 ms for the whole MR. Span
+  highlights are for a handful of spans, such as search matches.
+- A hunk that starts inside a multi-line string or block comment colors wrongly to the end of the
+  construct. Files that start expanded get a full-context patch, which is one hunk, so they color
+  correctly; `-U3` files can show it.
+- Lines over `syntax_max_line_length` (default 1000) stay uncolored, which keeps the 20,000-char
+  line cheap.
+- gpui-kit's own highlighter features are off; without our closure there is no color.
+
+## Costs on the stress fixture
+
+Linux, release, headless bench, 2,000 files with highlights and word diff on:
+
+| | Result | Budget (PLAN §8) |
+|---|---|---|
+| Scroll, whole fixture, p99 | 3.7 ms | ≤ 4.2 ms aim, ≤ 8.3 ms floor |
+| Composer typing, p99 | 14.9 ms | over the 8.3 ms floor: laying out the textarea and the visible page |
+| Unified/split switch | about 105 ms | accepted (D27) |
+| All colors done (real window) | about 8 s; first paint 0.25 s | about 8 s accepted; 100 ms on a typical MR |
+| Heap / RSS | 758 MB / 829 MB | ≤ 900 MB |
+
+- The switch is about 22 ms in `set_mode`'s rebuild plus about 70 ms laying the list out again in
+  the next frame (`keep_row_height_hint`, state.rs:1654). It scales with rows: 59 ms with 0 context
+  lines, 36 ms with every file collapsed. Any fix belongs upstream (bead rever-x87).
+- Colors take 8 s because tree-sitter parsing 35 MB is parser-bound. Memory is dominated by
+  `LineSpans` at about 167 B per span (386 MB): a custom highlighter stores a full
+  `HighlightStyle` per span. A typical MR's 3-line hunks are about ten times smaller.
+- Word diff is cheap (0.3 s for the whole fixture) and runs off the main thread.
+
+## Known gaps
+
+- The diff doesn't take keyboard focus when the window opens, so keys do nothing until it is
+  clicked (bead rever-dr6).
+- In split mode a row is clipped under the sticky file header (seen in the sandbox).
+- IME inside an annotation is unverified (bead rever-nmf).
+
+## Measuring a change
+
+A change to the diff, scrolling, highlighting or annotations comes with before and after numbers:
+
+- `just bench`: headless `TestAppContext`, CPU-side layout and paint only. Its load times include
+  the harness's own wait, so read colors-done from a real window.
+- A real window: `REVER_TIMINGS=1` prints first paint and highlight progress; run it per the
+  `live-run` skill.
+- Memory: `heaptrack` works here. `perf` and `samply` don't (`perf_event_paranoid=2`), so time
+  phases by splitting public calls.

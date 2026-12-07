@@ -1,0 +1,199 @@
+mod runtime;
+mod settings;
+
+use std::{
+    cell::RefCell,
+    fs::{File, OpenOptions, TryLockError, create_dir_all},
+    ops::Range,
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock},
+    thread::{self, JoinHandle},
+};
+
+use etcetera::{BaseStrategy, HomeDirError, choose_base_strategy};
+use rever_model::{Msg, update};
+use tokio::{
+    runtime::Builder,
+    sync::{mpsc, oneshot, watch},
+};
+use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
+
+pub use rever_model::{Notice, NoticeId, NoticeSource, Setting, Settings, State, Theme, UiMsg};
+
+const HIGHLIGHT_NAMES: [&str; 10] = [
+    "keyword", "function", "type", "string", "comment", "number", "constant", "property",
+    "operator", "variable",
+];
+const WORKER_THREADS: usize = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Keyword,
+    String,
+    Comment,
+    Type,
+    Function,
+    Number,
+    Other,
+}
+
+pub struct CoreConfig {
+    pub config_dir: PathBuf,
+    pub state_dir: PathBuf,
+}
+
+impl CoreConfig {
+    pub fn from_platform() -> Result<CoreConfig, StartError> {
+        let strategy = choose_base_strategy()?;
+        let state_dir = strategy.state_dir().unwrap_or_else(|| strategy.data_dir());
+        Ok(CoreConfig {
+            config_dir: strategy.config_dir().join("rever"),
+            state_dir: state_dir.join("rever"),
+        })
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    #[error("another rever is already running (lock held on {})", .0.display())]
+    AlreadyRunning(PathBuf),
+    #[error("no home directory")]
+    NoHome,
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+impl From<HomeDirError> for StartError {
+    fn from(_: HomeDirError) -> Self {
+        StartError::NoHome
+    }
+}
+
+pub struct Core {
+    ui: mpsc::UnboundedSender<UiMsg>,
+    state: watch::Receiver<Arc<State>>,
+    stop: Mutex<Option<oneshot::Sender<()>>>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Core {
+    pub fn start(config: CoreConfig) -> Result<Core, StartError> {
+        create_dir_all(&config.state_dir)?;
+        let lock_path = config.state_dir.join("rever.lock");
+        let lock = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Err(StartError::AlreadyRunning(lock_path)),
+            Err(TryLockError::Error(error)) => return Err(StartError::Io(error)),
+        }
+
+        let settings_path = config.config_dir.join("settings.toml");
+        let mut state = State::default();
+        let _ = update(&mut state, Msg::Settings(settings::load(&settings_path)));
+
+        let (state_tx, state_rx) = watch::channel(Arc::new(state.clone()));
+        let (ui_tx, ui_rx) = mpsc::unbounded_channel();
+        let (stop_tx, stop_rx) = oneshot::channel();
+        let runtime = Builder::new_multi_thread()
+            .worker_threads(WORKER_THREADS)
+            .build()?;
+        let thread = thread::Builder::new()
+            .name("rever-core".into())
+            .spawn(move || {
+                let _lock: File = lock;
+                runtime.block_on(runtime::run(state, state_tx, ui_rx, stop_rx, settings_path));
+            })?;
+        Ok(Core {
+            ui: ui_tx,
+            state: state_rx,
+            stop: Mutex::new(Some(stop_tx)),
+            thread: Mutex::new(Some(thread)),
+        })
+    }
+
+    pub fn send(&self, msg: UiMsg) {
+        self.ui.send(msg).ok();
+    }
+
+    pub fn state(&self) -> watch::Receiver<Arc<State>> {
+        self.state.clone()
+    }
+
+    pub fn shutdown(&self) {
+        if let Ok(mut stop) = self.stop.lock()
+            && let Some(stop) = stop.take()
+        {
+            stop.send(()).ok();
+        }
+        if let Ok(mut thread) = self.thread.lock()
+            && let Some(thread) = thread.take()
+        {
+            thread.join().ok();
+        }
+    }
+}
+
+fn rust_config() -> Option<&'static HighlightConfiguration> {
+    static CONFIG: OnceLock<Option<HighlightConfiguration>> = OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            let mut config = HighlightConfiguration::new(
+                tree_sitter_rust::LANGUAGE.into(),
+                "rust",
+                tree_sitter_rust::HIGHLIGHTS_QUERY,
+                "",
+                "",
+            )
+            .ok()?;
+            config.configure(&HIGHLIGHT_NAMES);
+            Some(config)
+        })
+        .as_ref()
+}
+
+fn kind(class: usize) -> Kind {
+    match HIGHLIGHT_NAMES[class] {
+        "keyword" => Kind::Keyword,
+        "function" => Kind::Function,
+        "type" => Kind::Type,
+        "string" => Kind::String,
+        "comment" => Kind::Comment,
+        "number" => Kind::Number,
+        _ => Kind::Other,
+    }
+}
+
+pub fn highlight(language: &str, text: &str) -> Vec<(Range<usize>, Kind)> {
+    thread_local! {
+        static HIGHLIGHTER: std::cell::RefCell<Highlighter> = RefCell::new(Highlighter::new());
+    }
+    let Some(config) = rust_config().filter(|_| language.eq_ignore_ascii_case("rust")) else {
+        return Vec::new();
+    };
+    HIGHLIGHTER.with_borrow_mut(|highlighter| {
+        let Ok(events) = highlighter.highlight(config, text.as_bytes(), None, None, |_| None)
+        else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut stack = Vec::new();
+        for event in events.flatten() {
+            match event {
+                HighlightEvent::HighlightStart(h) => stack.push(h.0),
+                HighlightEvent::HighlightEnd => {
+                    stack.pop();
+                }
+                HighlightEvent::Source { start, end } => {
+                    if let Some(&class) = stack.last() {
+                        out.push((start..end, kind(class)));
+                    }
+                }
+            }
+        }
+        out
+    })
+}

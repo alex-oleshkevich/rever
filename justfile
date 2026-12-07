@@ -1,0 +1,35 @@
+default:
+    @just --list
+
+install-skills:
+    uvx --from apm-cli==0.34.0 apm install --target claude,codex
+
+fmt:
+    cargo fmt --all
+
+lint:
+    cargo clippy --workspace --all-targets -- -D warnings
+
+test:
+    cargo test --workspace
+
+test-one crate test:
+    cargo test -p {{crate}} {{test}}
+
+lint-one crate:
+    cargo clippy -p {{crate}} --all-targets -- -D warnings
+
+run *args:
+    scripts/run.sh {{args}}
+
+spike:
+    cargo run --release -p rever --example spike
+
+bench:
+    scripts/bench.sh
+
+deny:
+    cargo deny check licenses bans advisories sources
+
+verify:
+    scripts/verify.sh

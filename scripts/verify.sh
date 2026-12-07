@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo deny check licenses bans advisories sources
+
+if cargo tree -e normal -p rever-core | grep -i gpui; then
+    echo "rever-core depends on gpui" >&2
+    exit 1
+fi
+
+if cargo tree -e normal -p rever-model | grep -i -E 'gpui|tokio'; then
+    echo "rever-model depends on gpui or tokio" >&2
+    exit 1
+fi

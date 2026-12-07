@@ -1,0 +1,96 @@
+---
+name: rever-ui
+description: How rever looks and behaves on screen, and the design decisions already made with the user. Use before designing, building or reviewing any visible surface (view, panel, popover, menu, empty or error state, label, color, shortcut), before editing `mockups/index.html` or `.impeccable.md`, and when judging a screenshot.
+---
+
+# rever UI
+
+rever is a native desktop app in Zed's manner. The first mockup read as a web dashboard, and the
+user's correction ("it is a desktop gui app, but you build a typical web app; reduce noise") is the
+bar every screen is held to: quiet chrome, the code loudest, keyboard for everything.
+
+## Sources of truth
+
+| What | Where |
+|---|---|
+| Users, personality, principles, anti-references | `.impeccable.md` |
+| Every surface, state and interaction, both themes | `mockups/index.html` |
+| Regions, menus, empty states, keymap, settings window | `PLAN.md` §3 |
+| Which gpui-kit component builds each region | `docs/architecture.md` §4, reuse map |
+| GPUI Kit's own design rules | `gpui-kit-design-guides` skill |
+| `Diff` internals, costs and gaps | `diff-view` skill |
+| Why a pattern was taken or refused | [references/review-patterns.md](references/review-patterns.md) |
+
+A visible change matches the mockup, or updates the mockup in the same change with the user's
+approval, checked in both themes. `PLAN.md`, `FEATURES.md` and the mockup never disagree. Editing
+and checking the mockup: [references/mockup.md](references/mockup.md).
+
+## Quiet by placement
+
+Removing a label never removes a feature; the feature moves to its desktop place.
+
+| Kind | Place |
+|---|---|
+| Actions on a line, file, commit or push | right-click menu (the lists are in `PLAN.md` §3) |
+| Every other command | the command palette; icon buttons name themselves in a tooltip |
+| Something that happened, a lasting filter (whitespace hidden, viewed hidden) | status-bar text, clickable to undo, gone when the state ends |
+| A choice tied to a button (Submit, pickers) | a popover anchored to it, no backdrop |
+| Configuration | the separate, non-modal settings window |
+
+The two counts on screen are the diff's +/− totals and the pending-draft count on Submit: a submit
+that publishes an unknown number of comments is a correctness risk, which beat the "no counts"
+rule. Any other count, tag or status needs the user's approval.
+
+## Contrast
+
+Every text and syntax token is at least 4.5:1, and field borders and focus rings at least 3:1, on
+every surface it can sit on, tints stacked as they stack on screen. Check after any token change:
+
+```bash
+python3 -I .claude/skills/rever-ui/scripts/contrast.py mockups/index.html
+```
+
+- Dim with a token, never with `opacity`: expanded context rows at `opacity: .7` fell to 3.1:1.
+- Tints stack. A comment token on an added word under the selection was 3.7:1 while each layer
+  alone passed; the script composites selection over word diff and cursor over line tints.
+- Field borders use `--line-strong`; `--line` (about 1.4:1) is for hairline separators only.
+  Placeholders use `--faint`.
+- The gpui `Theme` takes the mockup's oklch values converted to `Hsla`; a color change starts in the
+  mockup and passes the script first.
+
+## Measures
+
+Sizes come from the mockup's CSS, on the 4 px scale. Decided with the user: UI text 14 px, code
+13 px on 22 px rows; the "more air" pass raised chrome rows one step (tree 26, menus, palette and
+history 30); settings rows stay 44 px although a reviewer asked for 32.
+
+## Behavior decided so far
+
+- **A control never silently does nothing.** Split in a pane narrower than its minimum (760 px in
+  the mockup) hides the assistant panel when that makes room and says so in the status bar, with
+  the click there undoing it; if it still can't fit, the status bar says why. `u` switches away
+  from the mode on screen, not the stored one.
+- **The keyboard is first.** The diff line cursor is a 2 px accent bar beside a brighter line
+  number; a faint tint was invisible. A view that takes keys holds focus when it appears (the E0
+  window ignored keys until clicked, bead rever-dr6).
+- **Keys are the user's call.** Propose a new binding and wait. Submit review has no key, so a
+  slipped chord posts at most one comment (D26). Terminal keys stay on Control on macOS, where
+  ``Cmd-` `` cycles windows. Single-letter diff keys can be turned off. The `?` sheet groups keys
+  by context, so a key reused across contexts reads as intended.
+- **Drafts look unsent.** A pending draft has a "You · Pending" header with Edit and Delete always
+  visible; posted comments look posted.
+- **Viewed is explicit.** Only the toggle or `v` marks a file; scrolling past never does. `v`
+  collapses the file and jumps to the next unviewed one.
+- **Failure states are designed, not left out.** The first review scored 18/40, mostly for missing
+  offline, expired-token, head-moved, agent-crashed and loading states and for a blind submit. A
+  new surface lists its states before it is built (`states-first`).
+- **Long lines stay reachable**: the mockup wraps them, `Diff` scrolls sideways; either is fine,
+  clipping is not.
+- **Chat follows the common shape**: agent, model and effort pickers sit in the composer bar and
+  show the options the agent advertises; Send becomes Stop while it answers.
+
+## Judging a screen
+
+Judge the mockup in a browser and the app in the `live-run` sandbox, both themes, against the
+mockup and `.impeccable.md`, never against the code that drew it. For a second opinion, give a
+fresh reviewer the screenshots and `.impeccable.md`, not your conclusions.

@@ -1,0 +1,314 @@
+# rever features
+
+| Status | Meaning |
+|---|---|
+| 📋 | todo |
+| 🚧 | building |
+| ✅ | done |
+| ❌ | cancelled |
+
+Epics are listed in build order. Each delivers one usable piece and needs only the epics listed under **Needs**, all of which come earlier. Size is a rough guide: S is days, M about a week, L two to three weeks, XL a month or more. Design lives in [PLAN.md](PLAN.md), [docs/architecture.md](docs/architecture.md) and [mockups/index.html](mockups/index.html); PLAN §11 groups the epics into milestones. No code exists yet.
+
+## E0. gpui spike, go/no-go (L)
+
+Proves gpui-component's `Diff` and the toolchain before anything else is built. Creates the workspace and the `justfile`. Needs: nothing.
+
+- ✅ Render the stress fixture (2,000 files, a 50k-line file, a 20k-character line) in `diff::Diff`, unified and split, fed from a stub of core state through `watch`
+- ✅ Sticky file header, text selection, a composer annotation that grows while typing
+- 📋 IME input in the composer
+- ✅ Tree-sitter colors for both sides through `with_syntax_highlighter`, word diff on; memory and frame time measured (span highlights measured too, and rejected)
+- ✅ Confirm the `DiffState` calls that keep scroll and selection (annotations, highlights, collapse), whether word diff runs off the main thread, and whether `Diff` has a leading slot for the Overview
+- ✅ `state()` and `shutdown()` driven from `TestAppContext`
+- ✅ Frame-time bench on Linux
+- 📋 An unsigned build that starts on Windows
+- ❌ The macOS build and the git version Xcode ships: left out of E0
+- ✅ Go/no-go written into PLAN §13 (D27: go on Linux)
+
+## E1. Core loop and settings (M)
+
+The Elm-style core with nothing but settings in it. Needs: nothing.
+
+- 📋 `rever-model` with `Msg`, `State`, `Effect` and a pure `update`; `rever-core` with `Core::start`, `send`, `state`, `shutdown` and the runtime on its own thread
+- 📋 The UI channel polled first, a bounded results channel. Job cancellation lands with the first job (E5)
+- 📋 `rever.lock`: one rever per user; a second launch exits and says why
+- 📋 `settings.toml` read and written with comments kept, atomically, writes finished before exit; reload on request. Project values land with the scope switch (E4)
+- 📋 Status-bar notices as state: dismissed, or cleared when their cause is fixed. Timed notices land with their first user
+- 📋 The E0 diff spike moves to `just spike`; the app opens an empty window
+- 📋 Logs: daily files, seven kept; panics logged with their backtrace
+- 📋 Gates in `just verify`: no gpui in `rever-core`, clippy bans, `cargo deny` with the allow-list and its build-time exceptions. CI on three OSes waits for a remote
+
+## E2. App shell (S)
+
+A window that looks and behaves like the mockup, with no data. Needs: E0, E1.
+
+- 📋 Title bar with project and target pickers, Submit button, settings button, window controls
+- 📋 Three resizable, collapsible panels; sizes and collapsed state saved
+- 📋 Status bar with panel toggles and a place for notices and filters
+- 📋 Dark and light themes from the mockup's oklch tokens, every text at least 4.5:1
+- 📋 Zen mode (`Ctrl-K Z`)
+- 📋 First-launch empty state
+
+## E3. Commands and keys (S)
+
+The plumbing every later surface hangs its actions on. Needs: E2.
+
+- 📋 gpui actions with key contexts, loaded from `keymap.toml`
+- 📋 Command palette (`Ctrl-Shift-P`) with the actions that exist so far
+- 📋 `?` shortcut list
+- 📋 Single-key shortcuts setting (user only), re-binding at once
+- 📋 Right-click menu plumbing; each surface's menu lands with its epic
+
+## E4. Settings window (M)
+
+The separate, non-modal settings window. Needs: E2.
+
+- 📋 Own title bar, drag, falls behind the main window when that is clicked
+- 📋 User / project scope switch, search, pages from one settings registry in the core; project values in the state directory
+- 📋 Reset button wherever a project value overrides the user value
+- 📋 Appearance and Diff pages
+- 📋 Edit in settings.toml; settings re-read when a window regains focus
+
+## E5. Local changes (M)
+
+Open a local repository and pick what to review. Needs: E2.
+
+- 📋 Open a local repository from the project picker (Open folder…)
+- 📋 Targets: uncommitted changes with untracked files, branch against its base, one commit, a commit range; a repository with no commits
+- 📋 Branch picker from `git status --porcelain=v2` and `git for-each-ref`, base from `origin/HEAD`
+- 📋 git run directly, calls in parallel, each a job that closing the review or opening another target cancels; renames, modes, symlinks, submodules, LFS pointers, binary, CRLF
+- 📋 git log for History
+- 📋 `git` missing or older than 2.40 explained at startup
+- 📋 Windows: no console flashes (`CREATE_NO_WINDOW`), commands resolved through `PATHEXT`
+
+## E6. Diff view (L)
+
+Read a change comfortably. Needs: E3, E5.
+
+- 📋 Every file in one scrolling list, unified and split, sticky collapsible file headers
+- 📋 `set_files` only when a target loads; everything else through calls that keep the view
+- 📋 Word-level highlighting inside changed lines
+- 📋 Full context for files that start expanded, `-U3` for the rest with full context fetched on expand
+- 📋 Hide whitespace changes, shown in the status bar while on and clickable to undo
+- 📋 Split falls back to unified while the pane is too narrow
+- 📋 Generated files from `.gitattributes` start collapsed; lockfiles and huge files too
+- 📋 Placeholder rows for binary, submodule, LFS and symlink changes
+- 📋 Long lines cut at 2k characters with "show full line"
+- 📋 Right-click a line: Copy, Hide whitespace changes
+- 📋 Empty states: no uncommitted changes, no changed files
+
+## E7. Syntax highlighting (M)
+
+Correct colors, never in the way. Needs: E6.
+
+- 📋 The 23 curated, permissively licensed tree-sitter grammars and their queries, listed in the asset manifest
+- 📋 Both sides colored through `Diff`'s highlighter hook with the core's `highlight` function
+- 📋 Plain text first, colors within 100 ms
+
+## E8. Sidebar (M)
+
+Find your way around the change and the repository. Needs: E6.
+
+- 📋 Changes: changed files as a tree or a list
+- 📋 Explorer: the whole repository from `git ls-files` or `git ls-tree`, changed files colored, unchanged files open in a read-only plain file view
+- 📋 History: commits, checking commits sets the range
+- 📋 Active file follows the scroll position
+- 📋 Go to file (`Ctrl-P`)
+- 📋 Right-click a file: Mark viewed, Copy path, Tree/list; right-click a commit: Select all
+
+## E9. Viewed marks (S)
+
+Track what you've read. Needs: E8.
+
+- 📋 Viewed toggle in the file header and the sidebar, cleared when the file's blob changes; saved in the review's state file (the first state file, written atomically)
+- 📋 Marking a file viewed collapses it
+- 📋 `v` marks viewed and jumps to the next unviewed file
+- 📋 Hide viewed files, shown in the status bar while on; "Every file is viewed" when it hides them all
+
+## E10. Navigation and open in editor (S)
+
+Move through a review without the mouse, and jump to the code. Needs: E6.
+
+- 📋 `j` `k` lines, `n` `p` changes, `]` `[` files, across hunk and file boundaries
+- 📋 Visible cursor line
+- 📋 Open in editor (`Ctrl-O`, right-click): `$VISUAL` or Zed at the current file and line, `$EDITOR` split with `shlex`, for local and ssh sources
+
+## E11. Local drafts and export (M)
+
+Review a branch and hand it back to the coder. Needs: E6.
+
+- 📋 Hover "+" in the gutter, `c`, right-click Comment; line and range comments, inside hunks only
+- 📋 Suggest change (`s`) as a `suggestion` block
+- 📋 File-level comments from the file header's right-click menu
+- 📋 Edit and delete drafts; drafts look different from posted comments
+- 📋 Drafts saved in the review's state file, safe across crashes
+- 📋 `Shift-N` / `Shift-P` and "Go to thread…" over drafts
+- 📋 Export review: markdown, Copy or Save as; never written into the repository by itself
+
+## E12. Performance gate (M)
+
+Keep it fast as features land. Needs: E7.
+
+- 📋 Stress fixture in `rever-testkit`
+- 📋 Headless CI bench: fails above 16 ms p99, warns above 8.3 ms
+- 📋 Per-release bench on each OS's reference machine: the frame budget and a 20% regression limit
+- 📋 Per-release real-GPU check on each OS
+- 📋 Memory checked against the PLAN §8 targets
+
+## E13. Forge accounts (M)
+
+Connect to forges safely. Needs: E4.
+
+- 📋 Accounts page: kind, URL, token, custom CA
+- 📋 Tokens in the OS keyring through `keyring-core`, with env and `0600` file fallbacks on Linux; `gh` and `glab` configs read
+- 📋 TLS through the OS store; custom CAs merged per account
+- 📋 Instance version read on connect; capabilities switched off instead of failing
+- 📋 401/403, missing scopes, GraphQL `errors` and 429 handled as in PLAN §9
+
+## E14. MR picker and cache (L)
+
+Open any MR without a local checkout. Needs: E8, E13.
+
+- 📋 Open forge repository… in the project picker: `owner/repo` on a picked account, or a pasted MR URL matched to an account by host
+- 📋 MR picker: review requested from you, yours, then all open, refreshed in the background; Forgejo listed per repository
+- 📋 Open by `#123`, `!123` or a pasted URL, closed and merged too; the MR's state in the Overview header
+- 📋 Managed bare cache, partial clone with fallback, alternates from a local checkout, checked before each use
+- 📋 `rever-cli` with `askpass`; `GIT_ASKPASS` through it, tested from a path with spaces on Windows; tokens never in argv or git config
+- 📋 Base SHA exactly as the forge computes it; rename threshold `-M50%`; generated files through `check-attr --source`
+- 📋 "Clear cache" in the palette
+- 📋 GitHub and GitLab first
+
+## E15. Threads and comment now (L)
+
+Read and answer an MR's discussion. Needs: E11, E14.
+
+- 📋 Overview: description, general discussion with replies, outdated threads with their file and line; sanitized markdown
+- 📋 Changes sidebar: the Overview at the top
+- 📋 Existing threads inline: reply, resolve, unresolve
+- 📋 **Comment now** (`Ctrl-Shift-Enter`): posts at once with a "Posting…" state; on failure the text returns to the composer
+- 📋 Reply now (`Enter` in a reply field), with GitHub's root comment id
+- 📋 Edit and delete your own posted comments, where the forge allows
+- 📋 `Shift-N` / `Shift-P` and "Go to thread…" over unresolved threads
+
+## E16. When the head moves (M)
+
+Keep drafts valid while the coder keeps pushing. Needs: E15.
+
+- 📋 Refresh on window focus, on `Ctrl-Shift-R` and before Submit, with `ETag`; no polling
+- 📋 Head changes detected; status bar says so, History marks new commits; the scroll anchor kept
+- 📋 Drafts re-anchored through `git diff <old> <new>`; unmappable drafts marked outdated
+- 📋 Property tests for re-anchoring
+
+## E17. Review submit (L)
+
+Publish a review the way GitHub and GitLab do it. Needs: E16.
+
+- 📋 **Add to review** (`Ctrl-Enter`), and `Ctrl-Enter` in reply fields and the Overview: the comment becomes a draft
+- 📋 Submit with a verdict the forge, the MR's state and your permissions allow
+- 📋 Submit button shows the number of pending drafts
+- 📋 Submit popover lists every draft with its location; outdated drafts flagged, postable as general comments or deleted
+- 📋 "Submitting…" state; summary and verdict kept on close or failure; Submit disabled while offline
+- 📋 GitHub: GraphQL pending review, resumed after a failure; an existing pending review offered for inclusion
+- 📋 GitLab: the summary as a draft note, remote draft ids, `bulk_publish` with drafts made elsewhere listed first, resume after failure; the request-changes call checked against GitLab's current API docs
+- 📋 Multi-line and file-level comments where the forge allows (capability matrix, PLAN §6), with `line_code` on GitLab and each forge's suggestion syntax
+
+## E18. Since last review and pushes (L)
+
+Follow a change across pushes, including force-pushes. Needs: E17.
+
+- 📋 Last reviewed head stored per MR at each submit
+- 📋 New commits marked in History; "Select new since last review", also on right-click
+- 📋 Every push recorded; History lists pushes above commits
+- 📋 Compare any two pushes through `git merge-tree --write-tree`, hiding changes that come only from a rebase (right-click to show them); a conflicting replay shows the plain diff and says so
+- 📋 Force push that breaks "since last review" falls back to the full diff and says so
+
+## E19. Remote over ssh (L)
+
+Review work where a coding agent runs on a server. Needs: E4, E11.
+
+- 📋 Remotes page: host, path, Test; Add ssh remote… in the project picker
+- 📋 System OpenSSH with `BatchMode=yes`, ControlMaster on Linux and macOS
+- 📋 One `ssh host sh -s` round trip per view, on every OS
+- 📋 Remote git older than 2.30 reported with the version found
+- 📋 Host key, agent, passphrase and 2FA failures explained with fixes
+- 📋 Offline host: last snapshot stays readable, drafts keep working, retries with backoff
+- 📋 Export review over ssh
+
+## E20. Forgejo and Gitea (M)
+
+The third forge family. Needs: E17.
+
+- 📋 Forgejo and Codeberg through REST
+- 📋 Gitea best effort through the same backend, version-gated features (resolve, edit and delete)
+- 📋 Single-line comments with file line numbers; comment now and reply now as one-comment reviews
+
+## E21. Assistant chat (L)
+
+Bring your own ACP agent to explain the change. Needs: E4, E11.
+
+- 📋 Agent pages: name, run on, command, arguments, environment with secrets in the keyring, add and remove
+- 📋 Session options (select, grouped select, boolean) cached from real sessions, Refresh on the page, stored per agent, overridable per project
+- 📋 Chat panel with streamed answers, tokens coalesced per frame; Stop through `session/cancel`
+- 📋 One conversation per review and agent; "New assistant conversation"
+- 📋 Context chips from the selection; `Ctrl-Enter` asks about it
+- 📋 "Draft comment" on an answer; the agent itself never posts
+- 📋 Fixed permission policy: read, search, fetch and think allowed; edit, delete, move and execute denied
+- 📋 Agent exit shows the code and stderr, with Restart; closing a chat ends the agent after its stdin closes
+- 📋 ACP v1 only
+
+## E22. MCP tools and remote agents (M)
+
+Give agents the review, wherever they run. Needs: E14, E15, E19, E21.
+
+- 📋 MCP server on `127.0.0.1` with a session token; `rever-cli mcp` stdio bridge
+- 📋 Tools: `get_review`, `get_diff`, `read_file`, `list_threads`, answered from core state or through git
+- 📋 Detached cache worktree created when the assistant starts on a forge-only MR, removed when the review closes
+- 📋 Remote agents started through `ssh host sh -s` with an exporting start script that ends in `exec`
+
+## E23. Terminal panel (M)
+
+Run commands next to the diff without leaving rever. Needs: E3, E4; E19 for ssh tabs.
+
+- ✅ `alacritty_terminal` 0.26 (Apache-2.0) approved
+- 📋 `terminal` module: PTY or ConPTY per tab, output parsed into a grid off the main thread, title, bell and exit as messages
+- 📋 Panel under the diff: tab bar, + for a new tab, × on hover, collapsible and resizable, saved
+- 📋 ``Ctrl-` `` toggles the panel, ``Ctrl-Shift-` `` opens a tab; while a terminal has focus every key goes to the shell except Ctrl-Shift chords, ``Ctrl-` `` and `Ctrl-,`
+- 📋 New tabs start in the project: the checkout, `ssh -t <host>` into the repo path, or home for forge-only sources
+- 📋 Rendering with the code font and theme colors, 10,000 lines of scrollback, selection, copy, bracketed paste, mouse reporting
+- 📋 Terminal settings page: shell and arguments, empty for the login shell or PowerShell
+- 📋 Open in editor with a terminal editor opens it in a new tab, on the host for ssh sources
+- 📋 Bench: `yes` in a tab while the diff scrolls the stress fixture, still within the frame budget
+- ✅ Mockup updated with the panel
+
+## E24. Packaging and release (L)
+
+Ship it on three platforms. Needs: E0–E23.
+
+- 📋 `cargo-packager` config for all three platforms
+- 📋 AppImage and tarball on Linux
+- 📋 Signed, notarized `.dmg` on macOS
+- 📋 Signed MSI on Windows
+- 📋 Notices file from `cargo about` plus the manifest for grammars, queries and icons
+
+## Not in v1
+
+- ❌ Merging
+- ❌ CI logs
+- ❌ Issues
+- ❌ Editing code
+- ❌ Blame
+- ❌ Image diffs
+- ❌ Inbox or dashboard (the MR picker covers "review requested" and "mine")
+- ❌ Keymap editing UI (`keymap.toml` only)
+- ❌ The assistant drafting or posting comments on its own
+- ❌ License keys
+- ❌ Full Gitea parity
+- ❌ One-file-at-a-time mode for big MRs
+- ❌ Marking files viewed on open
+- ❌ Text-mode (TUI) and headless CLI frontends (the core leaves room for them)
+- ❌ Comments on expanded context lines (no forge API accepts them)
+- ❌ Background polling of forges
+- ❌ Queued submit while offline
+- ❌ ACP protocol v2 (until it leaves preview)
+- ❌ More than one main window
+- ❌ Native crash dumps
+- ❌ Session replay

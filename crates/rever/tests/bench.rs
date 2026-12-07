@@ -1,0 +1,270 @@
+#![allow(clippy::disallowed_methods)]
+
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
+
+use gpui_kit::{
+    AppContext, Bounds, Entity, Modifiers, PlatformInput, Point, ScrollDelta, ScrollEvent,
+    ScrollSource, TestAppContext, TouchPhase, WindowBounds, WindowHandle, WindowOptions,
+    component::diff::DiffSide, px, size, test::TestWindowExt,
+};
+use rever::spike::SpikeView;
+use rever_testkit::FILE_COUNT;
+
+const WINDOW_WIDTH: f32 = 1400.;
+const WINDOW_HEIGHT: f32 = 900.;
+const SCROLL_STEP: f32 = 800.;
+const SCROLL_FRAME_CAP: usize = 20_000;
+const SETTLE_QUIET: Duration = Duration::from_secs(2);
+const JUMPS: usize = 100;
+const JUMP_STRIDE: usize = 37;
+const TOGGLES: usize = 10;
+const TYPED_LINES: usize = 20;
+const LOAD_TIMEOUT: Duration = Duration::from_secs(300);
+
+struct Stats(Vec<Duration>);
+
+impl Stats {
+    fn line(&self, name: &str) -> String {
+        let mut ms: Vec<f64> = self.0.iter().map(|d| d.as_secs_f64() * 1000.).collect();
+        ms.sort_by(f64::total_cmp);
+        let at = |p: f64| ms[((ms.len() - 1) as f64 * p).round() as usize];
+        format!(
+            "{name:<34} n={:<6} p50={:>8.2} ms  p99={:>8.2} ms  max={:>8.2} ms",
+            ms.len(),
+            at(0.50),
+            at(0.99),
+            ms[ms.len() - 1]
+        )
+    }
+}
+
+fn rss_mb(field: &str) -> f64 {
+    let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
+    status
+        .lines()
+        .find(|line| line.starts_with(field))
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|kb| kb.parse::<f64>().ok())
+        .map_or(0., |kb| kb / 1024.)
+}
+
+fn wheel(window: &mut gpui_kit::Window, dy: f32, cx: &mut gpui_kit::App) {
+    let event = ScrollEvent {
+        position: Point::new(px(WINDOW_WIDTH / 2.), px(WINDOW_HEIGHT / 2.)),
+        delta: ScrollDelta::Pixels(Point::new(px(0.), px(-dy))),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    };
+    window.dispatch_event(PlatformInput::Scroll(event), cx);
+}
+
+fn timed(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<gpui_kit::component::Root>,
+    f: impl FnOnce(&mut gpui_kit::Window, &mut gpui_kit::App),
+) -> Duration {
+    let mut elapsed = Duration::ZERO;
+    cx.update_window(handle.into(), |_, window, cx| {
+        let start = Instant::now();
+        f(window, cx);
+        window.render_frame(cx);
+        elapsed = start.elapsed();
+    })
+    .unwrap();
+    elapsed
+}
+
+async fn suite(cx: &mut TestAppContext, label: &str, highlights: bool, word: bool) {
+    let generated = Instant::now();
+    let fixture = rever_testkit::stress_fixture();
+    println!(
+        "[{label}] fixture generation: {:.0} ms",
+        generated.elapsed().as_secs_f64() * 1000.
+    );
+    drop(fixture);
+    let launch = Instant::now();
+    let (handle, workspace): (_, Entity<SpikeView>) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| {
+                    cx.new(|cx| {
+                        SpikeView::new(
+                            || {
+                                rever_testkit::stress_fixture()
+                                    .into_iter()
+                                    .map(|file| file.patch)
+                                    .collect()
+                            },
+                            launch,
+                            highlights,
+                            word,
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            )
+        })
+        .await
+        .unwrap();
+    let handle: WindowHandle<gpui_kit::component::Root> = handle.downcast().unwrap();
+
+    let first = timed(cx, handle, |_, _| {});
+    println!(
+        "[{label}] first empty frame: {:.1} ms",
+        first.as_secs_f64() * 1000.
+    );
+
+    let wait = |cx: &mut TestAppContext, done: &dyn Fn(&SpikeView) -> bool| {
+        let start = Instant::now();
+        loop {
+            cx.run_until_parked();
+            if cx.read_entity(&workspace, |w, _| done(w)) {
+                return start.elapsed();
+            }
+            assert!(start.elapsed() < LOAD_TIMEOUT, "load timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    cx.executor().allow_parking();
+    let ready = wait(cx, &|w| w.is_ready());
+    println!(
+        "[{label}] launch to set_files done: {:.0} ms",
+        launch.elapsed().as_secs_f64() * 1000.
+    );
+    let _ = ready;
+    let first_diff = timed(cx, handle, |_, _| {});
+    println!(
+        "[{label}] first frame with the diff: {:.1} ms",
+        first_diff.as_secs_f64() * 1000.
+    );
+    let mut calls = 0;
+    let mut quiet = Instant::now();
+    loop {
+        cx.run_until_parked();
+        let now = cx.read_entity(&workspace, |w, _| w.highlight_calls());
+        if now != calls {
+            calls = now;
+            quiet = Instant::now();
+        } else if quiet.elapsed() > SETTLE_QUIET {
+            break;
+        }
+        assert!(launch.elapsed() < LOAD_TIMEOUT, "presentation timed out");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    println!(
+        "[{label}] launch to presentation settled: {:.0} ms, {calls} highlight calls",
+        (launch.elapsed() - SETTLE_QUIET).as_secs_f64() * 1000.
+    );
+    let settled = timed(cx, handle, |_, _| {});
+    println!(
+        "[{label}] settled frame: {:.1} ms; RSS {:.0} MB",
+        settled.as_secs_f64() * 1000.,
+        rss_mb("VmRSS")
+    );
+
+    let diff = cx.read_entity(&workspace, |w, _| w.diff().clone());
+    let last_path = cx
+        .read_entity(&diff, |d, _| d.files().last().map(|f| f.path().clone()))
+        .unwrap();
+
+    let mut scroll = Vec::new();
+    for _ in 0..SCROLL_FRAME_CAP {
+        scroll.push(timed(cx, handle, |window, cx| {
+            wheel(window, SCROLL_STEP, cx)
+        }));
+        let top = cx.read_entity(&diff, |d, _| d.top_visible_line(DiffSide::Modified));
+        if top.is_some_and(|p| *p.path() == last_path) {
+            break;
+        }
+    }
+    println!(
+        "[{label}] {}",
+        Stats(scroll).line("scroll (wheel, whole fixture)")
+    );
+
+    let paths: Vec<_> = cx.read_entity(&diff, |d, _| {
+        d.files().iter().map(|f| f.path().clone()).collect()
+    });
+    let mut jumps = Vec::new();
+    for i in 0..JUMPS {
+        let path = paths[(i * JUMP_STRIDE) % FILE_COUNT].clone();
+        jumps.push(timed(cx, handle, |_, cx| {
+            diff.update(cx, |d, cx| d.scroll_to_file(&path, cx))
+        }));
+    }
+    println!("[{label}] {}", Stats(jumps).line("jump (scroll_to_file)"));
+
+    let mut toggles = Vec::new();
+    let mut calls = Vec::new();
+    for _ in 0..TOGGLES {
+        let mut call = Duration::ZERO;
+        toggles.push(timed(cx, handle, |_, cx| {
+            let start = Instant::now();
+            workspace.update(cx, |w, cx| w.toggle_mode(cx));
+            call = start.elapsed();
+        }));
+        calls.push(call);
+    }
+    println!(
+        "[{label}] {}",
+        Stats(calls).line("  of which set_mode call")
+    );
+    println!(
+        "[{label}] {}",
+        Stats(toggles).line("mode toggle (unified/split)")
+    );
+    println!("[{label}] peak RSS {:.0} MB", rss_mb("VmHWM"));
+
+    let composer_path = paths[rever::spike::COMPOSER_FILE_INDEX].clone();
+    cx.update(|cx| {
+        diff.update(cx, |d, cx| {
+            d.set_mode(gpui_kit::component::diff::DiffMode::Unified, cx)
+        })
+    });
+    timed(cx, handle, |_, cx| {
+        diff.update(cx, |d, cx| d.scroll_to_file(&composer_path, cx))
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        let focus = workspace.read(cx).composer_focus(cx);
+        window.focus(&focus, cx);
+    })
+    .unwrap();
+    let mut typed = Vec::new();
+    for _ in 0..TYPED_LINES {
+        typed.push(timed(cx, handle, |window, cx| {
+            window.input("typed line\n", cx)
+        }));
+    }
+    println!(
+        "[{label}] {}",
+        Stats(typed).line("composer typing (grows 2 to 12 rows)")
+    );
+
+    cx.update_window(handle.into(), |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+#[ignore]
+async fn bench_scroll_jump_toggle(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        rever::spike::bind_keys(cx);
+    });
+    suite(cx, "highlights on, word diff on", true, true).await;
+    suite(cx, "highlights off, word diff off", false, false).await;
+}

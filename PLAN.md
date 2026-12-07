@@ -1,0 +1,655 @@
+# rever: plan
+
+A fast desktop code review tool built on gpui. You review MRs from GitHub, GitLab and Forgejo (Codeberg), local branches, uncommitted work, and work on remote machines. A review assistant agent that you bring yourself, over ACP, explains the changes.
+
+Status: design approved for planning. Reviewed by Gemini 4 Neon twice on 2026-12-07, and checked against the crate research in `docs/research/crates.md` (log in §14). Interactive mockup: `mockups/index.html`.
+
+## 1. Product
+
+### Participants
+
+| Role | Who | What they do |
+|---|---|---|
+| Reviewer | the user | reads the diff, writes comments, submits the review |
+| Coder | a human or an agent (for example a dev agent on a server) | produces the branch, MR or uncommitted work, and addresses the review |
+| Assistant | any ACP agent the user configures | explains the changes and answers questions; it cannot post or edit (§7) |
+
+### Platforms and license
+
+- v1 targets **Linux, macOS and Windows**.
+- The product is commercial, either closed source or BSD-3. Either way:
+  - No GPL code. That rules out all Zed code except `gpui` and Zed's assets (themes, icons). Zed's GPL sources, its tree-sitter queries included, are reference to read, not code to copy.
+  - Every dependency **and every bundled asset** (grammars, highlight queries, fonts, icons) must have a permissive license (the allow-list in docs/architecture.md §6).
+  - Each release ships a notices file. `cargo-about` covers crates; a checked-in manifest covers bundled assets.
+- License keys are out of scope until the commercial model is chosen.
+
+## 2. Scope
+
+### v1 features
+
+1. **Sources**
+   - A local repository.
+   - A repository on a remote host over ssh.
+   - A forge repository with no local checkout, read through a managed cache (§5). You add one from the project picker: type `owner/repo` and pick the account it lives on, or paste an MR URL, whose host picks the account.
+2. **Targets**
+   - Uncommitted changes: the working tree compared with HEAD, untracked files included as added files. A repository with no commits yet compares with the empty tree. Local or over ssh.
+   - A branch (base…head).
+   - An MR or PR.
+   - A single commit, or a commit range picked from the history.
+3. **Forges**
+   - GitHub (github.com and GHES).
+   - GitLab (gitlab.com and self-managed).
+   - Forgejo, including Codeberg.
+   - Gitea gets best-effort support through the Forgejo backend. Each forge's features follow the capability matrix in §6.
+4. **MR overview**
+   - The first entry in the diff list shows the MR description and the general discussion, with replies. Its header names the MR's state when it isn't open: Draft, Merged or Closed.
+   - Threads left outdated by earlier pushes are listed here after the discussion, each with its file and line.
+   - The comment field works like a thread's reply field: `Enter` posts now, `Ctrl-Enter` adds the comment to your review.
+5. **File list**
+   - Shown as a tree or a flat list, with a viewed mark per file.
+   - Each file shows its status: renamed, mode change, symlink, submodule, LFS pointer, binary.
+6. **Diff view**
+   - Unified and split modes.
+   - Every file in one virtualized, scrolling list, with sticky file headers and a collapse control per file.
+   - Word-level highlighting inside changed lines.
+   - Syntax highlighting of both sides.
+   - Expandable context around hunks. Expanded lines are read-only on every forge: the forges' APIs take comments only on lines inside their hunks.
+   - A whitespace toggle. While whitespace is hidden, the status bar says so, and clicking it shows whitespace again.
+   - Split falls back to unified while the diff pane is narrower than the split minimum (for example with the assistant panel open), and returns when it widens. Asking for split (the toolbar switch or `u`) while the pane is too narrow hides the assistant panel when that makes enough room, and the status bar offers to show it again; otherwise the status bar says the pane is too narrow.
+   - Generated files are detected from `.gitattributes` (`linguist-generated`, `gitlab-generated`) and start collapsed.
+7. **Comments**
+   - Single-line comments, and multi-line comments where the forge supports them.
+   - File-level comments from a file header's right-click menu, where the forge supports them.
+   - `suggestion` blocks, written in each forge's syntax (GitLab's `suggestion:-N+0` for multi-line ones).
+   - Existing threads shown inline: reply, resolve, unresolve.
+   - You can edit or delete your own posted comments, where the forge allows it.
+   - `Shift-N` / `Shift-P` jump to the next or previous unresolved thread or draft; "Go to thread…" in the palette lists them.
+8. **Two ways to publish, as on GitHub and GitLab**
+   - **Add to review** (`Ctrl-Enter`): the comment becomes a local draft. **Submit** later posts all drafts as one review with a verdict: approve, request changes, or comment. Only verdicts the forge, the MR's state and your permissions allow are offered.
+   - **Comment now** (`Ctrl-Shift-Enter` in the composer): the comment posts at once, outside any review. The block shows "Posting…" until the forge answers, and an error keeps the text in the composer.
+   - In a thread's reply field, `Enter` replies now and `Ctrl-Enter` adds the reply to your review.
+   - Drafts look different from posted comments, survive a crash and work offline.
+   - The Submit button shows how many drafts are pending. The Submit popover lists every draft with its location; clicking one jumps to it. Outdated drafts are flagged there and can be posted as a general comment, with their file and line quoted, or deleted; Submit never posts them silently.
+   - Submit shows "Submitting…" and keeps the summary and verdict if you close the popover or the submit fails. While the forge is offline, Submit is disabled and the drafts wait.
+   - Non-MR targets have only drafts, which go to Export review.
+9. **Viewed marks**
+   - Kept per file and cleared when that file's blob changes.
+   - Marking a file viewed collapses it. "Hide viewed files" in the palette removes viewed files from the list and the diff; the status bar says so while it's on.
+10. **Changes since my last review, and between pushes**
+    - A diff from the last head you reviewed to the current head. In History, the new commits carry a dot, and "Select new since last review" picks them.
+    - History lists every push (head) rever has seen above the commits. Checking two pushes compares them, hiding changes that only come from a rebase onto a newer base (right-click to show them). This is what keeps force-pushes from agents reviewable. Pushes made while rever was closed may be gone from the forge, so the list is best effort.
+11. **Hand-back to the coder**
+    - An MR gets the forge review: any human or agent coder reads the comments there.
+    - A branch or uncommitted work gets **Export review**: a markdown task copied to the clipboard or saved to a file you pick. Rever never writes into the repository on its own.
+12. **Assistant chat**
+    - Any ACP agent can be the assistant.
+    - It knows the current review and the current selection.
+    - Send turns into Stop while the agent answers; Stop cancels the turn.
+    - Each review keeps its own conversation per agent. "New assistant conversation" in the palette starts over.
+    - "Draft comment" on an answer opens the composer at the cursor with the answer's text. Only you can turn it into a draft or post it; the agent never posts.
+13. **Settings window**
+    - A separate window, laid out like Zed's: User / project scope, search, pages for Appearance, Diff, Assistant, Accounts, Remotes, Terminal, and one page per agent.
+    - User values live in `settings.toml`, which you can also edit by hand; project values live in rever's state directory; tokens and secret environment values live in the OS keyring.
+14. **Keyboard first**
+    - A command palette and keys for navigation, commenting and marking files viewed.
+    - `?` opens the shortcut list. A Diff setting turns off single-key shortcuts for people who prefer only modified keys.
+15. **Open in editor**
+    - `Ctrl-O` opens the current file at the current line, for local and ssh sources.
+    - A GUI editor (`$VISUAL`, else Zed when installed) starts directly. A terminal editor (`$EDITOR` set to vim, Neovim, Helix, nano, micro, Kakoune or `emacs -nw`) opens in a new terminal tab; for an ssh source that tab runs the host's `$EDITOR` there.
+16. **Terminal panel**
+    - A panel under the diff with tabs, one shell per tab, as many as you open. A tab's title comes from the shell (its OSC title), else the shell's name; a tab closes when its shell exits.
+    - A new tab starts in the project: your checkout for a local source; for an ssh source an interactive `ssh -t <host>` that changes to the repo path and starts the login shell (the one ssh call without `BatchMode`, so password and 2FA prompts work); your home directory for a forge-only source, since the MR cache is rever's.
+    - Scrollback of 10,000 lines, selection, copy and paste with bracketed paste, mouse reporting, and the code font and theme colors.
+    - While a terminal has focus every key goes to the shell, `Esc` and `Ctrl-R`, `Ctrl-B`, `Ctrl-P` included, except Ctrl-Shift chords, ``Ctrl-` `` and `Ctrl-,`. Copy and paste are `Ctrl-Shift-C` / `Ctrl-Shift-V` (`Cmd-C` / `Cmd-V` on macOS, where no Cmd chord reaches the shell). ``Ctrl-` `` focuses an open but unfocused terminal before it hides the panel.
+    - Tabs live as long as the window; they are not restored after a restart.
+    - Commands you type are yours: rever itself still never writes to your repositories (D8), and the assistant can neither see nor type into the terminal.
+
+### Cut from v1
+
+- Merging.
+- CI logs.
+- Issues.
+- Editing code.
+- Blame.
+- Image diffs.
+- An inbox or dashboard (the MR picker lists "review requested" and "mine" instead).
+- Keymap editing.
+- The assistant drafting comments on its own (only the user's "Draft comment" exists).
+- License keys.
+- Full Gitea parity.
+- More than one main window.
+- Background polling of forges (§6, Refreshing).
+- Native crash dumps; panics go to the log.
+
+## 3. UI
+
+The app looks and behaves like a native desktop app, Zed-style. Design rules are in `.impeccable.md`:
+- Only the surfaces listed below are visible. Everything else lives in the command palette, right-click menus or tooltips.
+- No tags, timestamps, hint text, banners or toasts. The only counts are the diff's +/− totals and the number of pending drafts on Submit, because publishing an unknown number of comments is a correctness risk.
+- No status that never changes.
+- Text from forges, agents and remote hosts is hostile. Markdown renders without raw HTML, which shows as text; remote images are not loaded and show as their full URL; a link shows its full URL before it opens.
+
+```
+┌────────────────────────────────────────────────────────────────────────┐
+│ acme/api ▾ / !482 Fix token refresh race ▾    [Submit review] ⚙  ─ □ × │
+├─────────────────┬──────────────────────────────────┬───────────────────┤
+│ Explorer Changes│ +49 −9                     ▤ ▥   │ Claude Code ▾     │
+│ History         │──────────────────────────────────│                   │
+│   Overview      │ ▾ refresh.rs  src/auth        ◉  │ ┌─────────────┐   │
+│ ▾ src/auth      │   46   − if t.expired()          │ │ Summarize   │   │
+│     refresh.rs  │   50   + if t.expires_in() < SKEW│ └─────────────┘   │
+│     token.rs  ✓ │   ░ Dan Hale                     │ It fixes a        │
+│ ▾ tests         │   ░ Should SKEW come from config?│ race where…       │
+│     auth_refr…  │   ░ Reply                Resolve │                   │
+│ Cargo.lock      │ ▸ token.rs  src/auth          ✓  │ [           ]     │
+├─────────────────┴──────────────────────────────────┴───────────────────┤
+│ ▣                                                                    ▣ │
+└────────────────────────────────────────────────────────────────────────┘
+```
+
+### Regions
+
+| Region | Contents |
+|---|---|
+| Title bar | Project picker (forges, ssh remotes, local repos, then Open folder…, Open forge repository… and Add ssh remote…), target picker (MRs, or for non-MR sources "Uncommitted changes" and branches), Submit review (Export review for non-MR targets), settings, window controls |
+| Sidebar | Three views: **Explorer** (the whole repository; changed files are colored, and an unchanged file opens read-only in a plain file view), **Changes** (the changed files as a tree, with the MR Overview at the top), **History** (pushes, then commits; checking two pushes compares them, checking commits sets the range, and commits new since your last review carry a dot) |
+| Diff header | +/− totals and the Unified / Split switch |
+| Diff view | Overview, then the files. File headers are sticky and collapsible, with a viewed toggle. Hovering a line inside a hunk shows a + in the gutter that opens the composer for that line, or for the selection if the line is in it. Threads, drafts and the composer are inline blocks under their lines |
+| Terminal panel | Under the diff view: a tab bar (tabs, + for a new tab, × on hover) above the selected tab's terminal |
+| Assistant panel | Transcript, then the composer: context chips from selected lines, the input, and a bar with the agent, model and effort pickers (one picker per session option the agent advertises) and Send, which turns into Stop while the agent answers |
+| Status bar | Panel toggles. Text appears only for exceptional state: offline, errors, background work, results of an action, and lasting filters (whitespace hidden, viewed files hidden), each clickable to undo |
+
+- All panels collapse and resize. Panel sizes and collapsed state are saved.
+- **Right-click a line:** Comment, Suggest change, Ask assistant, Copy, Open in editor, Hide whitespace changes.
+- **Right-click a file** (in the sidebar or its header): Comment on file, Mark viewed, Open in editor, Copy path; Tree/list in the sidebar.
+- **Right-click a commit:** Select new since last review, Select all. **Right-click a push:** Show or hide rebase-only changes.
+- **Composer:** Add to review (primary) and Comment now, for MRs; Comment for other targets.
+- **Assistant answer:** Draft comment, on hover.
+- **Submit review** opens a popover anchored to the button: verdict, summary, the list of pending drafts, Submit.
+- **Export review** opens the same kind of popover with the markdown, plus Copy and Save as.
+
+### Empty states
+
+Each has one line and one action, nothing else.
+
+| State | Diff view shows |
+|---|---|
+| First launch, no projects | "Open a project" with Open folder…, Open forge repository… and Add ssh remote… |
+| No uncommitted changes | "No uncommitted changes" with Pick a branch |
+| An MR with no changed files | "No changed files" |
+| Every file hidden as viewed | "Every file is viewed" with Show viewed files |
+
+### Keymap (Ctrl on Linux and Windows, Cmd on macOS)
+
+The terminal keys stay on Control on macOS, where ``Cmd-` `` cycles an app's windows. Submit review has no key: publishing every draft takes the button or the palette, so a slipped `Ctrl-Shift-Enter` can only ever post one comment.
+
+| Key | Context | Action |
+|---|---|---|
+| `Ctrl-B` / `Ctrl-R` | Workspace | Toggle the sidebar / the assistant panel |
+| ``Ctrl-` `` / ``Ctrl-Shift-` `` | Workspace | Toggle the terminal panel / open a new terminal tab |
+| `Ctrl-K Z` | Workspace | Zen mode (diff only) |
+| `Ctrl-Shift-P` / `Ctrl-P` | Workspace | Command palette / go to file |
+| `Ctrl-Shift-R` | Workspace | Refresh the review |
+| `Ctrl-,` | Workspace | Settings |
+| `?` | Workspace | Shortcut list |
+| `j` `k` | Diff | Next / previous line |
+| `n` `p` | Diff | Next / previous change |
+| `]` `[` | Diff | Next / previous file |
+| `Enter` on a file header | Diff | Collapse or expand |
+| `c` / `s` | Diff | Comment / suggest a change on the line or selection |
+| `Shift-N` `Shift-P` | Diff | Next / previous unresolved thread or draft |
+| Shift-click a line number | Diff | Select a range |
+| `v` | Diff | Mark the file viewed and jump to the next unviewed file |
+| `u` | Diff | Switch between unified and split |
+| `Ctrl-O` | Diff | Open in editor |
+| `Ctrl-Enter` | Diff | Ask the assistant about the selection |
+| `Ctrl-Enter` / `Ctrl-Shift-Enter` | Composer | Add to review / comment now |
+| `Enter` / `Ctrl-Enter` | Reply | Reply now / add the reply to your review |
+| `Esc` | any | Close the topmost popover, palette, composer or preview; in the settings window, close it |
+
+### Settings window
+
+`Ctrl-,` or the gear opens settings in a separate, non-modal window with its own title bar, in the manner of Zed's settings window (and the sibling rest-client app). At the top: a User / project scope switch and a search field. On the left: pages, then "Edit in settings.toml" at the bottom. Each row is a label with its control on the right; there is no helper text. A project value that overrides the user value shows a reset button. User values live in `settings.toml` in the platform config directory, re-read when a rever window regains focus; project values live in rever's state directory, keyed by project, never in your repository.
+
+| Page | Scope | Contents |
+|---|---|---|
+| Appearance | user | Theme, UI and code font sizes, status bar |
+| Diff | user, project | Default view, hide whitespace, context lines, collapse generated files; single-key shortcuts (user only, applied at once) |
+| Assistant | user, project | Agent. In project scope also the agent's session options (model, effort), overriding the agent page |
+| Accounts | user | Forge accounts: kind, URL, token (keyring), custom CA certificate |
+| Remotes | user | ssh hosts and repo paths, Test |
+| Terminal | user | Shell and its arguments; empty means the login shell (`$SHELL`), or PowerShell on Windows |
+| Agents → *each agent* | user | Name, Run on (this computer or a remote), Command, Arguments, Environment (secret values go to the keyring), then the agent's session options with Refresh (see §7). Remove agent |
+| Agents → Add agent | user | Creates an empty agent page |
+
+## 4. Architecture
+
+The full design is in [docs/architecture.md](docs/architecture.md), including the data model (§3), which is the one copy. In short: the core is an Elm-style loop with no UI dependency. The UI, the ACP agent and MCP tool calls send messages; a pure `update` turns them into state changes and effects; the effect runner does all I/O; the GUI observes immutable state snapshots. Cursor, scroll, folds and typing stay in gpui.
+
+### Crates
+
+| Crate | Contents |
+|---|---|
+| `rever-core` | `Core::send(UiMsg)`, `Core::state() -> watch<Arc<State>>`, `update`, effect runner, git and ssh, forges, store, agents and MCP, highlighting, settings. No UI dependency |
+| `rever` | the gpui app on `gpui-kit`: title bar, sidebar, review pane with gpui-component's `Diff`, assistant panel, terminal panel, status bar, settings window. One main window |
+| `rever-cli` | console helpers driven over stdio: `askpass` and the `mcp` bridge |
+| `rever-testkit` | dev-only: fixture repos, stress fixture, fake ACP agent, recorded forge responses |
+
+- CI fails if `rever-core` pulls in gpui.
+- The UI crate's `clippy.toml` bans `std::fs`, `std::process` and blocking network calls through `disallowed-methods`; `update` is also banned from reading clocks.
+- `gpui-kit` pins `gpui-pre` exactly; both change only on purpose, with the M0 spike re-run after each change (§11).
+
+### `rever-core` modules
+
+| Module | Responsibility |
+|---|---|
+| `git` | Runs git directly for local sources and as `sh -s` batches over ssh (§5). Parses `--raw -z`, `--numstat` and unified patches, including renames, modes, symlinks, submodules and LFS pointers |
+| `diff` | `FileDiff` and hunks from git's patches, which lines take comments, per-file patch text for the GUI's `Diff`. Re-anchors drafts across heads with `similar` |
+| `forge` | `enum Forge { GitHub, GitLab, Forgejo }` with a `Capabilities` struct per instance. HTTP calls go through `reqwest` with pagination, conditional requests and rate-limit backoff. GitHub uses REST plus GraphQL |
+| `review` | `State`, `Msg`, `Effect` and the pure `update`: target, pushes, SHAs, files, threads, drafts, pending posts, submit state, viewed marks |
+| `store` | JSON files in the state directory, one per review, project and agent, each replaced atomically: drafts, remote draft ids, viewed marks, last reviewed head, seen pushes, cached MR lists, agent options. No database (D28) |
+| `settings` | Loads and saves `settings.toml` with comments kept; re-reads it when a window regains focus |
+| `highlight` | tree-sitter with a curated set of permissively licensed grammars, as a pure function the diff view calls on its background executor, once per hunk side |
+| `agent` | Spawns ACP agents, enforces the permission policy, and runs the MCP tool server on `127.0.0.1` |
+| `terminal` | Opens shells in a PTY (ConPTY on Windows) and parses their output into a terminal grid with `alacritty_terminal`, one reader thread per tab |
+
+### Data flow
+
+```mermaid
+flowchart LR
+  UI[gpui views] -->|UiMsg| U[update]
+  AG[ACP agent] -->|AgentEvent| U
+  MCP[MCP tool call] -->|McpRequest| U
+  U -->|Effect| R[effect runner]
+  R -->|git, ssh, http, store results| U
+  U -->|watch Arc&lt;State&gt;| RM[ReviewModel entity]
+  RM --> UI
+```
+
+- `update` is the only code that changes domain state, and it does no I/O. Results come back as messages.
+- The GUI keeps one `ReviewModel` entity per review, updated from the `watch` receiver; views observe it.
+- Syntax colors are computed by the diff view on gpui's background executor through the core's `highlight` function and cached per hunk; they never pass through `update`.
+- Agent tokens are coalesced in the agent task, at most one message per frame, before they reach `update`.
+- Terminal bytes are the one stream that bypasses `update`: the tab list, titles and exits are `State`, keystrokes are messages, but output is parsed into a grid the GUI reads directly and repaints from at most once per frame (docs/architecture.md, A8).
+
+## 5. Git and sources
+
+### Rever never writes to your repositories
+
+| Target | Where git runs |
+|---|---|
+| Uncommitted changes, branch, commit, range | Your checkout (local or over ssh), with read-only commands only |
+| MR / PR | A managed bare cache at `<cache>/rever/<host>/<owner>/<repo>.git`. If you have a local checkout of the same repository, the cache borrows its objects through `objects/info/alternates`, so nothing is downloaded twice |
+
+- **Versions:** git on this computer must be 2.40 or newer, for `check-attr --source` and `merge-tree --write-tree` in the cache. A remote host needs 2.30 or newer.
+- **Local sources** run `git` directly, several calls in parallel; nothing goes through a shell, so Windows needs no POSIX `sh`.
+- **Untracked files** come from `git status --porcelain=v2` and are diffed with `git diff --no-index` against an empty file. A repository with no commits diffs against git's empty tree.
+- **Generated files:** `git check-attr -z --stdin linguist-generated gitlab-generated`, with `--source=<head>` in the bare cache.
+- **Alternates:** before git runs in the cache, rever checks that the borrowed checkout still exists; if it moved or was deleted, rever drops the entry and fetches what is missing.
+- **Cleanup:** "Clear cache" in the palette deletes the managed caches. Rever's detached worktrees are removed when their review closes.
+
+### Where the picker lists come from
+
+**MR picker** (forge projects). The list is cached and shows immediately, then refreshes in the background each time the picker opens. Sections run in order: review requested from you, yours, then all other open MRs with the most recently updated first. Typing filters by title, number or author. Typing `#123`, `!123` or pasting an MR URL opens that MR even if it is closed or merged.
+
+| Forge | Calls |
+|---|---|
+| GitHub | GraphQL `search(type: ISSUE)` with `is:pr is:open repo:o/r review-requested:@me`, then `author:@me`, then `repository.pullRequests(states: OPEN, orderBy: UPDATED_AT)` |
+| GitLab | `GET /projects/:id/merge_requests?state=opened&order_by=updated_at` with `reviewer_username=<you>`, then `author_username=<you>`, then unfiltered |
+| Forgejo / Gitea | One `GET /repos/{o}/{r}/pulls?state=open&sort=recentupdate`, sorted into sections client-side from `requested_reviewers` and the author |
+
+**Branch picker** (local and ssh projects). One batch of git calls in the checkout, local or on the server:
+- `git status --porcelain=v2` decides whether "Uncommitted changes" appears at the top.
+- `git for-each-ref --sort=-committerdate refs/heads refs/remotes` lists local branches, then remote-tracking branches that have no local branch.
+- The base defaults to the upstream's default branch (`refs/remotes/origin/HEAD`, else `main` or `master`). "Compare against…" in the palette and on right-click changes it. The diff is `merge-base(base, branch)..branch`.
+- Remote-tracking branches are as fresh as your last `git fetch`. Rever doesn't fetch into your repository; "Fetch" in the palette runs `git fetch` in the managed cache and lists the remote's branches from there, marked by remote name.
+
+### MR heads are git refs
+
+- The cache fetches both the target branch and the MR head:
+
+  | Forge | MR head ref |
+  |---|---|
+  | GitHub, Forgejo, Gitea | `refs/pull/N/head` |
+  | GitLab | `refs/merge-requests/N/head` |
+
+- The cache is a partial clone (`--filter=blob:none`). git fetches the missing blobs in one batch per diff command.
+- If the server refuses filters, rever falls back to a full clone.
+- **Auth:** git reads the token through `GIT_ASKPASS` pointing at `rever-cli askpass`, which gets the token from an environment variable. The token never appears in argv or in git config.
+- **For the assistant:** when you start the assistant on a forge-only MR, rever checks out a detached worktree from the cache, so the agent gets a real file tree (§7). Opening an MR never does this, so the partial clone stays partial.
+
+### The base SHA must match the forge exactly
+
+| Forge | Diff | Comment anchor |
+|---|---|---|
+| GitHub | `merge-base(base, head)..head` | `commit_id = head`, `path`, `line`, `side`, plus `start_line`/`start_side` for ranges |
+| GitLab | latest MR version `diff_refs`: `base_sha..head_sha` | `position { position_type: "text", base_sha, start_sha, head_sha, old_path, new_path, old_line / new_line }`, plus `line_range` for multi-line comments, whose ends carry `line_code` (`sha1(path)_old_new`) |
+| Forgejo / Gitea | `merge-base(base, head)..head` | `{ path, new_position / old_position }`: 1-based file line numbers, the other side `0`; `commit_id = head` goes on the review, not the comment; single line only |
+
+### Matching the forge's diff
+
+- Rename detection uses `-M50%`, the same threshold as the forges.
+- Only lines inside the forge's hunks can take comments. Lines revealed by expanding context are read-only.
+- Line endings and path separators are normalized on Windows.
+
+### When the head moves
+
+- Drafts are re-anchored by mapping their lines through `git diff <old head> <new head>`.
+- A line that can't be mapped makes its draft **outdated**. The user then posts it as a general comment, with its file and line quoted, or deletes it.
+- Submit always uses the current head.
+
+### Comparing two pushes
+
+- For an old push `O` on base `Bo` and a new push `N`, rever replays `O`'s changes onto `N`'s base with `git merge-tree --write-tree --merge-base=Bo <N's base> O` and diffs that tree against `N`. What remains is what the author changed; what came from the newer base is gone.
+- If the replay conflicts, rever shows the plain `O..N` diff and the status bar says rebase changes are included.
+
+### ssh
+
+- rever uses the system OpenSSH client with `BatchMode=yes`, so `~/.ssh/config`, ProxyJump and the ssh agent work unchanged.
+- **Linux and macOS:** `ControlMaster=auto` and `ControlPersist=10m`, so commands after the first skip the handshake.
+- **Batching on every platform:** the git calls a view needs run as one `ssh host sh -s`, with the script sent over **stdin** and each output block **length-prefixed**.
+  - The remote login shell only ever runs `sh -s`, so fish, csh and zsh are all fine.
+  - Nothing has to be quoted through Windows `CreateProcess`.
+  - Windows OpenSSH has no ControlMaster; batching keeps a load to one round trip there too.
+- The remote only needs git and a POSIX `sh`.
+- ssh failures (unknown host key, no agent, passphrase or 2FA prompts) come with fixes in §9.
+
+## 6. Forges and auth
+
+### Capability matrix
+
+| Capability | GitHub | GitLab | Forgejo / Codeberg | Gitea (best effort) |
+|---|---|---|---|---|
+| List MRs, overview, threads | REST + GraphQL | REST | REST | REST |
+| Multi-line comments | yes | yes (`line_range`) | no | no |
+| Resolve threads | GraphQL `resolveReviewThread` | REST (discussion `resolved`) | version-gated | version-gated (≥ 1.26) |
+| Verdict: approve | review event | `POST /approve` | review event | review event |
+| Verdict: request changes | review event | GraphQL where the instance supports it, otherwise hidden | review event | review event |
+| Edit / delete own comments | yes | yes | version-gated | version-gated |
+| Comment now (outside a review) | `POST /pulls/{n}/comments` | `POST /merge_requests/:iid/discussions` with a `position` | a one-comment review with event `COMMENT` | same as Forgejo |
+| Reply now | `POST /pulls/{n}/comments/{root id}/replies`, with the thread's first comment | `POST /discussions/:id/notes` | a one-comment review on the thread's line; outdated threads take no replies | same as Forgejo |
+| File-level comments | `subjectType: FILE` | `position_type: "file"`, version-gated separately for drafts and for comment now | no | no |
+| Comments outside hunks | no | no | no | no |
+
+Rever reads the instance version when connecting and turns capabilities off rather than failing.
+
+Rever's drafts are local until Submit, so "Comment now" never collides with a review in progress. The exception is a GitHub pending review started in the browser, handled as described below.
+
+### Submitting a review
+
+| Forge | How the review is submitted |
+|---|---|
+| GitHub | GraphQL, because REST can't carry replies or file-level comments: `addPullRequestReview`, then `addPullRequestReviewThread` (line or file) and `addPullRequestReviewThreadReply` for each draft, then `submitPullRequestReview` with the verdict and summary. Until that last call the review is pending and only you can see it; rever stores its id, and a failed submit resumes it. Each user can have only one pending review: if one exists (for example, started in the browser), rever shows its comments and offers to include them or discard it |
+| GitLab | The summary becomes a general draft note, then each draft becomes a draft note, storing each `remote_id`, then `bulk_publish`. `bulk_publish` publishes **all** of your drafts on the MR, so the submit popover first lists any drafts made elsewhere. A failed submit resumes from the stored ids. The verdict is a separate call afterwards |
+| Forgejo / Gitea | One `POST /pulls/{n}/reviews` call with its comments, `commit_id` and the event |
+
+### Refreshing
+
+- Rever refreshes the open review when its window regains focus, on "Refresh" (`Ctrl-Shift-R`), and right before Submit. It never polls in the background, so idle costs nothing.
+- Requests send `If-None-Match` with the last `ETag`; an unchanged answer costs no rate limit on GitHub.
+- A refresh that finds a new head handles it as in §5, "When the head moves".
+
+### HTTP behavior
+
+- Every list call follows pagination.
+- A 429 or a secondary rate limit backs off according to `Retry-After`. The status bar shows the wait, and drafts stay safe.
+- GraphQL answers HTTP 200 with an `errors` list for rate limits and missing scopes; rever reads that list like an error status.
+- Permissions and the MR's state shape the UI: you can't approve your own MR, and a merged or closed MR offers only Comment.
+
+### Auth and TLS
+
+- Tokens live in the OS keyring: Secret Service on Linux, Keychain on macOS, Credential Manager on Windows.
+- **Linux without Secret Service** (minimal window managers, headless sessions): fall back to an environment variable `REVER_TOKEN_<HOST>`, or, after a warning, a `0600` file.
+- Fallbacks are the `gh auth token` and `glab` configs.
+- Tokens never go in `settings.toml`.
+- A token that lacks a scope fails with an error naming the scopes rever needs.
+- TLS uses reqwest's rustls with the platform verifier, which trusts the OS store. Each account can add a custom CA for self-managed instances.
+
+## 7. Assistant (ACP)
+
+### Configuration
+
+- An agent is a command that speaks ACP over stdio.
+- The config shape mirrors Zed's `agent_servers` (`command`, `args`, `env`), so users can copy their existing entries.
+- **Run on** picks this computer or one of the configured remotes. A remote agent starts as `ssh host sh -s` over the connection rever already holds for that host. Rever writes a short script on stdin that exports the environment (single-quoted), changes to the repo path and `exec`s the agent; POSIX `sh` stops reading at that line, so the agent's ACP traffic follows on the same stdin. Secrets never appear in argv.
+- Closing a chat closes the agent's stdin and waits two seconds before ending the process, so remote agents don't linger.
+
+### Model, effort and other session options
+
+ACP agents advertise their own options; rever doesn't hard-code model lists.
+- After `session/new`, the agent returns `configOptions`: each has an `id`, a display `name`, a `category` (`model`, `thought_level`, `mode`, `model_config`, or `_custom`), and a type: `select` (flat or grouped values) or `boolean`. Rever shows them in the agent's order, under the agent's own labels, as dropdown or switch rows on the agent's settings page. So Claude Code shows Model and Effort, Codex shows Model and Reasoning effort.
+- The page shows the options from the last real session, cached in the store, so it renders at once. Refresh starts the agent, opens a session, reads the options and closes it. An agent never used yet shows only Refresh. If the agent can't start, its error output replaces the options.
+- Rever stores the chosen value per agent and option `id`; a project can override it (Assistant page, project scope).
+- At the start of every assistant session rever calls `session/set_config_option` for each stored value the agent still offers, in the agent's order, and uses the full option list each response returns, since changing the model can change the effort choices. A stored value the agent no longer offers is skipped and the agent's default applies; the status bar says so once. The session's list updates the cache.
+- `config_option_update` notifications from the agent update the cache.
+- Agents that predate config options and only send `modes` get a Mode row from `session/set_mode`; model and effort rows appear only when the agent advertises them.
+
+### Context the assistant gets
+
+- **Every prompt includes the context inline:** the review summary, the selected lines with their path and line numbers, and the relevant threads. This alone works for any agent, wherever it runs.
+- **Agents spawned locally also get rever's MCP server:**
+  - Tools: `get_review`, `get_diff(path?)`, `read_file(rev, path)`, `list_threads`.
+  - Transport: the session config lists `rever-cli mcp --port <port>` as a stdio MCP server, which every ACP agent must support. The bridge connects to the core's MCP server on `127.0.0.1` and presents the session token, which is passed in that MCP server's `env`, never in argv.
+- **The agent's cwd** is your checkout, the detached cache worktree for forge-only MRs, or, for remote agents, the repo path on the server.
+
+### The assistant can't change anything
+
+- Rever doesn't advertise the ACP client capabilities for writing files or opening terminals, and no MCP tool reads the terminal panel.
+- Every `session/request_permission` for a tool of kind `edit`, `delete`, `move` or `execute` is denied automatically. `read`, `search`, `fetch` and `think` are allowed.
+- The policy is fixed; there is no setting for it.
+- Rever speaks ACP protocol v1. v2 waits until it leaves preview.
+
+### Behavior
+
+- Streamed tokens are coalesced to one repaint per frame, and only the chat view re-renders.
+- Stop sends `session/cancel`; the partial answer stays in the transcript.
+- A conversation belongs to one review and one agent. Switching MRs switches conversations; a new head doesn't end one.
+
+## 8. Performance budget
+
+### Frame budget
+
+- 120 Hz is the aim, but the budget is not tied to it. The main thread gets **half of the display's frame interval**:
+
+  | Display | Main-thread target (p99) |
+  |---|---|
+  | 120 Hz | ≤ 4.2 ms, the aim |
+  | 60 Hz | ≤ 8.3 ms, the floor, checked on reference machines each release |
+
+- **The main thread never waits.** Git, ssh, HTTP, diffing, parsing and markdown parsing run in the core's effect runner. Syntax highlighting and word diffs run on gpui-component's background executor; E0 confirmed both stay off the main thread.
+
+### Interaction targets
+
+| Action | Target |
+|---|---|
+| Keypress → paint (navigate, collapse, toggle, jump to file) | the next frame |
+| Unified/split switch | the next frame on a typical MR; about 105 ms on the stress fixture, inside `Diff` (accepted, D27) |
+| Scroll, resize a panel | no dropped frames on the stress fixture |
+| Cold start → window painted | aim for ≤ 250 ms. GPU init on Windows and Linux can dominate, so this is measured, not gated. Grammars load lazily, never at startup |
+| Reopen the last review from cache → diff visible | ≤ 150 ms after the window is painted |
+| Syntax colors | async: plain text first, colors within 100 ms on a typical MR. The diff view colors files one at a time, so the stress fixture takes about 8 s to color fully |
+| Network, git and ssh calls | never block; a spinner appears after 150 ms |
+| Terminal flooded with output (`yes`, a large `cat`) | the diff still scrolls with no dropped frames; only the visible terminal tab repaints, at most once per frame |
+
+### Stress fixture
+
+- 2,000 files and 100k changed lines.
+- One file with 50k lines and one line with 20k characters.
+- 200 threads.
+
+Memory: ≤ 150 MB idle on a typical MR (a guess until measured), ≤ 900 MB on the stress fixture. E0 measured 829 MB peak; about half is the diff view's per-span style storage (about 167 bytes per span).
+
+### Techniques
+
+| Area | Technique |
+|---|---|
+| Diff list | gpui-component's `Diff`: one virtualized list with sticky file headers. `set_files` runs only when a target or head loads; threads, drafts and collapse go through calls that keep scroll and selection. If `Diff` fails M0, the fallback is a gpui `list` with `ListState::splice` and a header overlay |
+| Context | Files that start expanded get full-file context, so expanding needs no second git call. Files that start collapsed (generated, lockfiles, over 5k changed lines) get `-U3`, and their full context is fetched when expanded |
+| File tree | `uniform_list` over the flattened visible nodes |
+| Text shaping | A stable `SharedString` and stable runs per row, so shaping hits `LineLayoutCache` |
+| Long lines | Lines over 2k characters are cut off, with a "show full line" control |
+| Large files | Lockfiles, generated files and files over 5k changed lines start collapsed |
+| Word diff | gpui-component's inline diff, skipped for lines over 1k characters |
+| Panels | Each panel is a separate entity rendered with `.cached()`. It needs a definite size, which panels have |
+| Highlighting | tree-sitter through `Diff`'s highlighter hook, per hunk side, cached. Full-context files are one hunk, so multi-line strings and comments color correctly on both sides |
+
+### Checks
+
+- **CI bench (CPU side):** gpui headless with `bench-support`, scripted scroll, jump and toggle over the stress fixture.
+  - Fails above 16 ms p99, a ceiling that shared runners' jitter can't trip.
+  - Warns above 8.3 ms.
+- **Reference-machine bench per release:** the same script on each OS's reference machine, held to the frame budget above and to a 20% regression limit against the previous release.
+- **Real-GPU check per release:** the profiler overlay on each reference machine, scrolling the stress fixture. The headless bench can't see GPU or shaping costs.
+- **Dev builds:** gpui's `profiler` hang detector, with `frame_budget` taken from the display's refresh rate.
+
+## 9. Error handling
+
+| Failure | Behavior |
+|---|---|
+| ssh: unknown host key | Message: "Connect once with `ssh <host>` in a terminal to trust the host key." |
+| ssh: no agent or passphrase-protected key | Message with the fix for each OS. On Windows that means enabling the `ssh-agent` service |
+| ssh: 2FA or interactive bastion | Message suggesting a ControlMaster session (Linux/macOS) or a key-based jump host |
+| ssh connection drops | The status bar shows the host as offline. The last snapshot stays readable and drafts keep working. Rever retries with backoff |
+| Token invalid or expired (401/403) | A status-bar error links to Accounts. Drafts stay saved on disk |
+| Token lacks a scope | The error names the scopes rever needs and links to Accounts |
+| Rate limited (429, or GraphQL `RATE_LIMITED`) | Backoff using `Retry-After`, with the wait shown in the status bar |
+| Offline | Cached reviews open read-only and drafting works. Submit is disabled until the forge answers again |
+| Submit fails partway | GitHub's comments sit in a pending review only you can see, and the retry resumes it. GitLab resumes from the stored remote draft ids. Forgejo submits in one call. Nothing is half-posted for others |
+| GitHub: a pending review already exists | Rever shows its comments and lets you include them or discard it |
+| The MR is merged or closed | The Overview header says so; only Comment is offered |
+| GitLab: no `diff_refs` yet, or the fork's branch is gone | The review shows "Couldn't load" with the forge's reason and Retry |
+| The head moves during a review | The status bar says so and History marks the new commits. Drafts are re-anchored, and unmappable drafts are marked outdated (§5) |
+| Force push breaks "since last review" | The last reviewed head is no longer an ancestor, so rever shows the full diff and the status bar says the history was rewritten |
+| Partial clone refused by the server | Rever falls back to a full clone, and the status bar notes it |
+| The cache's borrowed checkout moved or was deleted | Rever drops the alternates entry and fetches what is missing (§5) |
+| Comment now or reply now fails | The text goes back into the composer or reply field, and the forge's error shows in the status bar. Nothing is lost |
+| Agent exits | The chat shows the exit code and the end of stderr, with a Restart button. The transcript stays |
+| Agent asks to edit or run something | Denied automatically, with a line in the chat |
+| Binary, submodule, LFS, symlink | A dedicated placeholder row with the old and new pointer or SHA |
+| `git` missing or older than 2.40 on this computer | Checked at startup; a blocking message explains how to install it |
+| `git` older than 2.30 on a remote host | The remote's project shows the version found and the one needed |
+| A panic | The panic and its backtrace go to the log; the log path is in "Open log" in the palette |
+
+## 10. Testing
+
+| Layer | How |
+|---|---|
+| `git`, `diff` | Fixture repositories built by a script into a temp dir. Golden snapshots (`insta`) of rows for unified and split mode, renames, modes, symlinks, submodules, LFS pointers, CRLF, binary and huge files, untracked files and a repository with no commits |
+| Re-anchoring | Property tests: a draft whose line survives a random edit must map to the same text |
+| Push compare | Fixture repositories with a rebase onto a newer base, with and without conflicts |
+| `forge` | `httpmock` with recorded JSON per forge and version, covering pagination, 429, GraphQL `errors`, `ETag`, the pending-review conflict, a resumed GitHub submit and GitLab's remote drafts. Anchor positions are checked against the forge documentation examples |
+| ssh | The batch script and framing are tested by piping them into a local `sh -s` on Linux and macOS. One optional test runs against a real sshd container |
+| `agent` | A small fake ACP agent built as a test binary. It checks the handshake, prompt, streaming, cancel, MCP tool calls, the remote start script and that edit/execute permission requests are denied |
+| `update` | Pure tests: feed messages, assert state and effects, with no runtime. Most domain behavior is tested here |
+| UI | gpui `TestAppContext`, only for what gpui itself can get wrong: panel toggles, sidebar views, navigation, collapse, composer, context menus, settings window and scopes, empty states |
+| Performance | The CI bench and the per-release checks from §8 |
+| Platforms | CI matrix: Linux, macOS, Windows. The bench gate runs on Linux; the other two run the test suite. Windows CI runs `rever-cli askpass` from a path with spaces |
+
+## 11. Milestones
+
+Each milestone groups epics from FEATURES.md and produces something you can use. FEATURES.md's order is the build order.
+
+| # | Epics | Delivers |
+|---|---|---|
+| M0 | E0 | **gpui spike, about 2 weeks, go/no-go.** Unsigned builds on all three OSes that render the stress fixture: unified and split, sticky headers, text selection, the inline composer with IME input, highlighting of both sides. The diff is gpui-component's `Diff` fed from a stub of `rever-core` state, so the spike also proves the core/UI seam and the component's scale; the frame bench runs on this real diff. If gpui fails here, we know before writing forge, ssh or ACP code |
+| M1 | E1–E12 | Local review: uncommitted changes, branch, commit or range; file tree, viewed marks, drafts, export, command palette, open in editor, the CI bench |
+| M2 | E13–E18 | GitHub and GitLab: accounts, MR picker, overview, threads, comment now, re-anchoring, submit, "since last review", push compare |
+| M3 | E19 | Remote sources over ssh |
+| M4 | E21, E22 | Assistant: ACP agents, agent settings pages with session options, MCP tools, remote agents, permission policy |
+| M5 | E20, E23, E24 | Forgejo/Codeberg (Gitea best effort), terminal panel, packaging: AppImage and tarball on Linux, a notarized `.dmg` on macOS, a signed MSI on Windows |
+
+## 12. Stack
+
+| Concern | Choice | License |
+|---|---|---|
+| UI | `gpui-kit` 0.13, which brings gpui-component and `gpui-pre =0.3.16` (a gpui snapshot) with its platform crates | Apache-2.0 |
+| Runtime | `tokio`, owned by the core on its own thread; no gpui bridge | MIT |
+| HTTP | `reqwest` 0.13 with its default rustls, which includes the platform verifier | MIT/Apache |
+| Storage | JSON files through `serde_json`, no database (D28) | MIT/Apache |
+| Syntax highlighting | `tree-sitter` and `tree-sitter-highlight`, with 23 curated MIT/Apache grammars. Highlight queries come from the grammar crates or nvim-treesitter (Apache-2.0), **not** from Zed | MIT, Apache-2.0 |
+| Diff | `similar` 2.7, the copy gpui-component already uses | Apache-2.0 |
+| Agents | `agent-client-protocol` (v1) and `rmcp` | Apache-2.0 |
+| Terminal | `alacritty_terminal` 0.26 (PTY, ConPTY and VT parsing) | Apache-2.0 |
+| Keyring | `keyring-core` with one store crate per OS (pure-Rust D-Bus on Linux) | MIT/Apache |
+| Logs | `tracing` with `tracing-subscriber` and `tracing-appender`: daily files, seven kept | MIT |
+| Git | the system `git` CLI: ≥ 2.40 on this computer, ≥ 2.30 on remote hosts | — |
+| Notices | `cargo-about` for crates, plus a manifest for bundled grammars, queries and icons | — |
+| Packages | `cargo-packager`: AppImage, `.dmg` and MSI from one config | — |
+| Everything else | persistent data, settings, fuzzy filter, paths, time, CLI helpers, tests and license gates, with versions and rejected alternatives: [docs/architecture.md §7](docs/architecture.md#7-crates) | permissive only (docs/architecture.md §6) |
+
+## 13. Decisions
+
+| # | Decision |
+|---|---|
+| D1 | Linux, macOS and Windows for v1 |
+| D2 | Commercial (closed or BSD-3). No GPL code or assets |
+| D3 | The assistant is any ACP agent; there is no built-in LLM |
+| D4 | The assistant explains, and the permission policy enforces that it can't change anything. Hand-back is the forge review for MRs and an export for everything else |
+| D5 | The git CLI is used for every source. Local sources run git directly; ssh means `sh -s` batches sent over stdin |
+| D6 | The frame budget is half the display's frame interval: 120 Hz is the aim, 60 Hz the floor on reference machines. CI fails above a 16 ms ceiling |
+| D7 | All panels collapse |
+| D8 | Rever never writes to your repositories. MRs go through a managed cache |
+| D9 | tree-sitter replaces syntect/two-face, for clear grammar licenses and whole-file highlighting |
+| D10 | M0 is a gpui go/no-go spike on all three OSes, run before any forge, ssh or ACP work |
+| D11 | Native desktop UI. Only the requested surfaces are visible; there are no tags, banners or toasts, and the only counts are the diff's +/− totals and the pending drafts on Submit. Settings live in a separate Zed-style window shared with rest-client, and the sidebar has Explorer, Changes and History |
+| D12 | Elm-style core with no UI dependency: the UI and the agent send messages, a pure `update` returns effects, the GUI observes immutable state. The diff view is gpui-component's `Diff` (docs/architecture.md, A1–A8) |
+| D13 | Comments publish two ways, as on GitHub and GitLab: Add to review (drafts, posted together on Submit) or Comment now |
+| D14 | Adopted from the UI research (docs/research/review-ui-patterns.md): draft list and count on Submit, push-to-push compare without rebase noise, thread navigation, file-level comments, narrow-pane split fallback, collapse on viewed and hide viewed, status-bar filters, answer to draft, `?` sheet with a single-key switch, generated files from `.gitattributes` |
+| D15 | A terminal panel with tabs under the diff, one shell per tab, opened in the project (over ssh for remote sources). Not shared with the assistant, not restored after a restart |
+| D16 | Comments only on lines inside the forge's hunks, on every forge; expanded context is read-only |
+| D17 | GitHub reviews submit through GraphQL as a pending review that resumes after a failure |
+| D18 | No background polling: a review refreshes on window focus, on Refresh and before Submit, with `ETag` |
+| D19 | Rever speaks ACP v1 only. Agent options are cached from real sessions and refreshed on request, never by opening a settings page |
+| D20 | MCP runs on `127.0.0.1` with a session token, reached through the `rever-cli mcp` stdio bridge on every OS |
+| D21 | git ≥ 2.40 on this computer, ≥ 2.30 on remote hosts |
+| D22 | Raw HTML in forge and agent markdown shows as text, remote images are not loaded, links show their full URL |
+| D23 | Offline, Submit waits: no queued submit. Drafts are already safe |
+| D24 | One main window in v1, one `Core` per process |
+| D25 | Panic logs only; no native crash dumps in v1 |
+| D26 | Keymap: vim-style single keys in the diff (with a setting to turn them off), no key for Submit review, Control-based terminal keys on macOS |
+| D27 | E0 go on Linux: keep gpui-component's `Diff`, syntax colors through its highlighter hook. Accepted: the 105 ms unified/split switch and 8 s full coloring on the stress fixture. Open: the Windows build, IME. The macOS build and the Xcode git version are left out of E0 |
+| D28 | No database. Each review, project and agent has one JSON file in the state directory, loaded when it opens and replaced atomically on save; new fields take serde defaults, so there are no migrations. `rever.lock` keeps one rever per user: a second launch exits and says why |
+| D29 | Settings and the keymap are TOML (`settings.toml`, `keymap.toml`), edited in place with comments kept; `toml_edit` approved |
+
+## 14. Review log
+
+### Gemini 4 Neon, plan review, 2026-12-07
+
+| # | Finding | Outcome |
+|---|---|---|
+| 1 | Scope on a git-pinned gpui is the biggest risk | **Accepted:** M0 is a go/no-go spike on three OSes (D10). **Rejected:** cutting ssh, which is the core remote-agent use case |
+| 2 | Forge API errors: GitHub resolve is GraphQL-only; comments outside hunks get a 422; GitLab `bulk_publish` publishes every draft and needs `line_range`; Gitea comments are single-line | **Accepted:** capability matrix (§6), read-only expanded context, re-anchoring, remote draft ids, pending-review handling |
+| 3 | Partial clone, git auth and mutating user repos | **Accepted:** managed cache with alternates (D8), `GIT_ASKPASS`, filter fallback. **Corrected:** git fetches missing blobs in one batch per diff command, not one per blob |
+| 4 | Grammars bundled by two-face have mixed licenses | **Accepted:** switched to tree-sitter with curated grammars and an asset manifest (D9) |
+| 5 | MCP token visible in argv, bare-repo cwd, read-only claim not enforced | **Accepted:** token in env, detached worktree, permission policy (§7) |
+| 6 | ssh `sh -c` breaks with some login shells; separator framing; no working-tree target | **Accepted:** `sh -s` over stdin with length-prefixed output, `Target::WorkingTree`, ssh fixes in §9 |
+| 7 | gpui `list` has no sticky headers; the headless bench misses GPU cost; cold start; hunk-only highlighting | **Accepted:** gpui-component's `Diff` with its sticky headers, per-release GPU check, cold start measured rather than gated, whole-file highlighting |
+| 8 | Keyring on minimal Linux setups; corporate CAs | **Accepted:** env/file fallback, platform verifier, custom CA per account |
+| 9 | Missing states: overview, edit/delete, pagination, 429, pending review, offline, renames, submodules, LFS, CRLF | **Accepted:** all added (§2, §5, §6, §9) |
+| 10 | Cut Forgejo, ssh, expandable context, `.rever/review.md`, dual context paths, the M0 bench | **Partly accepted:** Forgejo moves to M5; the two context paths merge into one (inline context, plus MCP for local agents); the M0 bench runs on a real diff. **Rejected:** cutting ssh, Codeberg (both requested), expandable context (now read-only) and the review file (one command, and it matters for remote agents) |
+
+### Gemini 4 Neon, review of the three documents, 2026-12-07
+
+| Area | Outcome |
+|---|---|
+| Contradictions | **Accepted:** `Diff` replaces the hand-rolled list everywhere, with the list as the M0 fallback; outside-hunk comments are off on every forge (D16); Zed queries removed from §1; one data model in docs/architecture.md; milestones group epics; word diff is gpui-component's with a core fallback; the settings stores named; queued submit cut (D23); D11 names its counts; single-key shortcuts are user-only and apply at once; the keymap has a context column with `Ctrl-O` and the reply keys |
+| `Diff` usage | **Accepted:** `set_files` only when a target or head loads; both sides highlighted, in batches; full context only for files that start expanded. E0 checks the `Diff` calls that keep scroll and selection, a leading slot for the Overview (else the Overview becomes its own view from the sidebar) and the span-highlight cost at scale |
+| Processes | **Accepted:** local git runs without `sh`; remote agents start through an `sh -s` script; MCP on `127.0.0.1` (D20); MCP replies are effects; the runtime owns its thread; `UiMsg` gets its own channel |
+| Forge APIs | **Accepted:** GitHub submit through GraphQL (D17) with the root comment id for replies; GitLab summary note, `line_code`, file comments gated per path; Forgejo listing per repo, line-number semantics, edit and delete gated |
+| Epics | **Accepted:** E0 resized and stripped of signing and the gpui 0.2.2 view; the core comes before the shell; commands after the shell; the MR comment epic split in three with head movement before submit; the assistant split in two; missing Needs added; open in editor merged into navigation; `rever-cli` created with the MR cache |
+| Missing states | **Accepted:** adding a forge repository, refreshing (D18), empty states, untracked files and unborn HEAD, MR states, cache repair and cleanup, outdated threads in the Overview, GitLab suggestion syntax, hostile markdown (D22), Stop and per-review conversations, GraphQL errors and scopes, one main window (D24) |
+| Over-engineering | **Accepted:** replay cut; `rpds` dropped; settings re-read on focus instead of watched; CI gates on a 16 ms ceiling (D6); ACP v2 dropped (D19). **Rejected:** deferring MCP (kept, over TCP), cutting push compare (the force-push use case), and moving Settings into the main window (a decided design) |
+
+### Crate research, 2026-12-07 (docs/research/crates.md)
+
+| Question | Outcome |
+|---|---|
+| License allow-list | 0BSD and BSL-1.0 join the allow-list (gpui-component and `notify` need them; both ask less than MIT). `cbindgen` and `option-ext` (MPL-2.0) are allowed as build-time-only exceptions: they run at build time and nothing of them ships. `dwrote` (MPL-2.0, gpui's Windows font backend) is allowed unmodified, decided 2026-12-07 |
+| git minimum | 2.40 on this computer, 2.30 on remote hosts (D21); no `gix-attributes` |
+| Raw HTML and images in markdown | Shown as text, images not loaded (D22) |
+| ACP v2 | v1 only (D19) |
+| New crates | Approved: `gpui-kit`, `serde`, `serde_json`, `anyhow`, `tracing-subscriber`, `tracing-appender`, `tempfile`, `which`, `shlex`, `keyring-core` and its three store crates, `vte`, `alacritty_terminal`, and `cargo-packager` as a build tool. `keyring`, `rpds` and the separate `rustls-platform-verifier` entry are dropped |
+| `similar` | 2.7, shared with gpui-component |
+| Terminal editors | Open in a terminal tab (§2.15) |
+| Native crash dumps | No; panics are logged (D25) |
+| Zed's queries | Removed from §1 |

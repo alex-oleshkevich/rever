@@ -1,0 +1,18 @@
+/target/
+
+# Agent skills, generated from .apm/skills and apm.yml
+/.agents/skills
+/.claude/skills
+apm_modules/
+
+# Beads / Dolt
+.dolt/
+*.db
+.beads-credential-key
+*.gate.lock*
+
+var/
+.playwright-cli/
+
+# Beads / Dolt files (added by bd init)
+.beads/proxieddb/

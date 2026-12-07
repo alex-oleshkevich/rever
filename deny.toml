@@ -1,0 +1,32 @@
+[graph]
+all-features = false
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0", "CC0-1.0", "Unlicense", "0BSD", "BSL-1.0"]
+confidence-threshold = 0.9
+private = { ignore = true }
+exceptions = [
+    { allow = ["MPL-2.0"], crate = "cbindgen" },
+    { allow = ["MPL-2.0"], crate = "option-ext" },
+    { allow = ["MPL-2.0"], crate = "dwrote" },
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[advisories]
+ignore = [
+    { id = "RUSTSEC-2024-0384", reason = "instant, via gpui-base; until gpui-kit moves" },
+    { id = "RUSTSEC-2024-0436", reason = "paste, via gpui-component; until gpui-kit moves" },
+    { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile, via gpui-pre-reqwest; until gpui-kit moves" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser, via cosmic-text in gpui-pre-wgpu; until gpui-kit moves" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant, via accesskit_unix in gpui; until gpui-kit moves" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names, via accesskit_unix in gpui; until gpui-kit moves" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, via accesskit_unix in gpui; until gpui-kit moves" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
