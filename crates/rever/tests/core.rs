@@ -1,6 +1,15 @@
-use gpui_kit::TestAppContext;
+use std::time::Instant;
+
+use gpui_kit::{
+    AppContext, Bounds, Focusable, TestAppContext, WindowBounds, WindowOptions, px, size,
+    test::TestWindowExt,
+};
+use rever::spike::SpikeView;
 use rever_core::{Core, CoreConfig, Settings};
 use tempfile::TempDir;
+
+const WINDOW_WIDTH: f32 = 1400.;
+const WINDOW_HEIGHT: f32 = 900.;
 
 fn dirs() -> (TempDir, CoreConfig) {
     let root = TempDir::new().unwrap();
@@ -38,4 +47,49 @@ async fn shutdown_right_after_start_joins_cleanly(cx: &mut TestAppContext) {
     let core = Core::start(config).unwrap();
     core.shutdown();
     assert!(core.state().changed().await.is_err());
+}
+
+// GIVEN a window showing the spike view with no files
+// WHEN the window has rendered
+// THEN the diff's focus handle is focused
+#[gpui_kit::test]
+async fn spike_focuses_diff(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        rever::spike::bind_keys(cx);
+    });
+    let (handle, workspace) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| {
+                    cx.new(|cx| {
+                        SpikeView::new(Vec::<String>::new, Instant::now(), false, false, window, cx)
+                    })
+                },
+            )
+        })
+        .await
+        .unwrap();
+
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    let focused = cx
+        .update_window(handle, |_, window, cx| {
+            workspace
+                .read(cx)
+                .diff()
+                .focus_handle(cx)
+                .is_focused(window)
+        })
+        .unwrap();
+
+    assert!(focused);
 }

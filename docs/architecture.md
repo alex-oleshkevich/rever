@@ -103,6 +103,7 @@ pub struct State {
     pub agent_options: Arc<BTreeMap<AgentId, Arc<AgentOptions>>>, // cached, or the agent's start error
     pub terminals: Arc<[Terminal]>,                    // terminal_id, project_id, title, running or exited(code), grid handle
     pub notices: Arc<[Notice]>,                        // status-bar messages with ids, cleared by Tick or DismissNotice
+    pub layout: Layout,                                // panels' open and size, window bounds; zen is not saved
 }
 
 pub struct Review {
@@ -145,6 +146,8 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect>;
 | `Terminal` | `alacritty_terminal`'s PTY and event loop, one OS thread per tab | output goes into the tab's `Arc<FairMutex<Term>>` and bumps a per-tab frame counter the GUI watches; only title, bell and exit become `Msg::Terminal` |
 
 Settings: `toml_edit` reads and writes `settings.toml`, keeping comments; writes are atomic through `tempfile` in the same directory, after resolving a symlinked file. The GUI sends `ReloadSettings` when a window regains focus; changes arrive as `Msg::Settings`. No file watcher.
+
+Layout: `layout.json` in the state directory holds each panel's open state and size, and the window's bounds and maximized state. `Core::start` reads it (a missing or broken file gives the defaults, logged, no notice); `UiMsg::SetLayout` and `UiMsg::SetWindow` write it through `Effect::SaveLayout` with the same atomic replace as settings. The window sends its bounds once, when it closes; at launch, bounds off every display are centered on the primary one.
 
 Logs: `tracing-subscriber` with `tracing-appender`, daily files in the state directory (the data directory on macOS and Windows, where `etcetera` has no state directory), seven kept. A panic hook writes the panic and backtrace through `tracing`.
 
@@ -247,14 +250,14 @@ flowchart TD
 | UI fence | `cargo tree -e normal` lists no `gpui` for `rever-core` and `rever-model`, and no `tokio` for `rever-model` |
 | Pure update | `rever-model` depends on nothing but `serde`; its `clippy.toml` bans files, processes, sockets, `Instant::now` and `SystemTime::now` |
 | UI never blocks | `clippy.toml` in `rever` bans `std::fs`, `std::process` and blocking network calls |
-| Licenses | `cargo deny check licenses bans advisories sources`. Allow-list: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, CC0-1.0, Unlicense, 0BSD, BSL-1.0. Exceptions, each with its reason: `cbindgen` and `option-ext` (MPL-2.0, run only at build time); `dwrote` (MPL-2.0, gpui's Windows font backend through zed-font-kit, shipped unmodified, its source available upstream). Unmaintained-crate advisories in the gpui stack get an `ignore` entry with a reason until gpui-kit moves. `cargo about` writes the notices file |
+| Licenses | `cargo deny check licenses bans advisories sources`. Allow-list: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, CC0-1.0, Unlicense, 0BSD, BSL-1.0. Exceptions, each with its reason: `cbindgen` (MPL-2.0, runs only at build time); `dwrote` and `option-ext` (MPL-2.0, in gpui's font stack: `dwrote` is the Windows font backend, `option-ext` comes through zed-font-kit → `dirs` on Linux and macOS; both shipped unmodified, their source available upstream). Unmaintained-crate advisories in the gpui stack get an `ignore` entry with a reason until gpui-kit moves. `cargo about` writes the notices file |
 | Tests | `cargo nextest run --workspace` on Linux, macOS, Windows |
 
 ## 7. Crates
 
 | Concern | Choice | Version | License | Instead of |
 |---|---|---|---|---|
-| GUI | `gpui-kit`: gpui-component, gpui-base, the platform crates and Lucide icons, pinning `gpui-pre` | 0.13.0, `gpui-pre =0.3.16` | Apache-2.0 | `gpui-component` alone: no platform crate, so no window; official `gpui` 0.2.2: gpui-component doesn't build on it |
+| GUI | `gpui-kit`: gpui-component, gpui-base, the platform crates and Lucide icons, pinning `gpui-pre`. Features `gpui-pre`, `component`, `assets`, `web-threads` with defaults off, shared with rest-client, which depends on `rever-ui` through git; the `rever` binary adds `x11` | 0.13.0, `gpui-pre =0.3.16` | Apache-2.0 | `gpui-component` alone: no platform crate, so no window; official `gpui` 0.2.2: gpui-component doesn't build on it |
 | Elm loop | our own `update` in `rever-core` | — | — | `crux_core` 0.20: built for shells that perform the effects; `gpui_tea` 0.1: too young; `iced`: a different toolkit |
 | Collections | `Arc<BTreeMap>` and `Arc<[T]>` from std | — | — | `rpds`: structural sharing for maps that hold a handful of entries |
 | Runtime | `tokio`, owned by the core | ≥ 1.54.1 | MIT | `gpui_tokio`: not on crates.io, and unneeded |
@@ -272,7 +275,7 @@ flowchart TD
 | Settings | `toml_edit` (`serde`), `tempfile` for atomic writes | 0.25.21, 3.27.0 | MIT/Apache | `toml`: drops comments on write; `jsonc-parser`: settings are TOML (PLAN D29); `notify`: a watcher, replaced by re-reading on focus |
 | Commands | `which` for `PATHEXT` on Windows, `shlex` for `$EDITOR` with arguments | 8.0.7, 2.0.1 | MIT, MIT/Apache | — |
 | Fuzzy filter | `frizbee` | 0.13.0 | MIT | `fuzzy-matcher`: unmaintained since 2020; `nucleo-matcher`: MPL-2.0 |
-| Paths, time | `etcetera`, `jiff` | 0.11.0, 1.1.0 | MIT/Apache, MIT/Unlicense | `dirs`, `directories`: pull in `option-ext` (MPL-2.0) |
+| Paths, time | `etcetera`, `jiff` | 0.11.0, 1.1.0 | MIT/Apache, MIT/Unlicense | `dirs`, `directories`: chosen against for `option-ext` (MPL-2.0), which gpui's font stack ships anyway (§6); no gain in switching back |
 | Errors, logs | `thiserror` (core), `anyhow` (binaries), `tracing`, `tracing-subscriber`, `tracing-appender` | 2.0, 1.0.105, 0.1, 0.3.23, 0.2.5 | MIT/Apache, MIT | `human-panic`, `sentry`: stderr reports, or data leaving the machine |
 | CLI helpers | `clap` | 4.6 | MIT/Apache | — |
 | Tests | `insta`, `proptest`, `httpmock` (with `record`), `tempfile`, `cargo-nextest` | 1.49, 1.12, 0.9, 3.27, 0.9 | MIT/Apache | `wiremock`, `mockito`: no recording |
@@ -304,7 +307,7 @@ flowchart TD
 | A4 | GUI on `gpui-kit` 0.13 / `gpui-pre =0.3.16`, with `diff::Diff` for the diff view; a `list`-based view is the M0 fallback for the diff only |
 | A5 | Crates: pure `rever-model`, `rever-core` with the runtime and no UI, generic `rever-ui` with no rever types, the `rever` app; `rever-cli` holds only `askpass` and `mcp` (§2) |
 | A6 | No TUI or headless frontend now; the `Core` interface leaves room for one |
-| A7 | License allow-list is permissive only (§6). MPL-2.0 stays out of anything that ships, which rules out `nucleo`, `cynic`, `imbl` and `dirs`; build-time-only tools and the unmodified `dwrote` in the gpui stack are listed exceptions |
+| A7 | License allow-list is permissive only (§6). MPL-2.0 stays out of anything that ships, which rules out `nucleo`, `cynic`, `imbl` and `dirs`; build-time-only tools and the unmodified `dwrote` and `option-ext` in the gpui stack are listed exceptions |
 | A8 | Terminal output is the one stream outside `update`: the effect runner owns each PTY and its grid, the GUI reads the grid and repaints at most once per frame, and only tab lifecycle (open, title, exit) and keystrokes are messages |
 | A9 | Two channels into `update`: unbounded for `UiMsg`, polled first; bounded for effect results, which wait when full |
 | A10 | MCP is an `rmcp` server on `127.0.0.1` with a session token, reached through `rever-cli mcp`; replies are `Effect::McpReply` |

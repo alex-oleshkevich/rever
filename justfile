@@ -19,6 +19,9 @@ test-one crate test:
 lint-one crate:
     cargo clippy -p {{crate}} --all-targets -- -D warnings
 
+check-one crate:
+    cargo clippy -p {{crate}} --lib -- -D warnings
+
 run *args:
     scripts/run.sh {{args}}
 

@@ -6098,6 +6098,7 @@ dependencies = [
  "gpui-kit",
  "rever-core",
  "rever-testkit",
+ "rever-ui",
  "tempfile",
  "tracing",
  "tracing-appender",
@@ -6111,6 +6112,7 @@ dependencies = [
  "etcetera",
  "rever-model",
  "rever-testkit",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -6131,6 +6133,13 @@ dependencies = [
 [[package]]
 name = "rever-testkit"
 version = "0.0.0"
+
+[[package]]
+name = "rever-ui"
+version = "0.0.0"
+dependencies = [
+ "gpui-kit",
+]
 
 [[package]]
 name = "rgb"

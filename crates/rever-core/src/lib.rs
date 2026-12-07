@@ -1,5 +1,6 @@
 mod runtime;
 mod settings;
+mod store;
 
 use std::{
     cell::RefCell,
@@ -18,7 +19,10 @@ use tokio::{
 };
 use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
 
-pub use rever_model::{Notice, NoticeId, NoticeSource, Setting, Settings, State, Theme, UiMsg};
+pub use rever_model::{
+    Layout, Notice, NoticeId, NoticeSource, PanelLayout, Setting, Settings, State, Theme, UiMsg,
+    WindowLayout,
+};
 
 const HIGHLIGHT_NAMES: [&str; 10] = [
     "keyword", "function", "type", "string", "comment", "number", "constant", "property",
@@ -45,10 +49,14 @@ pub struct CoreConfig {
 impl CoreConfig {
     pub fn from_platform() -> Result<CoreConfig, StartError> {
         let strategy = choose_base_strategy()?;
-        let state_dir = strategy.state_dir().unwrap_or_else(|| strategy.data_dir());
+        let state_dir = strategy
+            .state_dir()
+            .unwrap_or_else(|| strategy.data_dir())
+            .join("rever");
+        create_dir_all(&state_dir)?;
         Ok(CoreConfig {
             config_dir: strategy.config_dir().join("rever"),
-            state_dir: state_dir.join("rever"),
+            state_dir,
         })
     }
 }
@@ -92,8 +100,10 @@ impl Core {
         }
 
         let settings_path = config.config_dir.join("settings.toml");
+        let layout_path = config.state_dir.join("layout.json");
         let mut state = State::default();
         let _ = update(&mut state, Msg::Settings(settings::load(&settings_path)));
+        state.layout = store::load_layout(&layout_path);
 
         let (state_tx, state_rx) = watch::channel(Arc::new(state.clone()));
         let (ui_tx, ui_rx) = mpsc::unbounded_channel();
@@ -105,7 +115,14 @@ impl Core {
             .name("rever-core".into())
             .spawn(move || {
                 let _lock: File = lock;
-                runtime.block_on(runtime::run(state, state_tx, ui_rx, stop_rx, settings_path));
+                runtime.block_on(runtime::run(
+                    state,
+                    state_tx,
+                    ui_rx,
+                    stop_rx,
+                    settings_path,
+                    layout_path,
+                ));
             })?;
         Ok(Core {
             ui: ui_tx,

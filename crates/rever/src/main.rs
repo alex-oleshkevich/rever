@@ -1,64 +1,24 @@
-use std::{process::ExitCode, sync::Arc};
+use std::process::ExitCode;
 
 use anyhow::Result;
-use gpui_kit::{
-    AppContext, Context, IntoElement, Render, Styled, Subscription, TaskExt, Window, WindowOptions,
-    component::ActiveTheme, div,
+use gpui_kit::{AppContext, TaskExt, px, size};
+use rever::{
+    logs,
+    workspace::{Workspace, apply_settings, bind_keys, bounds_from_layout},
 };
-use rever::logs;
-use rever_core::{Core, CoreConfig, Settings, StartError, UiMsg};
+use rever_core::{Core, CoreConfig, StartError};
+use rever_ui::Metrics;
 use tracing::{error, info};
 
-struct Main {
-    core: Core,
-    _activation: Subscription,
-}
-
-impl Main {
-    fn new(core: Core, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut state = core.state();
-        cx.spawn(async move |_, _| {
-            let mut applied: Option<Arc<Settings>> = None;
-            loop {
-                let settings = state.borrow().settings.clone();
-                if applied
-                    .as_ref()
-                    .is_none_or(|old| !Arc::ptr_eq(old, &settings))
-                {
-                    info!(
-                        theme = ?settings.theme,
-                        ui_font_size = settings.ui_font_size,
-                        code_font_size = settings.code_font_size,
-                        "settings applied"
-                    );
-                    applied = Some(settings);
-                }
-                if state.changed().await.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
-        let _activation = cx.observe_window_activation(window, |this, window, _| {
-            if window.is_window_active() {
-                this.core.send(UiMsg::ReloadSettings);
-            }
-        });
-        Self { core, _activation }
-    }
-}
-
-impl Render for Main {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().bg(cx.theme().background)
-    }
-}
-
-impl Drop for Main {
-    fn drop(&mut self) {
-        self.core.shutdown();
-    }
-}
+const METRICS: Metrics = Metrics {
+    title_bar: px(38.),
+    status_bar: px(28.),
+    panel_head: px(36.),
+    control: px(26.),
+    window_control_width: px(44.),
+    window_min: size(px(800.), px(500.)),
+    window_initial: size(px(1280.), px(800.)),
+};
 
 fn main() -> Result<ExitCode> {
     let config = CoreConfig::from_platform()?;
@@ -86,14 +46,23 @@ fn main() -> Result<ExitCode> {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            rever_ui::init(METRICS, cx);
+            bind_keys(cx);
+            let settings = core.state().borrow().settings.clone();
+            apply_settings(&settings, cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
                 }
             })
             .detach();
-            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                cx.new(|cx| Main::new(core, window, cx))
+            let mut options = rever_ui::window_options("rever", "rever", cx);
+            if let Some(saved) = core.state().borrow().layout.window {
+                options.window_bounds =
+                    Some(rever_ui::restored_bounds(bounds_from_layout(saved), cx));
+            }
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| Workspace::new(core, window, cx))
             })
             .detach_and_log_err(cx);
         });

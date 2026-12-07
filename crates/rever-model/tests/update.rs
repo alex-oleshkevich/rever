@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use rever_model::{
-    Effect, Msg, Notice, NoticeId, NoticeSource, Setting, Settings, State, Theme, UiMsg, update,
+    Effect, Layout, Msg, Notice, NoticeId, NoticeSource, PanelLayout, Setting, Settings, State,
+    Theme, UiMsg, WindowLayout, update,
 };
 
 // GIVEN Settings::default()
@@ -250,4 +251,116 @@ fn loaded_equal_settings_clear_the_notice() {
     assert!(state.notices.is_empty());
     assert!(Arc::ptr_eq(&before, &state.settings));
     assert!(effects.is_empty());
+}
+
+// GIVEN a fresh state
+// THEN the sidebar is open at 270 px
+// AND the terminal is closed at 240 px
+// AND the assistant is closed at 360 px
+#[test]
+fn default_layout() {
+    let state = State::default();
+
+    assert_eq!(
+        state.layout,
+        Layout {
+            sidebar: PanelLayout {
+                open: true,
+                size: 270,
+            },
+            terminal: PanelLayout {
+                open: false,
+                size: 240,
+            },
+            assistant: PanelLayout {
+                open: false,
+                size: 360,
+            },
+            window: None,
+        }
+    );
+}
+
+// GIVEN a fresh state
+// WHEN the user sets a layout with the sidebar closed and 300 px wide
+// THEN the layout is stored
+// AND one save effect for that layout is returned
+#[test]
+fn set_layout_saves() {
+    let mut state = State::default();
+    let layout = Layout {
+        sidebar: PanelLayout {
+            open: false,
+            size: 300,
+        },
+        ..Layout::default()
+    };
+
+    let effects = update(&mut state, Msg::Ui(UiMsg::SetLayout(layout)));
+
+    assert_eq!(state.layout, layout);
+    assert_eq!(effects, vec![Effect::SaveLayout(layout)]);
+}
+
+// GIVEN a fresh state
+// WHEN the user sets the layout it already has
+// THEN no effect is returned
+// AND the layout is unchanged
+#[test]
+fn same_layout_saves_nothing() {
+    let mut state = State::default();
+    let layout = state.layout;
+
+    let effects = update(&mut state, Msg::Ui(UiMsg::SetLayout(layout)));
+
+    assert!(effects.is_empty());
+    assert_eq!(state.layout, layout);
+}
+
+// GIVEN a fresh state
+// WHEN the user saves the window at x 10, y 20, 1400 by 900, maximized
+// THEN the window is stored in the layout
+// AND one save effect for the layout is returned
+#[test]
+fn set_window_saves() {
+    let mut state = State::default();
+    let window = WindowLayout {
+        x: 10,
+        y: 20,
+        width: 1400,
+        height: 900,
+        maximized: true,
+    };
+
+    let effects = update(&mut state, Msg::Ui(UiMsg::SetWindow(window)));
+
+    assert_eq!(state.layout.window, Some(window));
+    assert_eq!(effects, vec![Effect::SaveLayout(state.layout)]);
+}
+
+// GIVEN a state that has saved the window
+// WHEN the same window is saved again
+// THEN no effect is returned
+#[test]
+fn same_window_saves_nothing() {
+    let mut state = State::default();
+    let window = WindowLayout {
+        x: 10,
+        y: 20,
+        width: 1400,
+        height: 900,
+        maximized: true,
+    };
+    update(&mut state, Msg::Ui(UiMsg::SetWindow(window)));
+
+    let effects = update(&mut state, Msg::Ui(UiMsg::SetWindow(window)));
+
+    assert!(effects.is_empty());
+}
+
+// GIVEN the default layout
+// THEN the window is not set
+#[test]
+fn default_layout_has_no_window() {
+    assert_eq!(Layout::default().window, None);
 }

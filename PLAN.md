@@ -159,7 +159,7 @@ The app looks and behaves like a native desktop app, Zed-style. Design rules are
 | Assistant panel | Transcript, then the composer: context chips from selected lines, the input, and a bar with the agent, model and effort pickers (one picker per session option the agent advertises) and Send, which turns into Stop while the agent answers |
 | Status bar | Panel toggles. Text appears only for exceptional state: offline, errors, background work, results of an action, and lasting filters (whitespace hidden, viewed files hidden), each clickable to undo |
 
-- All panels collapse and resize. Panel sizes and collapsed state are saved.
+- All panels collapse and resize. Panel sizes and collapsed state, and the window's size, position and maximized state, are saved (`layout.json` in the state directory); zen mode is not.
 - **Right-click a line:** Comment, Suggest change, Ask assistant, Copy, Open in editor, Hide whitespace changes.
 - **Right-click a file** (in the sidebar or its header): Comment on file, Mark viewed, Open in editor, Copy path; Tree/list in the sidebar.
 - **Right-click a commit:** Select new since last review, Select all. **Right-click a push:** Show or hide rebase-only changes.
@@ -644,7 +644,7 @@ Each milestone groups epics from FEATURES.md and produces something you can use.
 
 | Question | Outcome |
 |---|---|
-| License allow-list | 0BSD and BSL-1.0 join the allow-list (gpui-component and `notify` need them; both ask less than MIT). `cbindgen` and `option-ext` (MPL-2.0) are allowed as build-time-only exceptions: they run at build time and nothing of them ships. `dwrote` (MPL-2.0, gpui's Windows font backend) is allowed unmodified, decided 2026-12-07 |
+| License allow-list | 0BSD and BSL-1.0 join the allow-list (gpui-component and `notify` need them; both ask less than MIT). `cbindgen` (MPL-2.0) is allowed as a build-time-only exception. `dwrote` (MPL-2.0, gpui's Windows font backend) is allowed unmodified, decided 2026-12-07. Correction, 2026-12-07: `option-ext` (MPL-2.0) ships too, through gpui's zed-font-kit → `dirs` on Linux and macOS (`cargo tree -e normal -i option-ext --target all`), so it stands on the same unmodified-dependency footing as `dwrote` |
 | git minimum | 2.40 on this computer, 2.30 on remote hosts (D21); no `gix-attributes` |
 | Raw HTML and images in markdown | Shown as text, images not loaded (D22) |
 | ACP v2 | v1 only (D19) |

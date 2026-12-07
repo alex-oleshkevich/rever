@@ -25,8 +25,11 @@ key there lands in the user's session. The wayland-mcp tools are deferred; load 
 4. **Look.** `screenshot {max_dimension: 1600}`; pass `crop` for detail. The host window is scaled
    (1.25), so act in `space: "logical"` coordinates or with the screenshot's `shot_id`.
 5. **Focus, then drive.** The window only reloads `settings.toml` when it regains focus; niri
-   keeps focus on a lone window, so open a second app (alacritty) and click back to trigger it. Click into the diff before sending keys: the window opens without
-   keyboard focus (bead rever-dr6), and keys sent before the click go nowhere. `key` takes
+   keeps focus on a lone window, so open a second app (alacritty) and close it to trigger it. The
+   workspace holds keyboard focus at launch, so keys work without a click. The nested niri answers
+   a client's requests late while no input arrives (a 2 s `wl_display.sync`), so a repaint driven
+   by the core (a notice, a reload, maximize) can show seconds late: move the pointer before the
+   screenshot. `key` takes
    `observe: {delays_ms: [500]}` and returns a screenshot after the key. Use `scroll` for the wheel
    and `drag` for a selection.
 6. **Cover the change.** Every key, click, popover and state the change touches, in both themes

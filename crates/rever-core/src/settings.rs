@@ -1,14 +1,15 @@
 use std::{
-    fs::{canonicalize, create_dir_all, read_to_string},
-    io::{self, ErrorKind, Write},
+    fs::{canonicalize, read_to_string},
+    io::{self, ErrorKind},
     ops::Range,
     path::Path,
 };
 
 use rever_model::{Setting, Settings, Theme};
-use tempfile::NamedTempFile;
 use toml_edit::{DocumentMut, Value};
 use tracing::{info, warn};
+
+use crate::store;
 
 pub fn load(path: &Path) -> Result<Settings, String> {
     read(path).inspect_err(|text| warn!(error = ?text, "settings read failed"))
@@ -56,15 +57,7 @@ fn save(path: &Path, setting: Setting) -> Result<(), String> {
         Setting::CodeFontSize(size) => set(&mut document, "code_font_size", i64::from(size).into()),
     }
 
-    let parent = target.parent().unwrap_or(Path::new("."));
-    create_dir_all(parent).map_err(io_error)?;
-    let mut file = NamedTempFile::new_in(parent).map_err(io_error)?;
-    file.write_all(document.to_string().as_bytes())
-        .map_err(io_error)?;
-    file.as_file().sync_all().map_err(io_error)?;
-    file.persist(&target)
-        .map_err(|error| io_error(error.error))?;
-    Ok(())
+    store::replace(&target, document.to_string().as_bytes()).map_err(io_error)
 }
 
 fn set(document: &mut DocumentMut, key: &str, mut value: Value) {

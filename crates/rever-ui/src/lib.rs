@@ -1,0 +1,80 @@
+mod chrome;
+mod theme;
+mod workbench;
+
+use gpui_kit::component::TitleBar;
+use gpui_kit::{
+    App, Bounds, Global, Pixels, Size, TitlebarOptions, WindowBounds, WindowDecorations,
+    WindowOptions,
+};
+
+pub use chrome::{
+    empty_state, icon_button, notice_button, panel_head, panel_title, picker, status_bar,
+    tab_button, text_button, title_bar, window_controls,
+};
+pub use theme::{Palette, apply_theme};
+pub use workbench::{Panel, Panels, PanelsChanged, Side, WorkbenchState, workbench};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Metrics {
+    pub title_bar: Pixels,
+    pub status_bar: Pixels,
+    pub panel_head: Pixels,
+    pub control: Pixels,
+    pub window_control_width: Pixels,
+    pub window_min: Size<Pixels>,
+    pub window_initial: Size<Pixels>,
+}
+
+impl Global for Metrics {}
+
+pub fn init(metrics: Metrics, cx: &mut App) {
+    cx.set_global(metrics);
+}
+
+pub fn window_options(app_id: &str, title: &str, cx: &App) -> WindowOptions {
+    let metrics = cx.global::<Metrics>();
+
+    WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.to_string().into()),
+            ..TitleBar::title_bar_options()
+        }),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            metrics.window_initial,
+            cx,
+        ))),
+        window_min_size: Some(metrics.window_min),
+        window_decorations: Some(WindowDecorations::Client),
+        app_id: Some(app_id.to_string()),
+        ..TitleBar::window_options()
+    }
+}
+
+pub fn restored_bounds(saved: WindowBounds, cx: &App) -> WindowBounds {
+    let metrics = cx.global::<Metrics>();
+    let saved_bounds = saved.get_bounds();
+    let size = Size {
+        width: saved_bounds.size.width.max(metrics.window_min.width),
+        height: saved_bounds.size.height.max(metrics.window_min.height),
+    };
+    let candidate = Bounds {
+        origin: saved_bounds.origin,
+        size,
+    };
+    let on_screen = cx
+        .displays()
+        .iter()
+        .any(|display| display.bounds().contains(&candidate.center()));
+    let bounds = if on_screen {
+        candidate
+    } else {
+        Bounds::centered(None, size, cx)
+    };
+    match saved {
+        WindowBounds::Windowed(_) => WindowBounds::Windowed(bounds),
+        WindowBounds::Maximized(_) => WindowBounds::Maximized(bounds),
+        WindowBounds::Fullscreen(_) => WindowBounds::Fullscreen(bounds),
+    }
+}

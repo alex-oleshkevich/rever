@@ -1,9 +1,12 @@
 use std::sync::Arc;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 const DEFAULT_UI_FONT_SIZE: u16 = 14;
 const DEFAULT_CODE_FONT_SIZE: u16 = 13;
+const DEFAULT_SIDEBAR_SIZE: u16 = 270;
+const DEFAULT_TERMINAL_SIZE: u16 = 240;
+const DEFAULT_ASSISTANT_SIZE: u16 = 360;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -27,6 +30,50 @@ impl Default for Settings {
             theme: Theme::Dark,
             ui_font_size: DEFAULT_UI_FONT_SIZE,
             code_font_size: DEFAULT_CODE_FONT_SIZE,
+        }
+    }
+}
+
+// size in px
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PanelLayout {
+    pub open: bool,
+    pub size: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowLayout {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Layout {
+    pub sidebar: PanelLayout,
+    pub terminal: PanelLayout,
+    pub assistant: PanelLayout,
+    pub window: Option<WindowLayout>,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            sidebar: PanelLayout {
+                open: true,
+                size: DEFAULT_SIDEBAR_SIZE,
+            },
+            terminal: PanelLayout {
+                open: false,
+                size: DEFAULT_TERMINAL_SIZE,
+            },
+            assistant: PanelLayout {
+                open: false,
+                size: DEFAULT_ASSISTANT_SIZE,
+            },
+            window: None,
         }
     }
 }
@@ -57,6 +104,7 @@ pub struct Notice {
 pub struct State {
     pub settings: Arc<Settings>,
     pub notices: Arc<[Notice]>,
+    pub layout: Layout,
     next_notice_id: u64,
 }
 
@@ -65,6 +113,8 @@ pub enum UiMsg {
     SetSetting(Setting),
     ReloadSettings,
     DismissNotice(NoticeId),
+    SetLayout(Layout),
+    SetWindow(WindowLayout),
 }
 
 #[derive(Debug)]
@@ -78,6 +128,7 @@ pub enum Msg {
 pub enum Effect {
     LoadSettings,
     WriteSetting(Setting),
+    SaveLayout(Layout),
 }
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
@@ -95,6 +146,20 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
         Msg::Ui(UiMsg::DismissNotice(notice_id)) => {
             retain_notices(state, |notice| notice.notice_id != notice_id);
             Vec::new()
+        }
+        Msg::Ui(UiMsg::SetLayout(layout)) => {
+            if layout == state.layout {
+                return Vec::new();
+            }
+            state.layout = layout;
+            vec![Effect::SaveLayout(layout)]
+        }
+        Msg::Ui(UiMsg::SetWindow(window)) => {
+            if state.layout.window == Some(window) {
+                return Vec::new();
+            }
+            state.layout.window = Some(window);
+            vec![Effect::SaveLayout(state.layout)]
         }
         Msg::Settings(Ok(settings)) => {
             if settings != *state.settings {

@@ -1,0 +1,15 @@
+disallowed-methods = [
+    "std::fs::read",
+    "std::fs::read_to_string",
+    "std::fs::write",
+    "std::fs::create_dir_all",
+    "std::fs::remove_file",
+    "std::fs::rename",
+    "std::process::exit",
+]
+disallowed-types = [
+    "std::fs::File",
+    "std::fs::OpenOptions",
+    "std::process::Command",
+    "std::net::TcpStream",
+]

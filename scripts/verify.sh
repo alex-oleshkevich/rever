@@ -15,3 +15,8 @@ if cargo tree -e normal -p rever-model | grep -i -E 'gpui|tokio'; then
     echo "rever-model depends on gpui or tokio" >&2
     exit 1
 fi
+
+if cargo tree -e normal -p rever-ui | grep -E 'rever-(model|core)'; then
+    echo "rever-ui depends on rever-model or rever-core" >&2
+    exit 1
+fi

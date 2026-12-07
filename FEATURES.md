@@ -41,12 +41,12 @@ The Elm-style core with nothing but settings in it. Needs: nothing.
 
 A window that looks and behaves like the mockup, with no data. Needs: E0, E1.
 
-- 📋 Title bar with project and target pickers, Submit button, settings button, window controls
-- 📋 Three resizable, collapsible panels; sizes and collapsed state saved
-- 📋 Status bar with panel toggles and a place for notices and filters
-- 📋 Dark and light themes from the mockup's oklch tokens, every text at least 4.5:1
-- 📋 Zen mode (`Ctrl-K Z`)
-- 📋 First-launch empty state
+- ✅ Title bar with the project picker, settings button and window controls (the target picker arrives with E5, Submit with E17)
+- ✅ Three resizable, collapsible panels; sizes and collapsed state saved, with the window's bounds
+- ✅ Status bar with panel toggles and a place for notices and filters
+- ✅ Dark and light themes from the mockup's oklch tokens, every text at least 4.5:1
+- ✅ Zen mode (`Ctrl-K Z`)
+- ✅ First-launch empty state
 
 ## E3. Commands and keys (S)
 
@@ -73,6 +73,7 @@ The separate, non-modal settings window. Needs: E2.
 Open a local repository and pick what to review. Needs: E2.
 
 - 📋 Open a local repository from the project picker (Open folder…)
+- 📋 Target picker in the title bar
 - 📋 Targets: uncommitted changes with untracked files, branch against its base, one commit, a commit range; a repository with no commits
 - 📋 Branch picker from `git status --porcelain=v2` and `git for-each-ref`, base from `origin/HEAD`
 - 📋 git run directly, calls in parallel, each a job that closing the review or opening another target cancels; renames, modes, symlinks, submodules, LFS pointers, binary, CRLF

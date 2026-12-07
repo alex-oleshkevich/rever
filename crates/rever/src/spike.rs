@@ -90,6 +90,7 @@ impl SpikeView {
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx).auto_grow(COMPOSER_MIN_ROWS, COMPOSER_MAX_ROWS)
         });
+        diff.read(cx).focus_handle(cx).focus(window, cx);
         let _observe = cx.observe(&diff, |_, _, cx| cx.notify());
         cx.spawn(async move |this, cx| {
             let parsed = cx

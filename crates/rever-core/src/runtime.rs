@@ -7,7 +7,7 @@ use tokio::{
     task::spawn_blocking,
 };
 
-use crate::settings;
+use crate::{settings, store};
 
 const RESULTS_CAPACITY: usize = 64;
 
@@ -17,10 +17,16 @@ pub async fn run(
     mut ui: mpsc::UnboundedReceiver<UiMsg>,
     mut stop: oneshot::Receiver<()>,
     settings_path: PathBuf,
+    layout_path: PathBuf,
 ) {
     let (results_tx, mut results) = mpsc::channel(RESULTS_CAPACITY);
     let (effects_tx, effects_rx) = mpsc::unbounded_channel();
-    let settings_task = tokio::spawn(settings_task(settings_path, effects_rx, results_tx));
+    let effects_task = tokio::spawn(effects_task(
+        settings_path,
+        layout_path,
+        effects_rx,
+        results_tx,
+    ));
 
     loop {
         let msg = select! {
@@ -38,21 +44,27 @@ pub async fn run(
 
     drop(effects_tx);
     drop(results);
-    settings_task.await.ok();
+    effects_task.await.ok();
 }
 
-async fn settings_task(
-    path: PathBuf,
+async fn effects_task(
+    settings_path: PathBuf,
+    layout_path: PathBuf,
     mut effects: mpsc::UnboundedReceiver<Effect>,
     results: mpsc::Sender<Msg>,
 ) {
     while let Some(effect) = effects.recv().await {
-        let path = path.clone();
+        let settings_path = settings_path.clone();
+        let layout_path = layout_path.clone();
         let msg = spawn_blocking(move || match effect {
-            Effect::LoadSettings => Some(Msg::Settings(settings::load(&path))),
-            Effect::WriteSetting(setting) => settings::write(&path, setting)
+            Effect::LoadSettings => Some(Msg::Settings(settings::load(&settings_path))),
+            Effect::WriteSetting(setting) => settings::write(&settings_path, setting)
                 .err()
                 .map(Msg::SettingsWriteFailed),
+            Effect::SaveLayout(layout) => {
+                store::save_layout(&layout_path, layout);
+                None
+            }
         })
         .await
         .ok()

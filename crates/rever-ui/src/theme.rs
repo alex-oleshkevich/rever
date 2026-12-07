@@ -1,0 +1,164 @@
+use gpui_kit::component::{Theme, ThemeMode, oklch};
+use gpui_kit::{App, Global, Hsla, Pixels};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Palette {
+    pub bg: Hsla,
+    pub panel: Hsla,
+    pub editor: Hsla,
+    pub hover: Hsla,
+    pub active: Hsla,
+    pub line: Hsla,
+    pub line_strong: Hsla,
+    pub text: Hsla,
+    pub muted: Hsla,
+    pub faint: Hsla,
+    pub accent: Hsla,
+    pub on_accent: Hsla,
+    pub error: Hsla,
+    pub close_hover: Hsla,
+    pub on_close_hover: Hsla,
+}
+
+impl Palette {
+    pub fn dark() -> Self {
+        Self {
+            bg: oklch(0.205, 0.008, 255.),
+            panel: oklch(0.225, 0.008, 255.),
+            editor: oklch(0.215, 0.008, 255.),
+            hover: oklch(0.27, 0.01, 255.),
+            active: oklch(0.31, 0.012, 255.),
+            line: oklch(0.33, 0.01, 255.),
+            line_strong: oklch(0.56, 0.012, 255.),
+            text: oklch(0.92, 0.006, 255.),
+            muted: oklch(0.77, 0.01, 255.),
+            faint: oklch(0.7, 0.01, 255.),
+            accent: oklch(0.77, 0.1, 255.),
+            on_accent: oklch(0.2, 0.02, 255.),
+            error: oklch(0.78, 0.11, 20.),
+            close_hover: oklch(0.54, 0.2, 27.),
+            on_close_hover: oklch(0.99, 0.002, 27.),
+        }
+    }
+
+    pub fn light() -> Self {
+        Self {
+            bg: oklch(0.96, 0.004, 255.),
+            panel: oklch(0.975, 0.003, 255.),
+            editor: oklch(0.995, 0.002, 255.),
+            hover: oklch(0.93, 0.006, 255.),
+            active: oklch(0.89, 0.012, 255.),
+            line: oklch(0.87, 0.006, 255.),
+            line_strong: oklch(0.6, 0.01, 255.),
+            text: oklch(0.23, 0.01, 255.),
+            muted: oklch(0.44, 0.01, 255.),
+            faint: oklch(0.48, 0.01, 255.),
+            accent: oklch(0.46, 0.15, 255.),
+            on_accent: oklch(0.99, 0.002, 255.),
+            error: oklch(0.46, 0.16, 20.),
+            close_hover: oklch(0.54, 0.2, 27.),
+            on_close_hover: oklch(0.99, 0.002, 27.),
+        }
+    }
+}
+
+impl Global for Palette {}
+
+fn fill<const N: usize>(fields: [&mut Hsla; N], color: Hsla) {
+    for field in fields {
+        *field = color;
+    }
+}
+
+pub fn apply_theme(
+    mode: ThemeMode,
+    palette: Palette,
+    ui_font_size: Pixels,
+    code_font_size: Pixels,
+    cx: &mut App,
+) {
+    Theme::change(mode, None, cx);
+
+    Theme::update(cx, |theme| {
+        let colors = &mut theme.colors;
+        colors.background = palette.bg;
+        fill(
+            [
+                &mut colors.foreground,
+                &mut colors.accent_foreground,
+                &mut colors.secondary_foreground,
+                &mut colors.popover_foreground,
+                &mut colors.sidebar_foreground,
+                &mut colors.tab_active_foreground,
+                &mut colors.caret,
+            ],
+            palette.text,
+        );
+        fill(
+            [&mut colors.muted_foreground, &mut colors.tab_foreground],
+            palette.muted,
+        );
+        fill(
+            [
+                &mut colors.muted,
+                &mut colors.accent,
+                &mut colors.secondary,
+                &mut colors.secondary_hover,
+                &mut colors.list_hover,
+                &mut colors.tab_active,
+            ],
+            palette.hover,
+        );
+        fill(
+            [&mut colors.secondary_active, &mut colors.list_active],
+            palette.active,
+        );
+        fill(
+            [
+                &mut colors.border,
+                &mut colors.title_bar_border,
+                &mut colors.status_bar_border,
+                &mut colors.sidebar_border,
+                &mut colors.window_border,
+            ],
+            palette.line,
+        );
+        colors.input = palette.line_strong;
+        fill(
+            [
+                &mut colors.primary,
+                &mut colors.primary_hover,
+                &mut colors.primary_active,
+                &mut colors.ring,
+            ],
+            palette.accent,
+        );
+        colors.primary_foreground = palette.on_accent;
+        fill(
+            [
+                &mut colors.title_bar,
+                &mut colors.status_bar,
+                &mut colors.sidebar,
+                &mut colors.tab_bar,
+                &mut colors.tab,
+                &mut colors.list,
+                &mut colors.popover,
+            ],
+            palette.panel,
+        );
+        fill(
+            [
+                &mut colors.danger,
+                &mut colors.danger_hover,
+                &mut colors.danger_active,
+            ],
+            palette.close_hover,
+        );
+        colors.danger_foreground = palette.on_close_hover;
+
+        theme.font_size = ui_font_size;
+        theme.mono_font_size = code_font_size;
+    });
+
+    cx.set_global(palette);
+}

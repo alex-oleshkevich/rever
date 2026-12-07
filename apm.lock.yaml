@@ -1123,7 +1123,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:951b0c3a2bfcb7e53b3876afd2508b56722e53b89ea67e0569a86417365f0d61
+  content_hash: sha256:d68e373e8a5cd8b78acd45249acb661bb34d2523cb897742b8a65c3be32b9f55
 - kind: project-relative
   target: claude
   value: .claude/skills/locks
@@ -2374,7 +2374,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:951b0c3a2bfcb7e53b3876afd2508b56722e53b89ea67e0569a86417365f0d61
+  content_hash: sha256:d68e373e8a5cd8b78acd45249acb661bb34d2523cb897742b8a65c3be32b9f55
 - kind: project-relative
   target: codex
   value: .agents/skills/locks
@@ -3209,7 +3209,7 @@ local_deployed_file_hashes:
   .agents/skills/acp/SKILL.md: sha256:b7ff012b59e2029a8390e999c93a6099dab7b31d7a8dace4e31dd35f185113e0
   .agents/skills/code-style/SKILL.md: sha256:4e954b753aa37bf01ec2249895dfefdf5761cd72deab4d2fa1fd376b33a3df3f
   .agents/skills/diff-view/SKILL.md: sha256:b16144dcdd5456735e2162d9af9fe15354b6bf0ebd528759b7f0ae4b55d703fd
-  .agents/skills/live-run/SKILL.md: sha256:951b0c3a2bfcb7e53b3876afd2508b56722e53b89ea67e0569a86417365f0d61
+  .agents/skills/live-run/SKILL.md: sha256:d68e373e8a5cd8b78acd45249acb661bb34d2523cb897742b8a65c3be32b9f55
   .agents/skills/locks/SKILL.md: sha256:7abcb4c3bdc01bee9a3e04c366c6fc80593da4422a9d3d99c9443bfafd9d0b7b
   .agents/skills/logging/SKILL.md: sha256:4a7e9937d3f3911b28fd2da64bf59ee5c8495f117c3e52a93cbd9673e598675c
   .agents/skills/rever-planning/SKILL.md: sha256:7e1625c9f5a3eb0baa339e80e209baed97721aef8c679d3d269306dd25e7b9e2
@@ -3222,7 +3222,7 @@ local_deployed_file_hashes:
   .claude/skills/acp/SKILL.md: sha256:b7ff012b59e2029a8390e999c93a6099dab7b31d7a8dace4e31dd35f185113e0
   .claude/skills/code-style/SKILL.md: sha256:4e954b753aa37bf01ec2249895dfefdf5761cd72deab4d2fa1fd376b33a3df3f
   .claude/skills/diff-view/SKILL.md: sha256:b16144dcdd5456735e2162d9af9fe15354b6bf0ebd528759b7f0ae4b55d703fd
-  .claude/skills/live-run/SKILL.md: sha256:951b0c3a2bfcb7e53b3876afd2508b56722e53b89ea67e0569a86417365f0d61
+  .claude/skills/live-run/SKILL.md: sha256:d68e373e8a5cd8b78acd45249acb661bb34d2523cb897742b8a65c3be32b9f55
   .claude/skills/locks/SKILL.md: sha256:7abcb4c3bdc01bee9a3e04c366c6fc80593da4422a9d3d99c9443bfafd9d0b7b
   .claude/skills/logging/SKILL.md: sha256:4a7e9937d3f3911b28fd2da64bf59ee5c8495f117c3e52a93cbd9673e598675c
   .claude/skills/rever-planning/SKILL.md: sha256:7e1625c9f5a3eb0baa339e80e209baed97721aef8c679d3d269306dd25e7b9e2
