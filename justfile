@@ -34,8 +34,8 @@ run *args:
 spike:
     cargo run --release -p rever --example spike
 
-fixture dir:
-    cargo run -p rever-testkit --example fixture -- {{dir}}
+fixture dir kind="":
+    cargo run -p rever-testkit --example fixture -- {{dir}} {{kind}}
 
 bench:
     scripts/bench.sh

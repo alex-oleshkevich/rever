@@ -3,7 +3,7 @@ use gpui_kit::component::command::{Command, CommandState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, BoxShadow, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    App, BoxShadow, Div, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, Styled as _, TestSupportExt as _, Window, deferred, div, point, px, relative,
 };
 
@@ -70,14 +70,31 @@ pub fn palette_layer(
 }
 
 pub fn option_row(label: impl Into<SharedString>, keys: Option<SharedString>, cx: &App) -> Div {
-    row(label.into(), keys, false, cx)
+    let colors = cx.global::<Palette>();
+    row(label.into(), keys, false, colors.text, cx)
+}
+
+pub fn disabled_option_row(
+    label: impl Into<SharedString>,
+    keys: Option<SharedString>,
+    cx: &App,
+) -> Div {
+    let colors = cx.global::<Palette>();
+    row(label.into(), keys, false, colors.faint, cx)
 }
 
 pub fn shortcut_row(label: impl Into<SharedString>, keys: SharedString, cx: &App) -> Div {
-    row(label.into(), Some(keys), true, cx)
+    let colors = cx.global::<Palette>();
+    row(label.into(), Some(keys), true, colors.text, cx)
 }
 
-fn row(label: SharedString, keys: Option<SharedString>, mono: bool, cx: &App) -> Div {
+fn row(
+    label: SharedString,
+    keys: Option<SharedString>,
+    mono: bool,
+    label_color: Hsla,
+    cx: &App,
+) -> Div {
     let colors = cx.global::<Palette>();
 
     h_flex()
@@ -91,7 +108,7 @@ fn row(label: SharedString, keys: Option<SharedString>, mono: bool, cx: &App) ->
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .text_base()
-                .text_color(colors.text)
+                .text_color(label_color)
                 .child(label),
         )
         .when_some(keys, |row, keys| {

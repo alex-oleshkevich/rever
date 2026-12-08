@@ -19,7 +19,7 @@ pub use chrome::{
 };
 pub use keys::key_text;
 pub use menu::{menu, menu_entry};
-pub use palette::{option_row, palette, palette_layer, shortcut_row};
+pub use palette::{disabled_option_row, option_row, palette, palette_layer, shortcut_row};
 pub use picker::{PickerItem, PickerPicked, PickerState, picker_popover};
 pub use theme::{Palette, apply_theme};
 pub use workbench::{Panel, Panels, PanelsChanged, Side, WorkbenchState, workbench};

@@ -1,10 +1,18 @@
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use tempfile::TempDir;
+
+use crate::stress_fixture;
+
+const SMALL_LINES: usize = 10;
+const FAR_LINES: usize = 40;
+const HUGE_LINES: usize = 6000;
+const HUGE_CHANGED_LINES: usize = 2600;
 
 pub struct FixtureRepo {
     _dir: TempDir,
@@ -219,6 +227,87 @@ fn empty(path: &Path, home: &Path) {
     g.write("untracked.txt", "untracked\n");
 }
 
+fn numbered(prefix: &str, range: RangeInclusive<usize>) -> String {
+    range.map(|n| format!("{prefix}{n}\n")).collect()
+}
+
+fn edited(prefix: &str, count: usize, edits: &[(usize, &str)]) -> String {
+    (1..=count)
+        .map(|n| match edits.iter().find(|(at, _)| *at == n) {
+            Some((_, text)) => format!("{text}\n"),
+            None => format!("{prefix}{n}\n"),
+        })
+        .collect()
+}
+
+fn diff(path: &Path, home: &Path) {
+    let g = init(path, home);
+    g.write(
+        ".gitattributes",
+        "gen.js linguist-generated\nlab.js gitlab-generated\nplain.js linguist-generated=false\n",
+    );
+    g.write("Cargo.lock", edited("l", SMALL_LINES, &[]));
+    g.write("gen.js", edited("g", SMALL_LINES, &[]));
+    g.write("lab.js", edited("b", SMALL_LINES, &[]));
+    g.write("plain.js", edited("p", SMALL_LINES, &[]));
+    g.write("far.txt", edited("f", FAR_LINES, &[]));
+    g.write("ws.txt", "a\nb\nc\n");
+    g.write("huge.txt", numbered("h", 1..=HUGE_LINES));
+    g.git(&["add", "-A"]);
+    g.commit("2026-01-01T00:00:00Z", "Base");
+
+    g.git(&["branch", "same"]);
+    g.git(&["checkout", "-q", "-b", "feature"]);
+
+    g.write("Cargo.lock", edited("l", SMALL_LINES, &[(5, "L5")]));
+    g.write("gen.js", edited("g", SMALL_LINES, &[(5, "G5")]));
+    g.write("lab.js", edited("b", SMALL_LINES, &[(5, "B5")]));
+    g.write("plain.js", edited("p", SMALL_LINES, &[(5, "P5")]));
+    g.write("far.txt", edited("f", FAR_LINES, &[(2, "F2"), (38, "F38")]));
+    g.write("ws.txt", "a \nb\nc\n");
+    g.write(
+        "huge.txt",
+        numbered("H", 1..=HUGE_CHANGED_LINES) + &numbered("h", HUGE_CHANGED_LINES + 1..=HUGE_LINES),
+    );
+    g.write("new.txt", "n1\nn2\nn3\n");
+    g.git(&["add", "-A"]);
+    g.commit("2026-01-02T00:00:00Z", "Change");
+
+    g.write(".gitattributes", "lab.js gitlab-generated\n");
+    g.write("gen.js", edited("g", SMALL_LINES, &[(5, "G5"), (6, "G6")]));
+}
+
+fn clean(path: &Path, home: &Path) {
+    let g = init(path, home);
+    g.write("a.txt", "a\n");
+    g.git(&["add", "-A"]);
+    g.commit("2026-01-01T00:00:00Z", "Base");
+
+    g.git(&["checkout", "-q", "-b", "topic"]);
+    g.write("b.txt", "b\n");
+    g.git(&["add", "-A"]);
+    g.commit("2026-01-02T00:00:00Z", "Topic");
+
+    g.git(&["checkout", "-q", "main"]);
+}
+
+fn stress(path: &Path, home: &Path) {
+    let g = init(path, home);
+    let files = stress_fixture();
+    for file in &files {
+        g.write(&file.path, &file.old);
+    }
+    g.git(&["add", "-A"]);
+    g.commit("2026-01-01T00:00:00Z", "Base");
+
+    g.git(&["checkout", "-q", "-b", "feature"]);
+    for file in &files {
+        g.write(&file.path, &file.new);
+    }
+    g.git(&["add", "-A"]);
+    g.commit("2026-01-02T00:00:00Z", "Change");
+}
+
 fn temp_repo(setup: fn(&Path, &Path)) -> FixtureRepo {
     let dir = TempDir::new().expect("temp dir");
     let path = dir.path().join("repo");
@@ -233,6 +322,29 @@ pub fn build_repo_with_changes(path: &Path) {
 
 pub fn repo_with_changes() -> FixtureRepo {
     temp_repo(build)
+}
+
+pub fn build_diff_repo(path: &Path) {
+    let home = PathBuf::from(format!("{}.home", path.display()));
+    diff(path, &home);
+}
+
+pub fn diff_repo() -> FixtureRepo {
+    temp_repo(diff)
+}
+
+pub fn build_clean_repo(path: &Path) {
+    let home = PathBuf::from(format!("{}.home", path.display()));
+    clean(path, &home);
+}
+
+pub fn clean_repo() -> FixtureRepo {
+    temp_repo(clean)
+}
+
+pub fn build_stress_repo(path: &Path) {
+    let home = PathBuf::from(format!("{}.home", path.display()));
+    stress(path, &home);
 }
 
 pub fn empty_repo() -> FixtureRepo {

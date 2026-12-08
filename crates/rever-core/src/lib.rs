@@ -28,8 +28,8 @@ pub use rever_model::{
     Binding, Branch, Commit, Control, DiffView, FileDiff, FileKind, FileStatus, GitCheck, JobId,
     Layout, Load, Notice, NoticeId, NoticeSource, Page, PanelLayout, Project, ProjectId,
     ProjectLoad, ProjectSettings, REGISTRY, Repo, Review, ReviewId, Scope, Setting, SettingKey,
-    SettingSpec, Settings, Source, State, Target, Theme, UiMsg, WindowLayout, settings_pages,
-    settings_rows, target_choices,
+    SettingSpec, Settings, Source, State, Target, Theme, UiMsg, WindowLayout, active_settings,
+    settings_pages, settings_rows, starts_collapsed, target_choices,
 };
 
 const HIGHLIGHT_NAMES: [&str; 10] = [

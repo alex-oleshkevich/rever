@@ -2,16 +2,23 @@
 
 use std::{
     fs,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use gpui_kit::{
     AppContext, Bounds, Entity, Modifiers, PlatformInput, Point, ScrollDelta, ScrollEvent,
     ScrollSource, TestAppContext, TouchPhase, WindowBounds, WindowHandle, WindowOptions,
-    component::diff::DiffSide, px, size, test::TestWindowExt,
+    component::diff::{DiffMode, DiffSide},
+    px, size,
+    test::TestWindowExt,
 };
-use rever::spike::SpikeView;
+use rever::{review_pane::ReviewPane, spike::SpikeView, workspace::apply_settings};
+use rever_core::{
+    FileDiff, FileKind, FileStatus, Load, ProjectId, Review, ReviewId, Settings, Target,
+};
 use rever_testkit::FILE_COUNT;
+use rever_ui::Metrics;
 
 const WINDOW_WIDTH: f32 = 1400.;
 const WINDOW_HEIGHT: f32 = 900.;
@@ -23,6 +30,15 @@ const JUMP_STRIDE: usize = 37;
 const TOGGLES: usize = 10;
 const TYPED_LINES: usize = 20;
 const LOAD_TIMEOUT: Duration = Duration::from_secs(300);
+const METRICS: Metrics = Metrics {
+    title_bar: px(38.),
+    status_bar: px(28.),
+    panel_head: px(36.),
+    control: px(26.),
+    window_control_width: px(44.),
+    window_min: size(px(800.), px(500.)),
+    window_initial: size(px(1280.), px(800.)),
+};
 
 struct Stats(Vec<Duration>);
 
@@ -258,6 +274,152 @@ async fn suite(cx: &mut TestAppContext, label: &str, highlights: bool, word: boo
     cx.run_until_parked();
 }
 
+async fn review_suite(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        rever_ui::init(METRICS, cx);
+        apply_settings(&Settings::default(), cx);
+    });
+    let files: Arc<[Arc<FileDiff>]> = rever_testkit::stress_fixture()
+        .into_iter()
+        .map(|file| {
+            let path: Arc<str> = Arc::from(file.path);
+            Arc::new(FileDiff {
+                old_path: path.clone(),
+                new_path: path,
+                status: FileStatus::Modified,
+                old_mode: 0o100644,
+                new_mode: 0o100644,
+                kind: FileKind::Text,
+                added: file.changed_lines as u32,
+                removed: 0,
+                patch: Arc::from(file.patch),
+                generated: false,
+                full_context: true,
+            })
+        })
+        .collect();
+    let review = Review {
+        review_id: ReviewId(1),
+        project_id: ProjectId(0),
+        target: Target::WorkingTree,
+        load: Load::Ready,
+        files,
+        commits: Arc::from([]),
+        expanded: Arc::from([]),
+    };
+
+    let (handle, pane): (_, Entity<ReviewPane>) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| {
+                    let focus = cx.focus_handle();
+                    cx.new(|cx| ReviewPane::new(focus, window, cx))
+                },
+            )
+        })
+        .await
+        .unwrap();
+    let handle: WindowHandle<gpui_kit::component::Root> = handle.downcast().unwrap();
+
+    cx.executor().allow_parking();
+    let shown = Instant::now();
+    cx.update_window(handle.into(), |_, window, cx| {
+        pane.update(cx, |p, cx| {
+            p.show(&review, &Settings::default(), false, window, cx)
+        });
+    })
+    .unwrap();
+    loop {
+        cx.run_until_parked();
+        if cx.read_entity(&pane, |p, _| p.is_ready()) {
+            break;
+        }
+        assert!(shown.elapsed() < LOAD_TIMEOUT, "review pane load timed out");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    println!(
+        "[review pane] show to ready: {:.0} ms",
+        shown.elapsed().as_secs_f64() * 1000.
+    );
+
+    let first_diff = timed(cx, handle, |_, _| {});
+    println!(
+        "[review pane] first frame with the diff: {:.1} ms",
+        first_diff.as_secs_f64() * 1000.
+    );
+    cx.run_until_parked();
+    let settled = timed(cx, handle, |_, _| {});
+    println!(
+        "[review pane] settled frame: {:.1} ms; RSS {:.0} MB",
+        settled.as_secs_f64() * 1000.,
+        rss_mb("VmRSS")
+    );
+
+    let diff = cx.read_entity(&pane, |p, _| p.diff().clone());
+    let last_path = cx
+        .read_entity(&diff, |d, _| d.files().last().map(|f| f.path().clone()))
+        .unwrap();
+
+    let mut scroll = Vec::new();
+    for _ in 0..SCROLL_FRAME_CAP {
+        scroll.push(timed(cx, handle, |window, cx| {
+            wheel(window, SCROLL_STEP, cx)
+        }));
+        let top = cx.read_entity(&diff, |d, _| d.top_visible_line(DiffSide::Modified));
+        if top.is_some_and(|p| *p.path() == last_path) {
+            break;
+        }
+    }
+    println!(
+        "[review pane] {}",
+        Stats(scroll).line("scroll (wheel, whole fixture)")
+    );
+
+    let paths: Vec<_> = cx.read_entity(&diff, |d, _| {
+        d.files().iter().map(|f| f.path().clone()).collect()
+    });
+    let mut jumps = Vec::new();
+    for i in 0..JUMPS {
+        let path = paths[(i * JUMP_STRIDE) % FILE_COUNT].clone();
+        jumps.push(timed(cx, handle, |_, cx| {
+            diff.update(cx, |d, cx| d.scroll_to_file(&path, cx))
+        }));
+    }
+    println!(
+        "[review pane] {}",
+        Stats(jumps).line("jump (scroll_to_file)")
+    );
+
+    let mut toggles = Vec::new();
+    for i in 0..TOGGLES {
+        let mode = if i % 2 == 0 {
+            DiffMode::Split
+        } else {
+            DiffMode::Unified
+        };
+        toggles.push(timed(cx, handle, |_, cx| {
+            pane.update(cx, |p, cx| p.ask_mode(mode, cx))
+        }));
+    }
+    println!(
+        "[review pane] {}",
+        Stats(toggles).line("mode toggle (unified/split)")
+    );
+    println!("[review pane] peak RSS {:.0} MB", rss_mb("VmHWM"));
+
+    cx.update_window(handle.into(), |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+}
+
 #[gpui_kit::test]
 #[ignore]
 async fn bench_scroll_jump_toggle(cx: &mut TestAppContext) {
@@ -265,6 +427,7 @@ async fn bench_scroll_jump_toggle(cx: &mut TestAppContext) {
         gpui_kit::init(cx);
         rever::spike::bind_keys(cx);
     });
+    review_suite(cx).await;
     suite(cx, "highlights on, word diff on", true, true).await;
     suite(cx, "highlights off, word diff off", false, false).await;
 }

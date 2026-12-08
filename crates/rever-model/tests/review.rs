@@ -46,6 +46,8 @@ fn file() -> Arc<[Arc<FileDiff>]> {
         added: 1,
         removed: 0,
         patch: "diff --git a/a.txt b/a.txt\n".into(),
+        generated: false,
+        full_context: true,
     })])
 }
 
@@ -166,6 +168,7 @@ fn ready_project_opens_default_target() {
             load: Load::Loading { job_id: JobId(3) },
             files: Arc::from([]),
             commits: Arc::from([]),
+            expanded: [].into(),
         }
     );
     assert_eq!(
@@ -175,6 +178,9 @@ fn ready_project_opens_default_target() {
             GitJob::LoadReview {
                 repo: Path::new("/r").into(),
                 target: Target::WorkingTree,
+                hide_whitespace: false,
+                collapse_generated: true,
+                expanded: [].into(),
             }
         )]
     );
@@ -234,6 +240,9 @@ fn new_target_cancels_running_job() {
                 GitJob::LoadReview {
                     repo: Path::new("/r").into(),
                     target,
+                    hide_whitespace: false,
+                    collapse_generated: true,
+                    expanded: [].into(),
                 }
             ),
         ]
@@ -349,6 +358,9 @@ fn commit_target_keeps_history() {
             GitJob::LoadReview {
                 repo: Path::new("/r").into(),
                 target: Target::Commit { sha: "abc".into() },
+                hide_whitespace: false,
+                collapse_generated: true,
+                expanded: [].into(),
             }
         )]
     );
@@ -402,6 +414,9 @@ fn range_target_keeps_history() {
                     from: "abc".into(),
                     to: "def".into(),
                 },
+                hide_whitespace: false,
+                collapse_generated: true,
+                expanded: [].into(),
             }
         )]
     );

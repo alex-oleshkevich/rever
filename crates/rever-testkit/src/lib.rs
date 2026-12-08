@@ -2,7 +2,10 @@ use std::fmt::Write;
 
 mod repo;
 
-pub use repo::{FixtureRepo, build_repo_with_changes, empty_repo, repo_with_changes};
+pub use repo::{
+    FixtureRepo, build_clean_repo, build_diff_repo, build_repo_with_changes, build_stress_repo,
+    clean_repo, diff_repo, empty_repo, repo_with_changes,
+};
 #[cfg(unix)]
 pub use repo::{fake_git, slow_git};
 

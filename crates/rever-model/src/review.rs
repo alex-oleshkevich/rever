@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::{Effect, State};
+use crate::{Effect, Settings, State};
 
 const MIN_GIT: (u32, u32) = (2, 40);
+const HUGE_CHANGED_LINES: u32 = 5_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ProjectId(pub u64);
@@ -79,6 +80,8 @@ pub struct FileDiff {
     pub added: u32,
     pub removed: u32,
     pub patch: Arc<str>,
+    pub generated: bool,
+    pub full_context: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,6 +114,7 @@ pub struct Review {
     pub load: Load,
     pub files: Arc<[Arc<FileDiff>]>,
     pub commits: Arc<[Commit]>,
+    pub expanded: Arc<[Arc<str>]>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -151,8 +155,16 @@ impl GitCheck {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitJob {
-    OpenRepo { path: PathBuf },
-    LoadReview { repo: Arc<Path>, target: Target },
+    OpenRepo {
+        path: PathBuf,
+    },
+    LoadReview {
+        repo: Arc<Path>,
+        target: Target,
+        hide_whitespace: bool,
+        collapse_generated: bool,
+        expanded: Arc<[Arc<str>]>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -191,6 +203,60 @@ pub fn target_choices(repo: &Repo, current: &Target) -> Vec<Target> {
         );
     }
     choices
+}
+
+pub fn starts_collapsed(file: &FileDiff, collapse_generated: bool) -> bool {
+    (file.generated && collapse_generated)
+        || is_lockfile(&file.new_path)
+        || file.added + file.removed > HUGE_CHANGED_LINES
+}
+
+fn is_lockfile(path: &str) -> bool {
+    matches!(
+        path.rsplit('/').next(),
+        Some(
+            "Cargo.lock"
+                | "package-lock.json"
+                | "npm-shrinkwrap.json"
+                | "yarn.lock"
+                | "pnpm-lock.yaml"
+                | "bun.lock"
+                | "deno.lock"
+                | "Gemfile.lock"
+                | "poetry.lock"
+                | "Pipfile.lock"
+                | "uv.lock"
+                | "pdm.lock"
+                | "composer.lock"
+                | "go.sum"
+                | "flake.lock"
+                | "mix.lock"
+                | "Package.resolved"
+                | "pubspec.lock"
+                | "packages.lock.json"
+                | "gradle.lockfile"
+                | "Podfile.lock"
+                | "Cartfile.resolved"
+        )
+    )
+}
+
+pub fn active_settings(state: &State) -> Settings {
+    match active_repo(state) {
+        Some(repo) => state.effective_settings(&repo.path.to_string_lossy()),
+        None => (*state.settings).clone(),
+    }
+}
+
+fn active_repo(state: &State) -> Option<&Arc<Repo>> {
+    let project = state
+        .projects
+        .iter()
+        .find(|project| Some(project.project_id) == state.active_project_id)?;
+    match &project.load {
+        ProjectLoad::Ready(repo) => Some(repo),
+        ProjectLoad::Loading { .. } | ProjectLoad::Failed(_) => None,
+    }
 }
 
 pub(crate) fn open_project(state: &mut State, source: Source) -> Vec<Effect> {
@@ -237,6 +303,7 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
         return Vec::new();
     };
     let repo = repo.clone();
+    let collapse_generated = active_settings(state).collapse_generated;
 
     let commits = match (&target, state.reviews.values().next()) {
         (Target::Commit { .. } | Target::Range { .. }, Some(old))
@@ -257,6 +324,7 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
         load: Load::Loading { job_id },
         files: Arc::default(),
         commits,
+        expanded: Arc::default(),
     };
     Arc::make_mut(&mut state.reviews).insert(review_id, Arc::new(review));
     state.active_project_id = Some(project_id);
@@ -266,6 +334,9 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
         GitJob::LoadReview {
             repo: repo.path.clone(),
             target,
+            hide_whitespace: state.hide_whitespace,
+            collapse_generated,
+            expanded: Arc::default(),
         },
     ));
     effects
@@ -341,6 +412,69 @@ fn close_review(state: &mut State) -> Vec<Effect> {
         .collect();
     state.reviews = Arc::default();
     effects
+}
+
+pub(crate) fn hide_whitespace(state: &mut State, on: bool) -> Vec<Effect> {
+    if state.hide_whitespace == on {
+        return Vec::new();
+    }
+    state.hide_whitespace = on;
+
+    let Some(review_id) = state
+        .reviews
+        .values()
+        .find(|review| Some(review.project_id) == state.active_project_id)
+        .map(|review| review.review_id)
+    else {
+        return Vec::new();
+    };
+    reload(state, review_id)
+}
+
+pub(crate) fn expand_file(state: &mut State, review_id: ReviewId, path: Arc<str>) -> Vec<Effect> {
+    let Some(review) = review_mut(state, review_id) else {
+        return Vec::new();
+    };
+    if review.expanded.contains(&path) {
+        return Vec::new();
+    }
+    review.expanded = review.expanded.iter().cloned().chain([path]).collect();
+    reload(state, review_id)
+}
+
+fn reload(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
+    let Some(repo_path) = active_repo(state).map(|repo| repo.path.clone()) else {
+        return Vec::new();
+    };
+    let collapse_generated = active_settings(state).collapse_generated;
+    let hide_whitespace = state.hide_whitespace;
+    let job_id = JobId(take_id(state));
+    let Some(review) = review_mut(state, review_id) else {
+        return Vec::new();
+    };
+
+    let mut effects = Vec::new();
+    if let Load::Loading { job_id: running } = review.load {
+        effects.push(Effect::Cancel(running));
+    }
+    review.load = Load::Loading { job_id };
+    effects.push(Effect::Git(
+        job_id,
+        GitJob::LoadReview {
+            repo: repo_path,
+            target: review.target.clone(),
+            hide_whitespace,
+            collapse_generated,
+            expanded: review.expanded.clone(),
+        },
+    ));
+    effects
+}
+
+fn review_mut(state: &mut State, review_id: ReviewId) -> Option<&mut Review> {
+    Arc::make_mut(&mut state.reviews)
+        .get_mut(&review_id)
+        .map(Arc::make_mut)
 }
 
 fn take_id(state: &mut State) -> u64 {

@@ -15,6 +15,8 @@ pub struct Palette {
     pub faint: Hsla,
     pub accent: Hsla,
     pub on_accent: Hsla,
+    pub selection: Hsla,
+    pub add: Hsla,
     pub error: Hsla,
     pub close_hover: Hsla,
     pub on_close_hover: Hsla,
@@ -36,6 +38,8 @@ impl Palette {
             faint: oklch(0.7, 0.01, 255.),
             accent: oklch(0.77, 0.1, 255.),
             on_accent: oklch(0.2, 0.02, 255.),
+            selection: oklch(0.68, 0.11, 255.).alpha(0.13),
+            add: oklch(0.79, 0.11, 155.),
             error: oklch(0.78, 0.11, 20.),
             close_hover: oklch(0.54, 0.2, 27.),
             on_close_hover: oklch(0.99, 0.002, 27.),
@@ -57,6 +61,8 @@ impl Palette {
             faint: oklch(0.48, 0.01, 255.),
             accent: oklch(0.46, 0.15, 255.),
             on_accent: oklch(0.99, 0.002, 255.),
+            selection: oklch(0.52, 0.14, 255.).alpha(0.1),
+            add: oklch(0.43, 0.11, 155.),
             error: oklch(0.46, 0.16, 20.),
             close_hover: oklch(0.54, 0.2, 27.),
             on_close_hover: oklch(0.99, 0.002, 27.),
@@ -168,8 +174,10 @@ pub fn apply_theme(
                 &mut colors.danger_hover,
                 &mut colors.danger_active,
             ],
-            palette.close_hover,
+            palette.error,
         );
+        colors.success = palette.add;
+        colors.selection = palette.selection;
         colors.danger_foreground = palette.on_close_hover;
 
         theme.font_size = ui_font_size;

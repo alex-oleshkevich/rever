@@ -83,7 +83,7 @@ pub enum UiMsg {
     SaveDraft(ReviewId, DraftInput), DeleteDraft(ReviewId, DraftId), PostNow(ReviewId, DraftInput), DismissPost(ReviewId, PostId),
     Reply(ReviewId, ThreadId, String, Publish), Resolve(ReviewId, ThreadId, bool),
     MarkViewed(ReviewId, RepoPath, bool), Submit(ReviewId, Verdict, String), Export(ReviewId, PathBuf),
-    ComparePushes(ReviewId, PushIx, PushIx), ExpandFile(ReviewId, FileIx),
+    ComparePushes(ReviewId, PushIx, PushIx), ExpandFile(ReviewId, Arc<str>),
     StartChat(ReviewId, AgentId), Prompt(ChatId, String, PromptContext), CancelPrompt(ChatId), RefreshAgentOptions(AgentId),
     SetSetting(Scope, SettingKey, Value), ReloadSettings, DismissNotice(NoticeId), ClearCache,
     OpenTerminal(ProjectId), TerminalInput(TerminalId, Bytes), ResizeTerminal(TerminalId, Size), CloseTerminal(TerminalId),
@@ -121,7 +121,7 @@ pub struct Review {
 
 pub enum Source { Local { path }, Ssh { host, path }, Forge { account_id, repo } }
 pub enum Target { WorkingTree, Branch { base, head }, Mr { number }, Commit { sha }, Range { from, to } }
-pub struct FileDiff { old_path, new_path, status, mode_change, kind /* text|binary|symlink|submodule|lfs */, hunks, patch: Arc<str>, full_context: bool, generated }
+pub struct FileDiff { old_path: Arc<str>, new_path: Arc<str>, status, old_mode: u32, new_mode: u32, kind /* text|binary|symlink|submodule|lfs */, added: u32, removed: u32, patch: Arc<str>, generated: bool, full_context: bool }
 pub enum Anchor { Line { path, side, start_line, end_line }, File { path }, Reply { thread_id }, General }
 pub struct Draft { draft_id, anchor: Anchor, body, anchor_head_sha, remote_id: Option<String>, outdated: bool }
 

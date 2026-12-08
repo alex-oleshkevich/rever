@@ -488,7 +488,7 @@ Memory: ≤ 150 MB idle on a typical MR (a guess until measured), ≤ 900 MB on 
 | Context | Files that start expanded get full-file context, so expanding needs no second git call. Files that start collapsed (generated, lockfiles, over 5k changed lines) get `-U3`, and their full context is fetched when expanded |
 | File tree | `uniform_list` over the flattened visible nodes |
 | Text shaping | A stable `SharedString` and stable runs per row, so shaping hits `LineLayoutCache` |
-| Long lines | Lines over 2k characters are cut off, with a "show full line" control |
+| Long lines | `Diff` scrolls sideways and shapes long lines in chunks; nothing is cut (E0 measured a 20k-character line inside the budget) |
 | Large files | Lockfiles, generated files and files over 5k changed lines start collapsed |
 | Word diff | gpui-component's inline diff, skipped for lines over 1k characters |
 | Panels | Each panel is a separate entity rendered with `.cached()`. It needs a definite size, which panels have |

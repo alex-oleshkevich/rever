@@ -127,6 +127,7 @@ main.work { display: flex; min-height: 0; }
 .toolbar[hidden] { display: none; }
 .toolbar .stat { font: 12px var(--mono); }
 .seg { display: inline-flex; gap: 2px; }
+#toolbar .seg .tb[aria-pressed="true"] { background: var(--active); color: var(--text); }
 .diff { overflow: auto; flex: 1; min-height: 0; font: var(--code-size)/var(--row) var(--mono); position: relative; }
 .resize.h { width: auto; height: 4px; margin: -2px 0; cursor: row-resize; }
 .term { flex: none; height: 240px; display: flex; flex-direction: column; min-height: 0; border-top: 1px solid var(--line); }
@@ -185,11 +186,8 @@ mark.w { background: transparent; color: inherit; border-radius: 2px; }
 .u-del mark.w, .d-bg mark.w { background: var(--del-word); }
 .t-kw { color: var(--kw); } .t-str { color: var(--str); } .t-num { color: var(--num); } .t-type { color: var(--type); }
 .t-fn { color: var(--fn); } .t-cmt { color: var(--cmt); font-style: italic; } .t-mac { color: var(--mac); } .t-h { color: var(--fn); }
-.hidden-note { padding: 12px var(--gutter); font-family: var(--ui); color: var(--faint); }
-.hidden-note .tb { margin-left: -8px; }
 .kind-row { display: flex; align-items: center; gap: 12px; padding: 12px 16px 12px var(--gutter); font-family: var(--ui); color: var(--muted); }
 .kind-row .sha { font: 12px var(--mono); color: var(--text); user-select: text; }
-.code .cut { height: 20px; margin-left: 8px; font: 12px var(--ui); }
 .diff .empty { display: grid; place-items: center; height: 100%; font-family: var(--ui); color: var(--muted); }
 .box { display: flex; flex-direction: column; align-items: center; gap: 8px; max-width: 60ch; text-align: center; }
 .box .mono { font: 12px var(--mono); color: var(--del); user-select: text; }
@@ -616,7 +614,6 @@ const FILES = [
   { path: "vendor/idp-sdk", status: "M", kind: "Submodule", tag: "submodule", from: "1c4d2e9", to: "8a03b6f", hunks: [] },
 ];
 FILES[3].hunks[0].lines.splice(2, 0, ["+", ""], ["+", `const FIXTURE_JWT: &str = "${"eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3QifQ.".repeat(60)}";`]);
-const CUT = 2000;
 const OVERVIEW = {
   title: "Fix token refresh race",
   author: "devbot",
@@ -671,11 +668,11 @@ const SOURCES = {
 const S = {
   project: PROJECTS[0], target: MRS[0], mode: "unified", ws: false, tree: true, tab: "changes",
   left: true, right: true, term: true, status: true, zen: false, theme: "dark", preview: null, openDirs: new Set(["src", "src/auth", "src/http", "tests", "docs"]),
-  viewed: new Set([1]), collapsed: new Set([4]), expanded: new Set(), resolved: new Set(),
+  viewed: new Set([1]), collapsed: new Set([4, ...FILES.flatMap((f, i) => f.generated ? [i] : [])]), expanded: new Set(), resolved: new Set(),
   drafts: [{ id: 1, file: 0, hunk: 1, start: 13, end: 13, body: "Holding the lock across the network call blocks every caller for up to REFRESH_TIMEOUT if the IdP is slow. Is that intended?", sugg: null },
     { id: 2, file: null, outdated: "src/http/client.rs:41", body: "Stop retrying once the timeout is spent, not after five attempts.", sugg: null }],
   nextDraft: 3, pushes: new Set(), hideRebase: true, hideViewed: false, summary: "", verdict: "Commented", composer: null, sel: null, cursor: { file: 0, hunk: 1, idx: 11 },
-  active: -1, chips: [], agent: AGENTS[0], busy: false, full: new Set(), notices: [], load: null, failNext: false, offline: false, exited: false, empty: null,
+  active: -1, chips: [], agent: AGENTS[0], busy: false, notices: [], load: null, failNext: false, offline: false, exited: false, empty: null,
   chgClosed: new Set(), sw: { scope: "user", page: "agent:claude", q: "", x: null, y: null },
   cfg: { user: { theme: "dark", uiSize: 14, codeSize: 13, statusBar: true, shell: "", shellArgs: "", mode: "unified", ws: false, context: 3, generated: true, singleKeys: true, agent: "claude" }, project: {} },
   commits: new Set(COMMITS.map((c) => c.sha)), ovCollapsed: false, token: 0,
@@ -764,8 +761,8 @@ function renderToolbar() {
   const [a, d] = stats(visible().map((i) => FILES[i]));
   $("toolbar").innerHTML = `<span class="stat"><span class="add">+${a}</span> <span class="del">−${d}</span></span><span class="spacer"></span>
     <div class="seg" role="group" aria-label="Diff view">
-      <button class="ib" data-mode="unified" aria-pressed="${effMode() === "unified"}" title="Unified  u" aria-label="Unified">${icon("unified")}</button>
-      <button class="ib" data-mode="split" aria-pressed="${effMode() === "split"}" title="${S.mode === "split" && effMode() === "unified" ? "Split needs a wider pane" : "Split  u"}" aria-label="Split">${icon("split")}</button>
+      <button class="tb" data-mode="unified" aria-pressed="${effMode() === "unified"}" title="Unified  u">Unified</button>
+      <button class="ib" data-mode="split" aria-pressed="${effMode() === "split"}" title="${S.mode === "split" && effMode() === "unified" ? "Split needs a wider pane" : "Split  u"}" >Split</button>
     </div>`;
   $("toolbar").querySelectorAll("[data-mode]").forEach((b) => b.onclick = () => setMode(b.dataset.mode, true));
 }
@@ -949,7 +946,6 @@ function renderDiff() {
         <button class="ib vw" data-viewed="${fi}" aria-pressed="${v}" title="${v ? "Viewed" : "Mark as viewed"}  v" aria-label="Viewed">${icon(v ? "check" : "eye")}</button>
       </div><div class="fbody">${fileBlocks(fi)}`;
     if (f.kind) html += `<div class="kind-row"><span>${f.kind}</span><span class="sha">${esc(f.from)}</span><span>→</span><span class="sha">${esc(f.to)}</span></div>`;
-    else if (f.generated && !S.expanded.has(`g${fi}`)) html += `<div class="hidden-note"><button class="tb" data-gen="${fi}" title="Marked generated in .gitattributes">Show generated diff</button></div>`;
     else f.hunks.forEach((h, hi) => {
       const rows = numbered(h), exp = S.expanded.has(`${fi}:${hi}`);
       const hctx = h.ctx ? `<span class="hctx">${esc(h.ctx)}</span>` : "";
@@ -998,6 +994,7 @@ function renderDiff() {
 
 function emptyState() {
   const [text, acts] = S.empty === "first" ? ["Open a project", [["Open folder…", openFolder], ["Open forge repository…", () => addForgeRepo($("projectPicker"))], ["Add ssh remote…", () => openSettings({ scope: "user", page: "remotes" })]]]
+    : S.empty === "clean" && S.ws ? ["No changes with whitespace hidden", []]
     : S.empty === "clean" ? ["No uncommitted changes", [["Pick a branch", () => $("targetPicker").click()]]]
     : S.hideViewed ? ["Every file is viewed", [["Show viewed files", () => setHideViewed(false)]]]
     : ["No changed files", []];
@@ -1021,13 +1018,10 @@ function addForgeRepo(anchor) {
     });
 }
 function codeCut(fi, hi, x, lang, w) {
-  const k = `${fi}:${hi}:${x.idx}`;
-  if (x.t.length <= CUT || S.full.has(k)) return code(x.t, lang, w);
-  return code(x.t.slice(0, CUT), lang, w) + `<button class="tb cut" data-full="${k}" title="${x.t.length.toLocaleString("en")} characters">Show full line</button>`;
+  return code(x.t, lang, w);
 }
 function wireDiff() {
   const D = $("diff");
-  D.querySelectorAll("[data-full]").forEach((b) => b.onclick = () => { S.full.add(b.dataset.full); renderDiff(); });
   const later = (fn) => setTimeout(() => { fn(); renderDiff(); }, 600);
   D.querySelectorAll("[data-medit]").forEach((b) => b.onclick = () => {
     const [w, i] = b.dataset.medit.split(":"); msgList(w)[+i].editing = true; renderDiff();
@@ -1071,7 +1065,6 @@ function wireDiff() {
   });
   D.querySelectorAll("[data-viewed]").forEach((b) => b.onclick = () => setViewed(+b.dataset.viewed, !S.viewed.has(+b.dataset.viewed)));
   D.querySelectorAll("[data-expand]").forEach((b) => b.onclick = () => { S.expanded.add(b.dataset.expand); renderDiff(); });
-  D.querySelectorAll("[data-gen]").forEach((b) => b.onclick = () => { S.expanded.add(`g${b.dataset.gen}`); renderDiff(); });
   D.querySelectorAll(".row[data-f]").forEach((row) => {
     const fi = +row.dataset.f, hi = +row.dataset.h;
     row.querySelectorAll("[data-pick]").forEach((ln) => ln.onmousedown = (e) => {

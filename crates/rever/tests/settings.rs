@@ -520,3 +520,39 @@ fn settings_keys_bound(cx: &mut TestAppContext) {
         assert!(keymap.bindings_for_action(&CloseSettings).count() > 0);
     });
 }
+
+// GIVEN gpui_kit is initialized
+// WHEN apply_settings runs with ui_font_size 14 and code_font_size 13
+// THEN cx.theme().font_size * mono_font_size / 16 is 13 px within 0.01
+// WHEN apply_settings runs with ui_font_size 16 and code_font_size 15
+// THEN cx.theme().font_size * mono_font_size / 16 is 15 px within 0.01
+#[gpui_kit::test]
+fn apply_settings_sets_the_diff_code_size(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+
+    cx.update(|cx| {
+        let settings = Settings {
+            ui_font_size: 14,
+            code_font_size: 13,
+            ..Settings::default()
+        };
+        apply_settings(&settings, cx);
+
+        let theme = gpui_kit::component::theme::ActiveTheme::theme(cx);
+        let size = f32::from(theme.font_size) * f32::from(theme.mono_font_size) / 16.;
+        assert!((size - 13.).abs() < 0.01);
+    });
+
+    cx.update(|cx| {
+        let settings = Settings {
+            ui_font_size: 16,
+            code_font_size: 15,
+            ..Settings::default()
+        };
+        apply_settings(&settings, cx);
+
+        let theme = gpui_kit::component::theme::ActiveTheme::theme(cx);
+        let size = f32::from(theme.font_size) * f32::from(theme.mono_font_size) / 16.;
+        assert!((size - 15.).abs() < 0.01);
+    });
+}

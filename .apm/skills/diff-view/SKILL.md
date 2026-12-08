@@ -67,6 +67,10 @@ Linux, release, headless bench, 2,000 files with highlights and word diff on:
   clicked (bead rever-dr6).
 - In split mode a row is clipped under the sticky file header (seen in the sandbox).
 - IME inside an annotation is unverified (bead rever-nmf).
+- Code size is `rem × mono_font_size / 16` and rows are 1.6 × that (`diff/mod.rs:594-597`); rem is
+  the UI font size, so `apply_settings` passes `code × 16 / ui` (20.8 px rows at 13 px, beads
+  rever-3g2, rever-5hh). The body background is the `Diff` element's own `.bg`, else the theme
+  `background`; the selected-line fill is the theme `selection`.
 
 ## Measuring a change
 

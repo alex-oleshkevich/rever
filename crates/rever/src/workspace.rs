@@ -3,12 +3,14 @@ use std::{sync::Arc, time::Duration};
 use gpui_kit::{
     Action, AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity,
     FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
-    PathPromptOptions, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, TestSupportExt as _, Window, WindowBounds,
+    PathPromptOptions, Render, Role, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled as _, Subscription, Task, TestSupportExt as _, Window, WindowBounds,
+    base::TestTextExt as _,
     component::{
         IconName, ThemeMode,
         button::{Button, ButtonVariants as _},
         command::CommandState,
+        diff::DiffMode,
         empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
         h_flex, v_flex,
     },
@@ -18,7 +20,7 @@ use gpui_kit::{
 };
 use rever_core::{
     Core, GitCheck, JobId, Layout, Load, PanelLayout, Project, ProjectLoad, Repo, Settings, Source,
-    State, Target, Theme, UiMsg, WindowLayout, target_choices,
+    State, Target, Theme, UiMsg, WindowLayout, active_settings, target_choices,
 };
 use rever_ui::{
     EMPTY_MAX_WIDTH, Metrics, Palette, Panel, Panels, PanelsChanged, PickerPicked, PickerState,
@@ -31,6 +33,7 @@ use tracing::{debug, info, warn};
 use crate::{
     commands::{self, Overlay},
     keymap,
+    review_pane::{ReviewPane, SPLIT_MIN_WIDTH},
     settings::{OpenSettings, SettingsView, settings_window_options},
     targets::{
         active_project, active_review, display_text, project_sections, target_items, target_label,
@@ -61,7 +64,9 @@ gpui_kit::actions!(
         OpenCommandPalette,
         ShowKeyboardShortcuts,
         ClosePalette,
-        OpenFolder
+        OpenFolder,
+        ToggleDiffMode,
+        ToggleWhitespace
     ]
 );
 
@@ -80,11 +85,12 @@ pub fn apply_settings(settings: &Settings, cx: &mut App) {
         Theme::Dark => (ThemeMode::Dark, Palette::dark()),
         Theme::Light => (ThemeMode::Light, Palette::light()),
     };
+    // gpui-component's Diff scales mono_font_size by rem / 16, and rem is the UI font size
     apply_theme(
         mode,
         palette,
         px(f32::from(settings.ui_font_size)),
-        px(f32::from(settings.code_font_size)),
+        px(f32::from(settings.code_font_size) * 16. / f32::from(settings.ui_font_size)),
         cx,
     );
     info!(
@@ -176,6 +182,8 @@ pub struct Workspace {
     loading_task: Option<Task<()>>,
     retry_focus: FocusHandle,
     settings_window: SettingsWindow,
+    review_pane: Entity<ReviewPane>,
+    split_hid_assistant: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -212,9 +220,13 @@ impl Workspace {
         let project_picker = cx.new(|cx| PickerState::new(window, cx));
         let target_picker = cx.new(|cx| PickerState::new(window, cx));
 
-        let subscriptions = vec![
-            cx.subscribe(&workbench, |this, _, event: &PanelsChanged, _| {
+        let mut subscriptions = vec![
+            cx.subscribe(&workbench, |this, _, event: &PanelsChanged, cx| {
                 let panels = event.0;
+                if panels.right.open && this.split_hid_assistant {
+                    this.split_hid_assistant = false;
+                    cx.notify();
+                }
                 this.core.send(UiMsg::SetLayout(Layout {
                     sidebar: panel_layout(panels.left),
                     terminal: panel_layout(panels.bottom),
@@ -259,6 +271,10 @@ impl Workspace {
         let focus = cx.focus_handle();
         let retry_focus = cx.focus_handle();
         focus.focus(window, cx);
+        let review_pane = cx.new(|cx| ReviewPane::new(focus.clone(), window, cx));
+        subscriptions.push(cx.subscribe(&review_pane, |this, _, message: &UiMsg, _| {
+            this.core.send(message.clone());
+        }));
 
         let mut this = Self {
             core,
@@ -277,6 +293,8 @@ impl Workspace {
             loading_task: None,
             retry_focus,
             settings_window: SettingsWindow::Closed,
+            review_pane,
+            split_hid_assistant: false,
             _subscriptions: subscriptions,
         };
         this.sync(&State::default(), window, cx);
@@ -355,6 +373,18 @@ impl Workspace {
         {
             self.close_pickers(window, cx);
         }
+
+        let shown = review.filter(|review| review.load == Load::Ready || !review.files.is_empty());
+        let diff = self.review_pane.read(cx).diff().read(cx).focus_handle(cx);
+        if diff_shown(old) && !diff_shown(&state) && diff.contains_focused(window, cx) {
+            self.restore_focus(window, cx);
+        }
+        if let Some(review) = shown {
+            let settings = active_settings(&state);
+            self.review_pane.update(cx, |pane, cx| {
+                pane.show(review, &settings, state.hide_whitespace, window, cx)
+            });
+        }
     }
 
     fn open_folder(&mut self, cx: &mut Context<Self>) {
@@ -396,11 +426,18 @@ impl Workspace {
         closed
     }
 
+    fn has_diff(&self) -> bool {
+        diff_shown(&self.state)
+    }
+
     fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.state.git == GitCheck::Ready {
-            self.focus.focus(window, cx);
-        } else {
+        if self.state.git != GitCheck::Ready {
             self.retry_focus.focus(window, cx);
+        } else if self.has_diff() {
+            let diff = self.review_pane.read(cx).diff().clone();
+            diff.read(cx).focus_handle(cx).focus(window, cx);
+        } else {
+            self.focus.focus(window, cx);
         }
     }
 
@@ -536,10 +573,77 @@ impl Workspace {
                     UiMsg::OpenReview(review.project_id, review.target.clone()),
                     cx,
                 ),
-                _ => div().size_full().into_any_element(),
+                _ if !review.files.is_empty() => self
+                    .review_pane
+                    .clone()
+                    .cached(StyleRefinement::default().size_full())
+                    .into_any_element(),
+                Load::Ready => self.no_changes(&review.target, cx),
+                Load::Loading { .. } => div().size_full().into_any_element(),
             },
             None => div().size_full().into_any_element(),
         }
+    }
+
+    fn no_changes(&self, target: &Target, cx: &mut Context<Self>) -> AnyElement {
+        let title = if self.state.hide_whitespace {
+            "No changes with whitespace hidden"
+        } else if *target == Target::WorkingTree {
+            "No uncommitted changes"
+        } else {
+            "No changed files"
+        };
+        let pick_branch = text_button("pick-branch", "Pick a branch", cx).on_click(cx.listener(
+            |this, _, window, cx| {
+                this.target_picker
+                    .update(cx, |picker, cx| picker.set_open(true, window, cx));
+            },
+        ));
+
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .child(
+                Empty::new()
+                    .flex_none()
+                    .max_w(px(EMPTY_MAX_WIDTH))
+                    .header(
+                        EmptyHeader::new()
+                            .title(EmptyTitle::new().child(div().child(title).test_text(title))),
+                    )
+                    .when(
+                        *target == Target::WorkingTree && !self.state.hide_whitespace,
+                        |empty| empty.content(EmptyContent::new().child(pick_branch)),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn toggle_diff_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_diff() {
+            return;
+        }
+        let pane = self.review_pane.read(cx);
+
+        let ask = match pane.mode() {
+            DiffMode::Split => DiffMode::Unified,
+            _ => DiffMode::Split,
+        };
+        let width = pane.width();
+        if ask == DiffMode::Split && width < px(SPLIT_MIN_WIDTH) {
+            let workbench = self.workbench.read(cx);
+            let right = workbench.panels().right;
+            if right.open && !workbench.zen() && width + right.size >= px(SPLIT_MIN_WIDTH) {
+                self.toggle(Side::Right, window, cx);
+                self.split_hid_assistant = true;
+            } else {
+                self.say("Split needs a wider pane", cx);
+            }
+        }
+
+        self.review_pane
+            .update(cx, |pane, cx| pane.ask_mode(ask, cx));
     }
 
     fn blocker(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -774,6 +878,21 @@ impl Render for Workspace {
         let note = self.loading_text().map(|text| status_note(text, cx));
         let blocker = self.blocker(cx);
         let workbench_visible = blocker.is_none();
+        let split_note = self.split_hid_assistant.then(|| {
+            text_button("split-note", "Assistant panel hidden for split", cx)
+                .tooltip("Show the assistant panel")
+                .on_click(cx.listener(|this, _, window, cx| this.toggle(Side::Right, window, cx)))
+        });
+        let whitespace_note = self.state.hide_whitespace.then(|| {
+            text_button("whitespace-hidden", "Whitespace hidden", cx)
+                .tooltip("Show whitespace changes")
+                .on_click(cx.listener(|this, _, _, _| {
+                    this.core.send(UiMsg::HideWhitespace(false));
+                }))
+        });
+        let pane = self.review_pane.read(cx);
+        let diff_mode = self.has_diff().then(|| pane.mode());
+        let whitespace_row = active_review(&self.state).map(|_| self.state.hide_whitespace);
         let sidebar = self.panel_toggle(
             "toggle-sidebar",
             IconName::PanelLeft,
@@ -817,7 +936,16 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleZen, window, cx| {
                 this.workbench
                     .update(cx, |workbench, cx| workbench.toggle_zen(cx));
-                this.focus.focus(window, cx);
+                this.restore_focus(window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &ToggleDiffMode, window, cx| {
+                    this.toggle_diff_mode(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ToggleWhitespace, _, _| {
+                this.core
+                    .send(UiMsg::HideWhitespace(!this.state.hide_whitespace));
             }))
             .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
                 this.open(Overlay::Commands, window, cx)
@@ -865,10 +993,12 @@ impl Render for Workspace {
                                     .min_w_0()
                                     .overflow_hidden()
                                     .gap(px(NOTICE_GAP))
+                                    .when_some(split_note, |row, note| row.child(note))
                                     .when_some(note, |row, note| row.child(note))
                                     .children(notices),
                             )
                             .child(div().flex_1())
+                            .when_some(whitespace_note, |bar, note| bar.child(note))
                             .child(terminal)
                             .child(assistant),
                     )
@@ -878,8 +1008,8 @@ impl Render for Workspace {
                 let this = cx.entity().downgrade();
                 let overlay_id = overlay.state().entity_id();
                 let dismiss = this.clone();
-                let command =
-                    commands::view(overlay, window, cx).on_confirm(move |_, window, cx| {
+                let command = commands::view(overlay, diff_mode, whitespace_row, window, cx)
+                    .on_confirm(move |_, window, cx| {
                         this.update(cx, |this, cx| {
                             let current = this
                                 .overlay
@@ -908,4 +1038,9 @@ impl Drop for Workspace {
         self.core.send(UiMsg::SetWindow(self.window_layout));
         self.core.shutdown();
     }
+}
+
+fn diff_shown(state: &State) -> bool {
+    active_review(state)
+        .is_some_and(|review| !matches!(review.load, Load::Failed(_)) && !review.files.is_empty())
 }

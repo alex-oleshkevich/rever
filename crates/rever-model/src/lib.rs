@@ -7,8 +7,8 @@ mod review;
 
 pub use review::{
     Branch, Commit, FileDiff, FileKind, FileStatus, GitCheck, GitJob, GitOutput, JobId, Load,
-    Project, ProjectId, ProjectLoad, Repo, Review, ReviewId, Source, Target, default_target,
-    target_choices,
+    Project, ProjectId, ProjectLoad, Repo, Review, ReviewId, Source, Target, active_settings,
+    default_target, starts_collapsed, target_choices,
 };
 
 const DEFAULT_UI_FONT_SIZE: u16 = 14;
@@ -370,6 +370,7 @@ pub struct State {
     pub reviews: Arc<BTreeMap<ReviewId, Arc<Review>>>,
     pub active_project_id: Option<ProjectId>,
     pub project_settings: Arc<ProjectSettings>,
+    pub hide_whitespace: bool,
     next_id: u64,
 }
 
@@ -400,6 +401,8 @@ pub enum UiMsg {
     SetProjectSetting(String, Setting),
     ResetProjectSetting(String, SettingKey),
     EditSettingsFile,
+    HideWhitespace(bool),
+    ExpandFile(ReviewId, Arc<str>),
 }
 
 #[derive(Debug)]
@@ -427,6 +430,17 @@ pub enum Effect {
 }
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
+    // Settings change in several arms; one edge check here covers them all.
+    let before = active_settings(state).hide_whitespace;
+    let mut effects = step(state, msg);
+    let after = active_settings(state).hide_whitespace;
+    if before != after {
+        effects.extend(review::hide_whitespace(state, after));
+    }
+    effects
+}
+
+fn step(state: &mut State, msg: Msg) -> Vec<Effect> {
     match msg {
         Msg::Ui(UiMsg::SetSetting(setting)) => {
             let mut settings = (*state.settings).clone();
@@ -494,6 +508,8 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
         Msg::Ui(UiMsg::OpenReview(project_id, target)) => {
             review::open_review(state, project_id, target)
         }
+        Msg::Ui(UiMsg::HideWhitespace(on)) => review::hide_whitespace(state, on),
+        Msg::Ui(UiMsg::ExpandFile(review_id, path)) => review::expand_file(state, review_id, path),
         Msg::Ui(UiMsg::CheckGit) => vec![Effect::CheckGit],
         Msg::Git(job_id, result) => review::git_done(state, job_id, result),
         Msg::GitChecked(check) => {

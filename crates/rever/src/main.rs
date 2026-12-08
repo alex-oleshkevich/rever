@@ -10,6 +10,9 @@ use rever_core::{Core, CoreConfig, Source, StartError, UiMsg};
 use rever_ui::Metrics;
 use tracing::{error, info};
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const M_ARENA_MAX: i32 = -8;
+
 const METRICS: Metrics = Metrics {
     title_bar: px(38.),
     status_bar: px(28.),
@@ -20,7 +23,18 @@ const METRICS: Metrics = Metrics {
     window_initial: size(px(1280.), px(800.)),
 };
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+unsafe extern "C" {
+    fn mallopt(param: i32, value: i32) -> i32;
+}
+
 fn main() -> Result<ExitCode> {
+    // glibc's per-thread arenas keep each reload's freed blocks: peak RSS grew 508 MB to 1.6 GB over four reloads
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        mallopt(M_ARENA_MAX, 1);
+    }
+
     let config = CoreConfig::from_platform()?;
     let _logs = logs::init(&config.state_dir)?;
     info!(

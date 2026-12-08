@@ -1,3 +1,4 @@
+use gpui_kit::component::oklch;
 use gpui_kit::component::theme::{ActiveTheme, ThemeMode};
 use gpui_kit::{TestAppContext, WindowDecorations, px, size};
 use rever_ui::{Metrics, Palette, apply_theme, window_options};
@@ -169,5 +170,42 @@ fn window_options_are_client_decorated(cx: &mut TestAppContext) {
 
         assert_eq!(options.app_id, Some("rever".to_string()));
         assert_eq!(options.window_decorations, Some(WindowDecorations::Client));
+    });
+}
+
+// GIVEN gpui_kit is initialized
+// WHEN apply_theme is called with the dark palette, then with the light palette
+// THEN Palette::dark().add is oklch(0.79, 0.11, 155.) and Palette::light().add is oklch(0.43, 0.11, 155.)
+// AND after each call the theme's success is the palette add
+// AND after each call the theme's danger is the palette error
+#[gpui_kit::test]
+fn diff_colors_follow_the_palette(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+
+    cx.update(|cx| {
+        assert_eq!(Palette::dark().add, oklch(0.79, 0.11, 155.));
+        assert_eq!(Palette::light().add, oklch(0.43, 0.11, 155.));
+
+        apply_theme(
+            ThemeMode::Dark,
+            Palette::dark(),
+            px(UI_FONT_SIZE),
+            px(CODE_FONT_SIZE),
+            cx,
+        );
+
+        assert_eq!(cx.theme().success, Palette::dark().add);
+        assert_eq!(cx.theme().danger, Palette::dark().error);
+
+        apply_theme(
+            ThemeMode::Light,
+            Palette::light(),
+            px(UI_FONT_SIZE),
+            px(CODE_FONT_SIZE),
+            cx,
+        );
+
+        assert_eq!(cx.theme().success, Palette::light().add);
+        assert_eq!(cx.theme().danger, Palette::light().error);
     });
 }

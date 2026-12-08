@@ -771,7 +771,7 @@ async fn running_slow_git() -> (TempDir, Core, ProjectId, Vec<u32>) {
 
     open(&core, &work);
     let project = loaded_project(&core).await;
-    until(WAIT_SECS, || read_pids(&pids).len() == 2).await;
+    until(WAIT_SECS, || read_pids(&pids).len() == 3).await;
 
     let pids = read_pids(&pids);
     (root, core, project.project_id, pids)

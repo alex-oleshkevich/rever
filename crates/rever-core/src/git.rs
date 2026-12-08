@@ -1,9 +1,10 @@
 use std::{
+    collections::{HashMap, HashSet},
     ffi::OsString,
     fs::read_link,
     future::Future,
     path::{Path, PathBuf},
-    process::ExitStatus,
+    process::{ExitStatus, Stdio},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -13,9 +14,10 @@ use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
 use rever_model::{
     Branch, Commit, FileDiff, FileKind, FileStatus, GitCheck, GitJob, GitOutput, Repo, Target,
+    starts_collapsed,
 };
 use tokio::{
-    io::{self, AsyncRead, AsyncReadExt},
+    io::{self, AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::Command,
     sync::Semaphore,
     task::{JoinSet, spawn_blocking},
@@ -26,6 +28,8 @@ use tracing::{debug, info, warn};
 use crate::spawn;
 
 const CHECK_TIMEOUT_SECS: u64 = 5;
+const CONTEXT_LINES: u32 = 3;
+const FULL_CONTEXT_LINES: u32 = 1_000_000_000;
 const UNTRACKED_PARALLEL: usize = 8;
 const UNTRACKED_LIMIT: usize = 500;
 const HISTORY_LIMIT: usize = 1000;
@@ -39,7 +43,6 @@ const DIFF_OPTIONS: &[&str] = &[
     "-p",
     "-z",
     "-M50%",
-    "-U3",
     "--no-color",
     "--no-ext-diff",
     "--no-textconv",
@@ -134,7 +137,20 @@ impl Git {
             let cli = Cli { program };
             match job {
                 GitJob::OpenRepo { path } => cli.open_repo(&path, home_dir.as_deref()).await,
-                GitJob::LoadReview { repo, target } => cli.load_review(&repo, &target).await,
+                GitJob::LoadReview {
+                    repo,
+                    target,
+                    hide_whitespace,
+                    collapse_generated,
+                    expanded,
+                } => {
+                    let options = LoadOptions {
+                        hide_whitespace,
+                        collapse_generated,
+                        expanded: &expanded,
+                    };
+                    cli.load_review(&repo, &target, &options).await
+                }
             }
         }
     }
@@ -159,12 +175,15 @@ fn argv(parts: &[&str]) -> Vec<OsString> {
     parts.iter().map(OsString::from).collect()
 }
 
-fn diff_args(tail: &[&str]) -> Vec<OsString> {
-    argv(&["diff"])
-        .into_iter()
-        .chain(DIFF_OPTIONS.iter().map(OsString::from))
-        .chain(tail.iter().map(OsString::from))
-        .collect()
+fn diff_args(context_lines: u32, hide_whitespace: bool, tail: &[&str]) -> Vec<OsString> {
+    let mut args = argv(&["diff"]);
+    args.extend(DIFF_OPTIONS.iter().map(OsString::from));
+    args.push(format!("-U{context_lines}").into());
+    if hide_whitespace {
+        args.push("-w".into());
+    }
+    args.extend(tail.iter().map(OsString::from));
+    args
 }
 
 fn empty_tree() -> &'static str {
@@ -224,11 +243,19 @@ async fn symlink_diff(repo: &Path, path: &Path) -> Option<FileDiff> {
             "diff --git a/{name} b/{name}\nnew file mode 120000\n--- /dev/null\n+++ b/{name}\n@@ -0,0 +1 @@\n+{target}\n\\ No newline at end of file\n"
         )
         .into(),
+        generated: false,
+        full_context: true,
     })
 }
 
 struct Cli {
     program: PathBuf,
+}
+
+struct LoadOptions<'a> {
+    hide_whitespace: bool,
+    collapse_generated: bool,
+    expanded: &'a [Arc<str>],
 }
 
 struct Status {
@@ -245,17 +272,36 @@ impl Cli {
         args: Vec<OsString>,
         ok_codes: &[i32],
     ) -> Result<Vec<u8>, String> {
+        self.run_with_input(cwd, args, ok_codes, None).await
+    }
+
+    async fn run_with_input(
+        &self,
+        cwd: &Path,
+        args: Vec<OsString>,
+        ok_codes: &[i32],
+        input: Option<&[u8]>,
+    ) -> Result<Vec<u8>, String> {
         let started = Instant::now();
         let mut command = git_command(&self.program);
         command
             .current_dir(cwd)
             .args(["-c", "core.fsmonitor=false"])
             .args(&args);
+        if input.is_some() {
+            command.stdin(Stdio::piped());
+        }
         let mut child = command.spawn().map_err(|error| format!("git: {error}"))?;
         let (Some(mut stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
             return Err("git: no output pipes".into());
         };
-        let (stdout, stderr, status) = tokio::join!(
+        let stdin = child.stdin.take();
+        let (_, stdout, stderr, status) = tokio::join!(
+            async {
+                if let (Some(mut stdin), Some(input)) = (stdin, input) {
+                    stdin.write_all(input).await.ok();
+                }
+            },
             async {
                 let mut kept = Vec::new();
                 stdout.read_to_end(&mut kept).await.ok();
@@ -431,20 +477,25 @@ impl Cli {
         Ok((local, base))
     }
 
-    async fn load_review(&self, repo: &Path, target: &Target) -> Result<GitOutput, String> {
+    async fn load_review(
+        &self,
+        repo: &Path,
+        target: &Target,
+        options: &LoadOptions<'_>,
+    ) -> Result<GitOutput, String> {
         let (files, commits) = match target {
-            Target::WorkingTree => self.working_tree(repo).await?,
+            Target::WorkingTree => self.working_tree(repo, options).await?,
             Target::Branch { base, head } => {
                 let symmetric = format!("{base}...{head}");
                 let range = format!("{base}..{head}");
                 let (files, commits) = tokio::join!(
-                    self.tracked_diff(repo, vec![&symmetric]),
+                    self.tracked_diff(repo, vec![&symmetric], Some(head), options),
                     self.log(repo, &range),
                 );
                 (files?, Some(commits?))
             }
-            Target::Commit { sha } => (self.commit_diff(repo, sha, sha).await?, None),
-            Target::Range { from, to } => (self.commit_diff(repo, from, to).await?, None),
+            Target::Commit { sha } => (self.commit_diff(repo, sha, sha, options).await?, None),
+            Target::Range { from, to } => (self.commit_diff(repo, from, to, options).await?, None),
         };
 
         Ok(GitOutput::Review {
@@ -456,6 +507,7 @@ impl Cli {
     async fn working_tree(
         &self,
         repo: &Path,
+        options: &LoadOptions<'_>,
     ) -> Result<(Vec<FileDiff>, Option<Vec<Commit>>), String> {
         let status = self.status(repo).await?;
         if status.untracked.len() > UNTRACKED_LIMIT {
@@ -467,8 +519,8 @@ impl Cli {
         let oid = status.oid;
         let base = oid.as_deref().unwrap_or(empty_tree());
         let (tracked, untracked, commits) = tokio::join!(
-            self.tracked_diff(repo, vec![base]),
-            self.untracked_diffs(repo, status.untracked),
+            self.tracked_diff(repo, vec![base], None, options),
+            self.untracked_diffs(repo, status.untracked, options.hide_whitespace),
             async {
                 match &oid {
                     Some(oid) => self.log(repo, oid).await,
@@ -488,6 +540,7 @@ impl Cli {
         repo: &Path,
         oldest: &str,
         newest: &str,
+        options: &LoadOptions<'_>,
     ) -> Result<Vec<FileDiff>, String> {
         let parent = self
             .run(
@@ -507,27 +560,97 @@ impl Cli {
             "" => empty_tree(),
             parent => parent,
         };
-        self.tracked_diff(repo, vec![parent, newest]).await
+        self.tracked_diff(repo, vec![parent, newest], Some(newest), options)
+            .await
     }
 
     async fn tracked_diff(
         &self,
         repo: &Path,
         revisions: Vec<&str>,
+        source: Option<&str>,
+        options: &LoadOptions<'_>,
     ) -> Result<Vec<FileDiff>, String> {
         let tail: Vec<&str> = ["--end-of-options"]
             .into_iter()
             .chain(revisions)
             .chain(["--"])
             .collect();
-        let stdout = self.run(repo, diff_args(&tail), &[]).await?;
-        parse_diff(&stdout)
+        let hide_whitespace = options.hide_whitespace;
+        let (short, full) = tokio::try_join!(
+            self.run(repo, diff_args(CONTEXT_LINES, hide_whitespace, &tail), &[]),
+            self.run(
+                repo,
+                diff_args(FULL_CONTEXT_LINES, hide_whitespace, &tail),
+                &[]
+            ),
+        )?;
+
+        let mut files = parse_diff(&short)?;
+        let mut full: HashMap<Arc<str>, FileDiff> = parse_diff(&full)?
+            .into_iter()
+            .map(|file| (file.new_path.clone(), file))
+            .collect();
+        let generated = self.generated_paths(repo, source, &files).await?;
+
+        for file in &mut files {
+            file.generated = generated.contains(&*file.new_path);
+            let wants_full = !starts_collapsed(file, options.collapse_generated)
+                || options.expanded.contains(&file.new_path)
+                || matches!(file.status, FileStatus::Added | FileStatus::Deleted)
+                || file.kind != FileKind::Text;
+            let whole = if wants_full {
+                full.remove(&file.new_path)
+            } else {
+                None
+            };
+            file.full_context = whole.is_some();
+            if let Some(whole) = whole {
+                file.patch = whole.patch;
+            }
+        }
+        Ok(files)
+    }
+
+    async fn generated_paths(
+        &self,
+        repo: &Path,
+        source: Option<&str>,
+        files: &[FileDiff],
+    ) -> Result<HashSet<String>, String> {
+        if files.is_empty() {
+            return Ok(HashSet::new());
+        }
+
+        let mut args = argv(&["check-attr", "-z", "--stdin"]);
+        if let Some(source) = source {
+            args.push(format!("--source={source}").into());
+        }
+        args.extend(argv(&["linguist-generated", "gitlab-generated"]));
+
+        let mut input = Vec::new();
+        for file in files {
+            input.extend_from_slice(file.new_path.as_bytes());
+            input.push(0);
+        }
+        let stdout = self.run_with_input(repo, args, &[], Some(&input)).await?;
+
+        let text = String::from_utf8_lossy(&stdout);
+        let fields: Vec<&str> = text.split('\0').collect();
+        Ok(fields
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|triple| matches!(triple[2], "set" | "true"))
+            .map(|triple| triple[0].to_string())
+            .collect())
     }
 
     async fn untracked_diffs(
         &self,
         repo: &Path,
         paths: Vec<PathBuf>,
+        hide_whitespace: bool,
     ) -> Result<Vec<FileDiff>, String> {
         let permits = Arc::new(Semaphore::new(UNTRACKED_PARALLEL));
         let mut tasks = JoinSet::new();
@@ -542,7 +665,11 @@ impl Cli {
                 if let Some(file) = symlink_diff(&repo, &path).await {
                     return Ok(vec![file]);
                 }
-                let mut args = diff_args(&["--no-index", "--", "/dev/null"]);
+                let mut args = diff_args(
+                    CONTEXT_LINES,
+                    hide_whitespace,
+                    &["--no-index", "--", "/dev/null"],
+                );
                 args.push(path.into_os_string());
                 let stdout = cli.run(&repo, args, &[1]).await?;
                 parse_diff(&stdout)
@@ -680,6 +807,8 @@ fn parse_diff(stdout: &[u8]) -> Result<Vec<FileDiff>, String> {
             added,
             removed,
             patch: text.into(),
+            generated: false,
+            full_context: true,
         });
     }
 

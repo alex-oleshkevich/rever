@@ -83,19 +83,19 @@ Open a local repository and pick what to review. Needs: E2.
 
 ## E6. Diff view (L)
 
-Read a change comfortably. Needs: E3, E5.
+Read a change comfortably. Needs: E3, E4, E5.
 
-- 📋 Every file in one scrolling list, unified and split, sticky collapsible file headers
-- 📋 `set_files` only when a target loads; everything else through calls that keep the view
-- 📋 Word-level highlighting inside changed lines
-- 📋 Full context for files that start expanded, `-U3` for the rest with full context fetched on expand
-- 📋 Hide whitespace changes, shown in the status bar while on and clickable to undo
-- 📋 Split falls back to unified while the pane is too narrow
-- 📋 Generated files from `.gitattributes` start collapsed; lockfiles and huge files too
-- 📋 Placeholder rows for binary, submodule, LFS and symlink changes
-- 📋 Long lines cut at 2k characters with "show full line"
-- 📋 Right-click a line: Copy, Hide whitespace changes
-- 📋 Empty states: no uncommitted changes, no changed files
+- ✅ Every file in one scrolling list, unified and split, sticky collapsible file headers
+- ✅ `set_files` only when a review loads or reloads (a target, hiding whitespace, expanding a folded file); everything else through calls that keep the view
+- ✅ Word-level highlighting inside changed lines
+- ✅ Full context for files that start expanded, `-U3` for the rest with full context fetched on expand
+- ✅ Hide whitespace changes, shown in the status bar while on and clickable to undo
+- ✅ Split falls back to unified while the pane is too narrow
+- ✅ Generated files from `.gitattributes` start collapsed; lockfiles and huge files too
+- ✅ Placeholder rows for binary, submodule, LFS and symlink changes
+- ✅ Long lines scroll sideways, shaped in chunks; no cut
+- ✅ Right-click a line: Copy, Hide whitespace changes
+- ✅ Empty states: no uncommitted changes, no changed files, no changes with whitespace hidden
 
 ## E7. Syntax highlighting (M)
 
