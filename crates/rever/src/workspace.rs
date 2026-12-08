@@ -21,8 +21,8 @@ use rever_core::{
     State, Target, Theme, UiMsg, WindowLayout, target_choices,
 };
 use rever_ui::{
-    EMPTY_MAX_WIDTH, Palette, Panel, Panels, PanelsChanged, PickerPicked, PickerState, Side,
-    WorkbenchState, apply_theme, empty_state, error_detail, icon_button, notice_button,
+    EMPTY_MAX_WIDTH, Metrics, Palette, Panel, Panels, PanelsChanged, PickerPicked, PickerState,
+    Side, WorkbenchState, apply_theme, empty_state, error_detail, icon_button, notice_button,
     palette_layer, panel_head, panel_title, picker, picker_popover, status_bar, status_note,
     tab_button, text_button, title_bar, title_separator, window_controls, workbench,
 };
@@ -48,6 +48,7 @@ const NOTICE_GAP: f32 = 2.;
 const BUTTON_GAP: f32 = 4.;
 const EMPTY_BUTTON_MARGIN: f32 = 4.;
 const TERMINAL_HEAD_GAP: f32 = 2.;
+const BOTTOM_MAX_SHARE: f32 = 0.75;
 
 gpui_kit::actions!(
     rever,
@@ -545,9 +546,9 @@ impl Workspace {
         cx.notify();
     }
 
-    fn toggle(&self, side: Side, cx: &mut Context<Self>) {
+    fn toggle(&self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         self.workbench
-            .update(cx, |workbench, cx| workbench.toggle(side, cx));
+            .update(cx, |workbench, cx| workbench.toggle(side, window, cx));
     }
 
     fn unavailable(&self, button: Button, cx: &mut Context<Self>) -> Button {
@@ -575,7 +576,7 @@ impl Workspace {
             .h(px(TOGGLE_HEIGHT))
             .tooltip_with_action(label, action, Some("Workspace"))
             .accessibility_label(format!("Toggle {}", label.to_lowercase()))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle(side, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.toggle(side, window, cx)))
     }
 }
 
@@ -583,6 +584,9 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = *cx.global::<Palette>();
         let zen = self.workbench.read(cx).zen();
+        let metrics = cx.global::<Metrics>();
+        let bottom_max = (window.viewport_size().height - metrics.title_bar - metrics.status_bar)
+            * BOTTOM_MAX_SHARE;
 
         let gear = self.unavailable(
             icon_button("open-settings", IconName::Settings, false, cx)
@@ -736,9 +740,15 @@ impl Render for Workspace {
             .text_base()
             .key_context("Workspace")
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle(Side::Left, cx)))
-            .on_action(cx.listener(|this, _: &ToggleAssistant, _, cx| this.toggle(Side::Right, cx)))
-            .on_action(cx.listener(|this, _: &ToggleTerminal, _, cx| this.toggle(Side::Bottom, cx)))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
+                this.toggle(Side::Left, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleAssistant, window, cx| {
+                this.toggle(Side::Right, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTerminal, window, cx| {
+                this.toggle(Side::Bottom, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &ToggleZen, window, cx| {
                 this.workbench
                     .update(cx, |workbench, cx| workbench.toggle_zen(cx));
@@ -761,6 +771,7 @@ impl Render for Workspace {
                     center,
                     bottom,
                     right,
+                    bottom_max,
                     cx,
                 )))
             })

@@ -7,7 +7,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Axis, Context, Div, Entity, EventEmitter, IntoElement,
-    ParentElement as _, Pixels, Styled as _, Subscription, div, px,
+    ParentElement as _, Pixels, Styled as _, Subscription, Window, div, px,
 };
 
 use crate::theme::Palette;
@@ -15,7 +15,6 @@ use crate::theme::Palette;
 const SIDE_MIN: f32 = 180.;
 const SIDE_MAX: f32 = 620.;
 const BOTTOM_MIN: f32 = 120.;
-const BOTTOM_MAX: f32 = 720.;
 const LEFT_INDEX: usize = 0;
 const RIGHT_INDEX: usize = 2;
 const BOTTOM_INDEX: usize = 1;
@@ -86,14 +85,24 @@ impl WorkbenchState {
         self.zen
     }
 
-    pub fn toggle(&mut self, side: Side, cx: &mut Context<Self>) {
-        let panel = match side {
-            Side::Left => &mut self.panels.left,
-            Side::Bottom => &mut self.panels.bottom,
-            Side::Right => &mut self.panels.right,
+    pub fn toggle(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        let (panel, resizable, index) = match side {
+            Side::Left => (&mut self.panels.left, &self.columns, LEFT_INDEX),
+            Side::Bottom => (&mut self.panels.bottom, &self.rows, BOTTOM_INDEX),
+            Side::Right => (&mut self.panels.right, &self.columns, RIGHT_INDEX),
         };
         panel.open = !panel.open;
         self.zen = false;
+
+        if panel.open {
+            let (size, resizable) = (panel.size, resizable.clone());
+            // Callbacks run before the frame draws: the second one lands after the draw that reveals the panel.
+            cx.on_next_frame(window, move |_, window, cx| {
+                cx.on_next_frame(window, move |_, window, cx| {
+                    resizable.update(cx, |state, cx| state.resize_panel(index, size, window, cx));
+                });
+            });
+        }
 
         cx.emit(PanelsChanged(self.panels));
         cx.notify();
@@ -178,6 +187,7 @@ pub fn workbench(
     center: impl IntoElement,
     bottom: impl IntoElement,
     right: impl IntoElement,
+    bottom_max: Pixels,
     cx: &App,
 ) -> ResizablePanelGroup {
     let state = state.read(cx);
@@ -193,7 +203,7 @@ pub fn workbench(
         .child(
             resizable_panel()
                 .size(panels.bottom.size)
-                .size_range(px(BOTTOM_MIN)..px(BOTTOM_MAX))
+                .size_range(px(BOTTOM_MIN)..bottom_max)
                 .fixed()
                 .visible(panels.bottom.open && !zen)
                 .child(clipped(bottom).border_t_1().border_color(palette.line)),
