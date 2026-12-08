@@ -1,8 +1,12 @@
 use std::{fs, path::Path, time::Duration};
 
-use rever_core::{Core, CoreConfig, NoticeSource, Setting, Settings, State, Theme, UiMsg};
+use rever_core::{
+    Core, CoreConfig, DiffView, NoticeSource, Setting, Settings, State, Theme, UiMsg,
+};
 use tempfile::TempDir;
 use tokio::time::timeout;
+
+const CONTEXT_LINES: u16 = 5;
 
 fn dirs() -> (TempDir, CoreConfig) {
     let root = TempDir::new().unwrap();
@@ -204,4 +208,58 @@ fn single_key_shortcuts_read_from_settings() {
     assert!(!state.settings.single_key_shortcuts);
     assert!(state.notices.is_empty());
     core.shutdown();
+}
+
+// GIVEN settings.toml with status_bar false, diff_view split, hide_whitespace true, context_lines 5 and collapse_generated false
+// WHEN the core starts
+// THEN those five values are in the settings
+// AND no notice is shown
+#[test]
+fn new_keys_load() {
+    let (_root, config) = dirs();
+    settings_file(
+        &config,
+        "status_bar = false\ndiff_view = \"split\"\nhide_whitespace = true\ncontext_lines = 5\ncollapse_generated = false\n",
+    );
+
+    let core = Core::start(config).unwrap();
+
+    let state = core.state().borrow().clone();
+    assert_eq!(
+        *state.settings,
+        Settings {
+            status_bar: false,
+            diff_view: DiffView::Split,
+            hide_whitespace: true,
+            context_lines: CONTEXT_LINES,
+            collapse_generated: false,
+            ..Settings::default()
+        }
+    );
+    assert!(state.notices.is_empty());
+    core.shutdown();
+}
+
+// GIVEN settings.toml containing "# mine\ndiff_view = \"unified\" # keep\n"
+// WHEN diff view is set to split
+// AND context lines are set to 5
+// AND status bar is set to false
+// AND the core shuts down
+// THEN settings.toml is "# mine\ndiff_view = \"split\" # keep\ncontext_lines = 5\nstatus_bar = false\n"
+#[test]
+fn new_keys_write_in_place() {
+    let (_root, config) = dirs();
+    let path = config.config_dir.join("settings.toml");
+    settings_file(&config, "# mine\ndiff_view = \"unified\" # keep\n");
+    let core = Core::start(config).unwrap();
+
+    core.send(UiMsg::SetSetting(Setting::DiffView(DiffView::Split)));
+    core.send(UiMsg::SetSetting(Setting::ContextLines(CONTEXT_LINES)));
+    core.send(UiMsg::SetSetting(Setting::StatusBar(false)));
+    core.shutdown();
+
+    assert_eq!(
+        read(&path),
+        "# mine\ndiff_view = \"split\" # keep\ncontext_lines = 5\nstatus_bar = false\n"
+    );
 }

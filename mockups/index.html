@@ -447,6 +447,7 @@ select.field { cursor: default; }
 </footer>
 
 <div class="blocker" id="blocker" hidden role="alertdialog" aria-label="git is too old"><div class="box"><b>rever needs git 2.40 or newer</b><span class="muted">Found git 2.34.1 at /usr/bin/git. Install a newer git with your package manager, then retry.</span><button class="primary" id="retryGit">Retry</button></div></div>
+<!-- The app draws this window with gpui-component's setting::Settings (user decision 2026-12-08). This mock is binding for the rows, labels, controls, the pages per scope and what a project override does; not for the layout: search sits at the top of the sidebar, the scope switch, notices and "Edit in settings.toml" sit in a bar under the title bar, and reset is the page title's Reset All with overridden rows marked "Set for this project". -->
 <section class="swin" id="swin" hidden role="dialog" aria-label="Settings"></section>
 
 <div class="palette" id="palette" hidden role="dialog" aria-label="Command palette">

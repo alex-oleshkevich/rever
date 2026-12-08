@@ -25,9 +25,11 @@ use tokio::{
 use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
 
 pub use rever_model::{
-    Binding, Branch, Commit, FileDiff, FileKind, FileStatus, GitCheck, JobId, Layout, Load, Notice,
-    NoticeId, NoticeSource, PanelLayout, Project, ProjectId, ProjectLoad, Repo, Review, ReviewId,
-    Setting, Settings, Source, State, Target, Theme, UiMsg, WindowLayout, target_choices,
+    Binding, Branch, Commit, Control, DiffView, FileDiff, FileKind, FileStatus, GitCheck, JobId,
+    Layout, Load, Notice, NoticeId, NoticeSource, Page, PanelLayout, Project, ProjectId,
+    ProjectLoad, ProjectSettings, REGISTRY, Repo, Review, ReviewId, Scope, Setting, SettingKey,
+    SettingSpec, Settings, Source, State, Target, Theme, UiMsg, WindowLayout, settings_pages,
+    settings_rows, target_choices,
 };
 
 const HIGHLIGHT_NAMES: [&str; 10] = [
@@ -111,17 +113,20 @@ impl Core {
 
         let settings_path = config.config_dir.join("settings.toml");
         let layout_path = config.state_dir.join("layout.json");
+        let project_settings_path = config.state_dir.join("project-settings.json");
         let keymap_path = config.config_dir.join("keymap.toml");
         let mut state = State::default();
         let _ = update(&mut state, Msg::Settings(settings::load(&settings_path)));
         let _ = update(&mut state, Msg::Keymap(keymap::load(&keymap_path)));
         state.layout = store::load_layout(&layout_path);
+        state.project_settings = Arc::new(store::load_project_settings(&project_settings_path));
 
         let runtime = Builder::new_multi_thread()
             .worker_threads(WORKER_THREADS)
             .enable_io()
             .enable_time()
             .build()?;
+        let search_path = config.search_path.clone();
         let git = Git::new(config.search_path, config.home_dir);
         state.git = thread::scope(|scope| scope.spawn(|| runtime.block_on(git.check())).join())
             .unwrap_or(GitCheck::Missing);
@@ -133,6 +138,8 @@ impl Core {
             settings_path,
             layout_path,
             keymap_path,
+            project_settings_path,
+            search_path,
         };
         let thread = thread::Builder::new()
             .name("rever-core".into())

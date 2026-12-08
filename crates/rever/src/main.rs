@@ -54,18 +54,19 @@ fn main() -> Result<ExitCode> {
             bind_keys(cx);
             let settings = core.state().borrow().settings.clone();
             apply_settings(&settings, cx);
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
             let mut options = rever_ui::window_options("rever", "rever", cx);
             if let Some(saved) = core.state().borrow().layout.window {
                 options.window_bounds =
                     Some(rever_ui::restored_bounds(bounds_from_layout(saved), cx));
             }
             gpui_kit::open_window(options, cx, move |window, cx| {
+                let main_window_id = window.window_handle().window_id();
+                cx.on_window_closed(move |cx, window_id| {
+                    if window_id == main_window_id {
+                        cx.quit();
+                    }
+                })
+                .detach();
                 cx.new(|cx| Workspace::new(core, window, cx))
             })
             .detach_and_log_err(cx);

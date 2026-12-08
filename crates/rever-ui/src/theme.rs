@@ -113,7 +113,11 @@ pub fn apply_theme(
             palette.hover,
         );
         fill(
-            [&mut colors.secondary_active, &mut colors.list_active],
+            [
+                &mut colors.secondary_active,
+                &mut colors.list_active,
+                &mut colors.tab_bar_segmented,
+            ],
             palette.active,
         );
         fill(

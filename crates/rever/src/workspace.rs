@@ -1,10 +1,10 @@
 use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{
-    Action, AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    TestSupportExt as _, Window, WindowBounds,
+    Action, AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity,
+    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
+    PathPromptOptions, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, TestSupportExt as _, Window, WindowBounds,
     component::{
         IconName, ThemeMode,
         button::{Button, ButtonVariants as _},
@@ -26,11 +26,12 @@ use rever_ui::{
     palette_layer, panel_head, panel_title, picker, picker_popover, status_bar, status_note,
     tab_button, text_button, title_bar, title_separator, window_controls, workbench,
 };
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::{
     commands::{self, Overlay},
     keymap,
+    settings::{OpenSettings, SettingsView, settings_window_options},
     targets::{
         active_project, active_review, display_text, project_sections, target_items, target_label,
     },
@@ -104,7 +105,7 @@ fn running_job(state: &State) -> Option<JobId> {
     }
 }
 
-fn opened_project(state: &State) -> Option<(&Project, &Arc<Repo>)> {
+pub(crate) fn opened_project(state: &State) -> Option<(&Project, &Arc<Repo>)> {
     let project = active_project(state)?;
     match &project.load {
         ProjectLoad::Ready(repo) => Some((project, repo)),
@@ -149,8 +150,17 @@ pub fn bounds_from_layout(layout: WindowLayout) -> WindowBounds {
     }
 }
 
+enum SettingsWindow {
+    Closed,
+    Opening,
+    Open {
+        handle: AnyWindowHandle,
+        _closed: Subscription,
+    },
+}
+
 pub struct Workspace {
-    core: Core,
+    core: Arc<Core>,
     state: Arc<State>,
     workbench: Entity<WorkbenchState>,
     focus: FocusHandle,
@@ -165,11 +175,13 @@ pub struct Workspace {
     loading_note: Option<JobId>,
     loading_task: Option<Task<()>>,
     retry_focus: FocusHandle,
+    settings_window: SettingsWindow,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Workspace {
     pub fn new(core: Core, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let core = Arc::new(core);
         let mut receiver = core.state();
         let state = receiver.borrow().clone();
         bind_keymap(&core, &state, cx);
@@ -264,6 +276,7 @@ impl Workspace {
             loading_note: None,
             loading_task: None,
             retry_focus,
+            settings_window: SettingsWindow::Closed,
             _subscriptions: subscriptions,
         };
         this.sync(&State::default(), window, cx);
@@ -397,6 +410,60 @@ impl Workspace {
         } else {
             self.close(window, cx);
         }
+    }
+
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_pickers(window, cx) {
+            self.restore_focus(window, cx);
+        }
+
+        match &self.settings_window {
+            SettingsWindow::Opening => return,
+            SettingsWindow::Open { handle, .. } => {
+                handle
+                    .update(cx, |_, window, _| window.activate_window())
+                    .ok();
+                return;
+            }
+            SettingsWindow::Closed => {}
+        }
+
+        self.settings_window = SettingsWindow::Opening;
+        let core = self.core.clone();
+        let options = settings_window_options(cx);
+        let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| SettingsView::new(core, window, cx))
+        });
+        cx.spawn(async move |this, cx| {
+            let opened = opened.await;
+            this.update(cx, |this, cx| {
+                this.settings_window = match opened {
+                    Ok((handle, _)) => {
+                        debug!("settings window opened");
+                        let workspace = cx.weak_entity();
+                        let closed = cx.on_window_closed(move |cx, window_id| {
+                            if window_id == handle.window_id() {
+                                workspace
+                                    .update(cx, |this, _| {
+                                        this.settings_window = SettingsWindow::Closed
+                                    })
+                                    .ok();
+                            }
+                        });
+                        SettingsWindow::Open {
+                            handle,
+                            _closed: closed,
+                        }
+                    }
+                    Err(error) => {
+                        warn!(error = ?error, "settings window failed to open");
+                        SettingsWindow::Closed
+                    }
+                };
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn loading_text(&self) -> Option<String> {
@@ -588,13 +655,11 @@ impl Render for Workspace {
         let bottom_max = (window.viewport_size().height - metrics.title_bar - metrics.status_bar)
             * BOTTOM_MAX_SHARE;
 
-        let gear = self.unavailable(
-            icon_button("open-settings", IconName::Settings, false, cx)
-                .ml(px(GEAR_MARGIN))
-                .tooltip("Settings")
-                .accessibility_label("Settings"),
-            cx,
-        );
+        let gear = icon_button("open-settings", IconName::Settings, false, cx)
+            .ml(px(GEAR_MARGIN))
+            .tooltip_with_action("Settings", &OpenSettings, Some("Workspace"))
+            .accessibility_label("Settings")
+            .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)));
         let project = active_project(&self.state);
         let project_label = project.map_or("Open a project".into(), |project| {
             display_text(&project.name).to_string()
@@ -761,6 +826,9 @@ impl Render for Workspace {
                 this.open(Overlay::Shortcuts, window, cx)
             }))
             .on_action(cx.listener(|this, _: &OpenFolder, _, cx| this.open_folder(cx)))
+            .on_action(
+                cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &ClosePalette, window, cx| this.escape(window, cx)))
             .child(title)
             .when_some(blocker, |root, blocker| root.child(blocker))
@@ -775,34 +843,37 @@ impl Render for Workspace {
                     cx,
                 )))
             })
-            .when(workbench_visible && !zen, |root| {
-                root.child(
-                    status_bar(cx)
-                        .child(sidebar)
-                        .when_some(self.message.clone(), |bar, message| {
-                            bar.child(
-                                div()
-                                    .id("status-message")
-                                    .role(Role::Label)
-                                    .aria_label(message.clone())
-                                    .px(px(MESSAGE_PADDING))
-                                    .child(message)
-                                    .test_support(),
+            .when(
+                workbench_visible && !zen && self.state.settings.status_bar,
+                |root| {
+                    root.child(
+                        status_bar(cx)
+                            .child(sidebar)
+                            .when_some(self.message.clone(), |bar, message| {
+                                bar.child(
+                                    div()
+                                        .id("status-message")
+                                        .role(Role::Label)
+                                        .aria_label(message.clone())
+                                        .px(px(MESSAGE_PADDING))
+                                        .child(message)
+                                        .test_support(),
+                                )
+                            })
+                            .child(
+                                h_flex()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .gap(px(NOTICE_GAP))
+                                    .when_some(note, |row, note| row.child(note))
+                                    .children(notices),
                             )
-                        })
-                        .child(
-                            h_flex()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .gap(px(NOTICE_GAP))
-                                .when_some(note, |row, note| row.child(note))
-                                .children(notices),
-                        )
-                        .child(div().flex_1())
-                        .child(terminal)
-                        .child(assistant),
-                )
-            })
+                            .child(div().flex_1())
+                            .child(terminal)
+                            .child(assistant),
+                    )
+                },
+            )
             .when_some(self.overlay.as_ref(), |root, overlay| {
                 let this = cx.entity().downgrade();
                 let overlay_id = overlay.state().entity_id();

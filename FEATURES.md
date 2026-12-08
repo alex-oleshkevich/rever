@@ -62,11 +62,11 @@ The plumbing every later surface hangs its actions on. Needs: E2.
 
 The separate, non-modal settings window. Needs: E2.
 
-- 📋 Own title bar, drag, falls behind the main window when that is clicked
-- 📋 User / project scope switch, search, pages from one settings registry in the core; project values in the state directory
-- 📋 Reset button wherever a project value overrides the user value
-- 📋 Appearance and Diff pages
-- 📋 Edit in settings.toml; settings re-read when a window regains focus
+- ✅ Own title bar, drag, falls behind the main window when that is clicked
+- ✅ User / project scope switch, search, pages from one settings registry in the core; project values in the state directory
+- ✅ Reset All on a page where project values override user values; overridden rows are marked
+- ✅ Appearance and Diff pages
+- ✅ Edit in settings.toml; settings re-read when a window regains focus
 
 ## E5. Local changes (M)
 
@@ -247,6 +247,7 @@ The third forge family. Needs: E17.
 Bring your own ACP agent to explain the change. Needs: E4, E11.
 
 - 📋 Agent pages: name, run on, command, arguments, environment with secrets in the keyring, add and remove
+- 📋 Assistant page: Agent choice, user and project scope
 - 📋 Session options (select, grouped select, boolean) cached from real sessions, Refresh on the page, stored per agent, overridable per project
 - 📋 Chat panel with streamed answers, tokens coalesced per frame; Stop through `session/cancel`
 - 📋 One conversation per review and agent; "New assistant conversation"

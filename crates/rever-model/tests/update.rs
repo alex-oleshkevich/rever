@@ -18,6 +18,7 @@ fn default_settings_are_dark_14_13() {
             ui_font_size: 14,
             code_font_size: 13,
             single_key_shortcuts: true,
+            ..Settings::default()
         }
     );
 }
@@ -211,6 +212,7 @@ fn set_theme_and_code_font_size_change_and_write() {
             ui_font_size: 14,
             code_font_size: 13,
             single_key_shortcuts: true,
+            ..Settings::default()
         }
     );
     assert_eq!(
@@ -230,6 +232,7 @@ fn set_theme_and_code_font_size_change_and_write() {
             ui_font_size: 14,
             code_font_size: 15,
             single_key_shortcuts: true,
+            ..Settings::default()
         }
     );
     assert_eq!(

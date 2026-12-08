@@ -16,13 +16,26 @@ const DEFAULT_CODE_FONT_SIZE: u16 = 13;
 const DEFAULT_SIDEBAR_SIZE: u16 = 270;
 const DEFAULT_TERMINAL_SIZE: u16 = 240;
 const DEFAULT_ASSISTANT_SIZE: u16 = 360;
+const DEFAULT_CONTEXT_LINES: u16 = 3;
+const MIN_FONT_SIZE: u16 = 8;
+const MAX_FONT_SIZE: u16 = 32;
+const MIN_CONTEXT_LINES: u16 = 0;
+const MAX_CONTEXT_LINES: u16 = 99;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
     #[default]
     Dark,
     Light,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiffView {
+    #[default]
+    Unified,
+    Split,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -32,6 +45,11 @@ pub struct Settings {
     pub ui_font_size: u16,
     pub code_font_size: u16,
     pub single_key_shortcuts: bool,
+    pub status_bar: bool,
+    pub diff_view: DiffView,
+    pub hide_whitespace: bool,
+    pub context_lines: u16,
+    pub collapse_generated: bool,
 }
 
 impl Default for Settings {
@@ -41,6 +59,29 @@ impl Default for Settings {
             ui_font_size: DEFAULT_UI_FONT_SIZE,
             code_font_size: DEFAULT_CODE_FONT_SIZE,
             single_key_shortcuts: true,
+            status_bar: true,
+            diff_view: DiffView::Unified,
+            hide_whitespace: false,
+            context_lines: DEFAULT_CONTEXT_LINES,
+            collapse_generated: true,
+        }
+    }
+}
+
+impl Settings {
+    pub fn get(&self, key: SettingKey) -> Setting {
+        match key {
+            SettingKey::Theme => Setting::Theme(self.theme),
+            SettingKey::UiFontSize => Setting::UiFontSize(self.ui_font_size),
+            SettingKey::CodeFontSize => Setting::CodeFontSize(self.code_font_size),
+            SettingKey::StatusBar => Setting::StatusBar(self.status_bar),
+            SettingKey::DiffView => Setting::DiffView(self.diff_view),
+            SettingKey::HideWhitespace => Setting::HideWhitespace(self.hide_whitespace),
+            SettingKey::ContextLines => Setting::ContextLines(self.context_lines),
+            SettingKey::CollapseGenerated => Setting::CollapseGenerated(self.collapse_generated),
+            SettingKey::SingleKeyShortcuts => {
+                Setting::SingleKeyShortcuts(self.single_key_shortcuts)
+            }
         }
     }
 }
@@ -89,11 +130,207 @@ impl Default for Layout {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Setting {
     Theme(Theme),
     UiFontSize(u16),
     CodeFontSize(u16),
+    SingleKeyShortcuts(bool),
+    StatusBar(bool),
+    DiffView(DiffView),
+    HideWhitespace(bool),
+    ContextLines(u16),
+    CollapseGenerated(bool),
+}
+
+impl Setting {
+    pub fn key(self) -> SettingKey {
+        match self {
+            Setting::Theme(_) => SettingKey::Theme,
+            Setting::UiFontSize(_) => SettingKey::UiFontSize,
+            Setting::CodeFontSize(_) => SettingKey::CodeFontSize,
+            Setting::SingleKeyShortcuts(_) => SettingKey::SingleKeyShortcuts,
+            Setting::StatusBar(_) => SettingKey::StatusBar,
+            Setting::DiffView(_) => SettingKey::DiffView,
+            Setting::HideWhitespace(_) => SettingKey::HideWhitespace,
+            Setting::ContextLines(_) => SettingKey::ContextLines,
+            Setting::CollapseGenerated(_) => SettingKey::CollapseGenerated,
+        }
+    }
+
+    pub fn number(self) -> Option<u16> {
+        match self {
+            Setting::UiFontSize(size)
+            | Setting::CodeFontSize(size)
+            | Setting::ContextLines(size) => Some(size),
+            _ => None,
+        }
+    }
+
+    pub fn flag(self) -> Option<bool> {
+        match self {
+            Setting::SingleKeyShortcuts(on)
+            | Setting::StatusBar(on)
+            | Setting::HideWhitespace(on)
+            | Setting::CollapseGenerated(on) => Some(on),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SettingKey {
+    Theme,
+    UiFontSize,
+    CodeFontSize,
+    StatusBar,
+    DiffView,
+    HideWhitespace,
+    ContextLines,
+    CollapseGenerated,
+    SingleKeyShortcuts,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Appearance,
+    Diff,
+}
+
+impl Page {
+    pub fn title(self) -> &'static str {
+        match self {
+            Page::Appearance => "Appearance",
+            Page::Diff => "Diff",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    User,
+    Project,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Control {
+    Choice(&'static [(&'static str, Setting)]),
+    Number {
+        min: u16,
+        max: u16,
+        make: fn(u16) -> Setting,
+    },
+    Toggle(fn(bool) -> Setting),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SettingSpec {
+    pub key: SettingKey,
+    pub page: Page,
+    pub label: &'static str,
+    pub project: bool,
+    pub control: Control,
+}
+
+pub const REGISTRY: [SettingSpec; 9] = [
+    SettingSpec {
+        key: SettingKey::Theme,
+        page: Page::Appearance,
+        label: "Theme",
+        project: false,
+        control: Control::Choice(&[
+            ("Dark", Setting::Theme(Theme::Dark)),
+            ("Light", Setting::Theme(Theme::Light)),
+        ]),
+    },
+    SettingSpec {
+        key: SettingKey::UiFontSize,
+        page: Page::Appearance,
+        label: "UI font size",
+        project: false,
+        control: Control::Number {
+            min: MIN_FONT_SIZE,
+            max: MAX_FONT_SIZE,
+            make: Setting::UiFontSize,
+        },
+    },
+    SettingSpec {
+        key: SettingKey::CodeFontSize,
+        page: Page::Appearance,
+        label: "Code font size",
+        project: false,
+        control: Control::Number {
+            min: MIN_FONT_SIZE,
+            max: MAX_FONT_SIZE,
+            make: Setting::CodeFontSize,
+        },
+    },
+    SettingSpec {
+        key: SettingKey::StatusBar,
+        page: Page::Appearance,
+        label: "Status bar",
+        project: false,
+        control: Control::Toggle(Setting::StatusBar),
+    },
+    SettingSpec {
+        key: SettingKey::DiffView,
+        page: Page::Diff,
+        label: "Diff view",
+        project: true,
+        control: Control::Choice(&[
+            ("Unified", Setting::DiffView(DiffView::Unified)),
+            ("Split", Setting::DiffView(DiffView::Split)),
+        ]),
+    },
+    SettingSpec {
+        key: SettingKey::HideWhitespace,
+        page: Page::Diff,
+        label: "Hide whitespace changes",
+        project: true,
+        control: Control::Toggle(Setting::HideWhitespace),
+    },
+    SettingSpec {
+        key: SettingKey::ContextLines,
+        page: Page::Diff,
+        label: "Context lines",
+        project: true,
+        control: Control::Number {
+            min: MIN_CONTEXT_LINES,
+            max: MAX_CONTEXT_LINES,
+            make: Setting::ContextLines,
+        },
+    },
+    SettingSpec {
+        key: SettingKey::CollapseGenerated,
+        page: Page::Diff,
+        label: "Collapse generated files",
+        project: true,
+        control: Control::Toggle(Setting::CollapseGenerated),
+    },
+    SettingSpec {
+        key: SettingKey::SingleKeyShortcuts,
+        page: Page::Diff,
+        label: "Single-key shortcuts",
+        project: false,
+        control: Control::Toggle(Setting::SingleKeyShortcuts),
+    },
+];
+
+pub type ProjectSettings = BTreeMap<String, Vec<Setting>>;
+
+pub fn settings_pages(scope: Scope) -> Vec<Page> {
+    [Page::Appearance, Page::Diff]
+        .into_iter()
+        .filter(|&page| !settings_rows(scope, page).is_empty())
+        .collect()
+}
+
+pub fn settings_rows(scope: Scope, page: Page) -> Vec<&'static SettingSpec> {
+    REGISTRY
+        .iter()
+        .filter(|spec| spec.page == page && (scope == Scope::User || spec.project))
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -104,6 +341,7 @@ pub enum NoticeSource {
     Settings,
     Keymap,
     KeymapEntry,
+    Action,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,7 +369,20 @@ pub struct State {
     pub projects: Arc<[Project]>,
     pub reviews: Arc<BTreeMap<ReviewId, Arc<Review>>>,
     pub active_project_id: Option<ProjectId>,
+    pub project_settings: Arc<ProjectSettings>,
     next_id: u64,
+}
+
+impl State {
+    pub fn effective_settings(&self, project_key: &str) -> Settings {
+        let mut settings = (*self.settings).clone();
+        if let Some(overrides) = self.project_settings.get(project_key) {
+            for &setting in overrides {
+                apply(&mut settings, setting);
+            }
+        }
+        settings
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,6 +397,9 @@ pub enum UiMsg {
     OpenProject(Source),
     OpenReview(ProjectId, Target),
     CheckGit,
+    SetProjectSetting(String, Setting),
+    ResetProjectSetting(String, SettingKey),
+    EditSettingsFile,
 }
 
 #[derive(Debug)]
@@ -156,6 +410,7 @@ pub enum Msg {
     Keymap(Result<Vec<Binding>, String>),
     Git(JobId, Result<GitOutput, String>),
     GitChecked(GitCheck),
+    ActionFailed(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,6 +422,8 @@ pub enum Effect {
     Git(JobId, GitJob),
     Cancel(JobId),
     CheckGit,
+    SaveProjectSettings(Arc<ProjectSettings>),
+    OpenSettingsFile,
 }
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
@@ -243,6 +500,37 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
             state.git = check;
             Vec::new()
         }
+        Msg::Ui(UiMsg::SetProjectSetting(project_key, setting)) => {
+            let mut project_settings = (*state.project_settings).clone();
+            let overrides = project_settings.entry(project_key).or_default();
+            if overrides.contains(&setting) {
+                return Vec::new();
+            }
+            overrides.retain(|existing| existing.key() != setting.key());
+            overrides.push(setting);
+            state.project_settings = Arc::new(project_settings);
+            vec![Effect::SaveProjectSettings(state.project_settings.clone())]
+        }
+        Msg::Ui(UiMsg::ResetProjectSetting(project_key, key)) => {
+            let mut project_settings = (*state.project_settings).clone();
+            let Some(overrides) = project_settings.get_mut(&project_key) else {
+                return Vec::new();
+            };
+            if !overrides.iter().any(|setting| setting.key() == key) {
+                return Vec::new();
+            }
+            overrides.retain(|setting| setting.key() != key);
+            if overrides.is_empty() {
+                project_settings.remove(&project_key);
+            }
+            state.project_settings = Arc::new(project_settings);
+            vec![Effect::SaveProjectSettings(state.project_settings.clone())]
+        }
+        Msg::Ui(UiMsg::EditSettingsFile) => vec![Effect::OpenSettingsFile],
+        Msg::ActionFailed(text) => {
+            show_notice(state, NoticeSource::Action, text);
+            Vec::new()
+        }
     }
 }
 
@@ -251,6 +539,12 @@ fn apply(settings: &mut Settings, setting: Setting) {
         Setting::Theme(theme) => settings.theme = theme,
         Setting::UiFontSize(size) => settings.ui_font_size = size,
         Setting::CodeFontSize(size) => settings.code_font_size = size,
+        Setting::SingleKeyShortcuts(on) => settings.single_key_shortcuts = on,
+        Setting::StatusBar(on) => settings.status_bar = on,
+        Setting::DiffView(diff_view) => settings.diff_view = diff_view,
+        Setting::HideWhitespace(on) => settings.hide_whitespace = on,
+        Setting::ContextLines(lines) => settings.context_lines = lines,
+        Setting::CollapseGenerated(on) => settings.collapse_generated = on,
     }
 }
 

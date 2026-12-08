@@ -209,12 +209,12 @@ Every key can be rebound in `keymap.toml` next to `settings.toml`, read again wh
 
 ### Settings window
 
-`Ctrl-,` or the gear opens settings in a separate, non-modal window with its own title bar, in the manner of Zed's settings window (and the sibling rest-client app). At the top: a User / project scope switch and a search field. On the left: pages, then "Edit in settings.toml" at the bottom. Each row is a label with its control on the right; there is no helper text. A project value that overrides the user value shows a reset button. User values live in `settings.toml` in the platform config directory, re-read when a rever window regains focus; project values live in rever's state directory, keyed by project, never in your repository.
+`Ctrl-,` or the gear opens settings in a separate, non-modal window with its own title bar, in the manner of Zed's settings window (and the sibling rest-client app). Under the title bar, a bar holds the User / project scope switch on the left (only while a project is open), notices, and "Edit in settings.toml" on the right. Below it, gpui-component's settings view: a sidebar with the search field and the pages, and the selected page's rows. Each row is a label with its control on the right; there is no helper text except the override marker. In project scope, a row whose project value overrides the user value shows "Set for this project" under its label, and the page title shows a Reset All button while any row is overridden. User values live in `settings.toml` in the platform config directory, re-read when a rever window regains focus; project values live in rever's state directory, keyed by project, never in your repository.
 
 | Page | Scope | Contents |
 |---|---|---|
 | Appearance | user | Theme, UI and code font sizes, status bar |
-| Diff | user, project | Default view, hide whitespace, context lines, collapse generated files; single-key shortcuts (user only, applied at once) |
+| Diff | user, project | Diff view, hide whitespace, context lines, collapse generated files; single-key shortcuts (user only, applied at once) |
 | Assistant | user, project | Agent. In project scope also the agent's session options (model, effort), overriding the agent page |
 | Accounts | user | Forge accounts: kind, URL, token (keyring), custom CA certificate |
 | Remotes | user | ssh hosts and repo paths, Test |
@@ -247,7 +247,7 @@ The full design is in [docs/architecture.md](docs/architecture.md), including th
 | `diff` | `FileDiff` and hunks from git's patches, which lines take comments, per-file patch text for the GUI's `Diff`. Re-anchors drafts across heads with `similar` |
 | `forge` | `enum Forge { GitHub, GitLab, Forgejo }` with a `Capabilities` struct per instance. HTTP calls go through `reqwest` with pagination, conditional requests and rate-limit backoff. GitHub uses REST plus GraphQL |
 | `review` | `State`, `Msg`, `Effect` and the pure `update`: target, pushes, SHAs, files, threads, drafts, pending posts, submit state, viewed marks |
-| `store` | JSON files in the state directory, one per review, project and agent, each replaced atomically: drafts, remote draft ids, viewed marks, last reviewed head, seen pushes, cached MR lists, agent options. No database (D28) |
+| `store` | JSON files in the state directory, one per review, project and agent, each replaced atomically: drafts, remote draft ids, viewed marks, last reviewed head, seen pushes, cached MR lists, agent options. Plus `layout.json` (panels and window bounds) and `project-settings.json` (project setting overrides, keyed by project path). No database (D28) |
 | `settings` | Loads and saves `settings.toml` with comments kept; re-reads it when a window regains focus |
 | `highlight` | tree-sitter with a curated set of permissively licensed grammars, as a pure function the diff view calls on its background executor, once per hunk side |
 | `agent` | Spawns ACP agents, enforces the permission policy, and runs the MCP tool server on `127.0.0.1` |

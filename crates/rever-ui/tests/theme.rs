@@ -119,6 +119,42 @@ fn primary_button_uses_the_accent(cx: &mut TestAppContext) {
     });
 }
 
+// GIVEN gpui_kit is initialized
+// WHEN apply_theme is called with the dark palette, then with the light palette
+// THEN tokens.tab_bar_segmented is the palette active color in each mode
+#[gpui_kit::test]
+fn segmented_tab_bar_uses_the_active_fill(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+
+    cx.update(|cx| {
+        apply_theme(
+            ThemeMode::Dark,
+            Palette::dark(),
+            px(UI_FONT_SIZE),
+            px(CODE_FONT_SIZE),
+            cx,
+        );
+
+        assert_eq!(
+            cx.theme().tokens.tab_bar_segmented.color,
+            Palette::dark().active
+        );
+
+        apply_theme(
+            ThemeMode::Light,
+            Palette::light(),
+            px(UI_FONT_SIZE),
+            px(CODE_FONT_SIZE),
+            cx,
+        );
+
+        assert_eq!(
+            cx.theme().tokens.tab_bar_segmented.color,
+            Palette::light().active
+        );
+    });
+}
+
 // GIVEN gpui_kit and rever_ui are initialized
 // WHEN window_options("rever", "rever") is called
 // THEN app_id is Some("rever")

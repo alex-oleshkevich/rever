@@ -1,4 +1,6 @@
-use std::{collections::HashMap, future::Future, path::PathBuf, sync::Arc, time::Instant};
+use std::{
+    collections::HashMap, ffi::OsString, future::Future, path::PathBuf, sync::Arc, time::Instant,
+};
 
 use rever_model::{Effect, GitJob, GitOutput, JobId, Msg, State, Target, UiMsg, update};
 use tokio::{
@@ -16,6 +18,8 @@ pub(crate) struct Paths {
     pub(crate) settings_path: PathBuf,
     pub(crate) layout_path: PathBuf,
     pub(crate) keymap_path: PathBuf,
+    pub(crate) project_settings_path: PathBuf,
+    pub(crate) search_path: Option<OsString>,
 }
 
 pub async fn run(
@@ -110,6 +114,26 @@ async fn effects_task(
                     None
                 })
                 .await
+            }
+            Effect::SaveProjectSettings(project_settings) => {
+                let path = paths.project_settings_path.clone();
+                blocking(move || {
+                    store::save_project_settings(&path, &project_settings)
+                        .err()
+                        .map(Msg::ActionFailed)
+                })
+                .await
+            }
+            Effect::OpenSettingsFile => {
+                let path = paths.settings_path.clone();
+                let search_path = paths.search_path.clone();
+                let results = results.clone();
+                tokio::spawn(async move {
+                    if let Err(text) = settings::open_file(path, search_path).await {
+                        results.send(Msg::ActionFailed(text)).await.ok();
+                    }
+                });
+                None
             }
         };
         if let Some(msg) = msg {
