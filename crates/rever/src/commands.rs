@@ -4,8 +4,8 @@ use gpui_kit::{Action, App, Entity, Window};
 use rever_ui::{key_text, option_row, palette, shortcut_row};
 
 use crate::workspace::{
-    OpenCommandPalette, ShowKeyboardShortcuts, ToggleAssistant, ToggleSidebar, ToggleTerminal,
-    ToggleZen,
+    OpenCommandPalette, OpenFolder, ShowKeyboardShortcuts, ToggleAssistant, ToggleSidebar,
+    ToggleTerminal, ToggleZen,
 };
 
 pub enum Overlay {
@@ -31,6 +31,7 @@ pub fn view(overlay: &Overlay, window: &Window, cx: &App) -> Command {
             command_item("Toggle terminal panel", Box::new(ToggleTerminal)),
             command_item("Toggle zen mode", Box::new(ToggleZen)),
             command_item("Keyboard shortcuts", Box::new(ShowKeyboardShortcuts)),
+            command_item("Open folder…", Box::new(OpenFolder)),
         ]),
         Overlay::Shortcuts(_) => {
             let rows: [(&'static str, Box<dyn Action>); 6] = [

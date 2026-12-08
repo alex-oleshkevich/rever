@@ -74,6 +74,51 @@ fn apply_theme_switches_to_light(cx: &mut TestAppContext) {
     });
 }
 
+// GIVEN gpui_kit is initialized
+// WHEN apply_theme is called with the dark palette, then with the light palette
+// THEN tokens.button_primary is the palette accent in each mode
+// AND tokens.button_primary_foreground is the palette on_accent in each mode
+#[gpui_kit::test]
+fn primary_button_uses_the_accent(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+
+    cx.update(|cx| {
+        apply_theme(
+            ThemeMode::Dark,
+            Palette::dark(),
+            px(UI_FONT_SIZE),
+            px(CODE_FONT_SIZE),
+            cx,
+        );
+
+        assert_eq!(
+            cx.theme().tokens.button_primary.color,
+            Palette::dark().accent
+        );
+        assert_eq!(
+            cx.theme().tokens.button_primary_foreground.color,
+            Palette::dark().on_accent
+        );
+
+        apply_theme(
+            ThemeMode::Light,
+            Palette::light(),
+            px(UI_FONT_SIZE),
+            px(CODE_FONT_SIZE),
+            cx,
+        );
+
+        assert_eq!(
+            cx.theme().tokens.button_primary.color,
+            Palette::light().accent
+        );
+        assert_eq!(
+            cx.theme().tokens.button_primary_foreground.color,
+            Palette::light().on_accent
+        );
+    });
+}
+
 // GIVEN gpui_kit and rever_ui are initialized
 // WHEN window_options("rever", "rever") is called
 // THEN app_id is Some("rever")

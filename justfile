@@ -19,6 +19,9 @@ test-one crate test:
 test-file crate file:
     cargo test -p {{crate}} --test {{file}}
 
+clean-one crate:
+    cargo clean -p {{crate}}
+
 lint-one crate:
     cargo clippy -p {{crate}} --all-targets -- -D warnings
 
@@ -30,6 +33,9 @@ run *args:
 
 spike:
     cargo run --release -p rever --example spike
+
+fixture dir:
+    cargo run -p rever-testkit --example fixture -- {{dir}}
 
 bench:
     scripts/bench.sh

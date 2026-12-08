@@ -16,6 +16,8 @@ fn dirs() -> (TempDir, CoreConfig) {
     let config = CoreConfig {
         config_dir: root.path().join("config"),
         state_dir: root.path().join("state"),
+        search_path: None,
+        home_dir: None,
     };
     (root, config)
 }

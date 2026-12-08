@@ -1,6 +1,15 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+
+mod review;
+
+pub use review::{
+    Branch, Commit, FileDiff, FileKind, FileStatus, GitCheck, GitJob, GitOutput, JobId, Load,
+    Project, ProjectId, ProjectLoad, Repo, Review, ReviewId, Source, Target, default_target,
+    target_choices,
+};
 
 const DEFAULT_UI_FONT_SIZE: u16 = 14;
 const DEFAULT_CODE_FONT_SIZE: u16 = 13;
@@ -118,6 +127,11 @@ pub struct State {
     pub layout: Layout,
     pub keymap: Arc<[Binding]>,
     next_notice_id: u64,
+    pub git: GitCheck,
+    pub projects: Arc<[Project]>,
+    pub reviews: Arc<BTreeMap<ReviewId, Arc<Review>>>,
+    pub active_project_id: Option<ProjectId>,
+    next_id: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,6 +143,9 @@ pub enum UiMsg {
     SetLayout(Layout),
     SetWindow(WindowLayout),
     KeymapChecked(Option<String>),
+    OpenProject(Source),
+    OpenReview(ProjectId, Target),
+    CheckGit,
 }
 
 #[derive(Debug)]
@@ -137,6 +154,8 @@ pub enum Msg {
     Settings(Result<Settings, String>),
     SettingsWriteFailed(String),
     Keymap(Result<Vec<Binding>, String>),
+    Git(JobId, Result<GitOutput, String>),
+    GitChecked(GitCheck),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -145,6 +164,9 @@ pub enum Effect {
     LoadKeymap,
     WriteSetting(Setting),
     SaveLayout(Layout),
+    Git(JobId, GitJob),
+    Cancel(JobId),
+    CheckGit,
 }
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
@@ -209,6 +231,16 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
         }
         Msg::Keymap(Err(text)) => {
             show_notice(state, NoticeSource::Keymap, text);
+            Vec::new()
+        }
+        Msg::Ui(UiMsg::OpenProject(source)) => review::open_project(state, source),
+        Msg::Ui(UiMsg::OpenReview(project_id, target)) => {
+            review::open_review(state, project_id, target)
+        }
+        Msg::Ui(UiMsg::CheckGit) => vec![Effect::CheckGit],
+        Msg::Git(job_id, result) => review::git_done(state, job_id, result),
+        Msg::GitChecked(check) => {
+            state.git = check;
             Vec::new()
         }
     }

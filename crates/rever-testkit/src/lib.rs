@@ -1,5 +1,11 @@
 use std::fmt::Write;
 
+mod repo;
+
+pub use repo::{FixtureRepo, build_repo_with_changes, empty_repo, repo_with_changes};
+#[cfg(unix)]
+pub use repo::{fake_git, slow_git};
+
 pub const FILE_COUNT: usize = 2_000;
 pub const BIG_FILE_INDEX: usize = 0;
 pub const BIG_FILE_LINES: usize = 50_000;

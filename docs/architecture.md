@@ -267,7 +267,7 @@ flowchart TD
 | HTTP | `reqwest` with its default rustls (aws-lc-rs and the platform verifier), `json`, `stream`; custom CAs through `tls_certs_merge` | 0.13.5 | MIT/Apache | `octocrab`, `gitlab`: three auth, retry and error models over about 20 endpoints |
 | GitHub GraphQL | query strings and serde structs | — | — | `graphql_client`: codegen for about five queries |
 | Storage | JSON files through `serde_json`, replaced atomically with `tempfile` | — | — | `rusqlite`: a database for per-review documents nobody queries across (PLAN D28) |
-| Git | the system `git` CLI (≥ 2.40 here, ≥ 2.30 on remotes), paths as `bstr` | bstr 1.14 | MIT/Apache | `gix`: can't serve the ssh path (D5); `gix-attributes`: replaced by `check-attr --source` |
+| Git | the system `git` CLI (≥ 2.40 here, ≥ 2.30 on remotes); paths as lossy UTF-8, so a non-UTF-8 name shows U+FFFD (bead rever-6eo) | — | — | `gix`: can't serve the ssh path (D5); `gix-attributes`: replaced by `check-attr --source` |
 | Highlighting | `tree-sitter`, `tree-sitter-highlight`, one crate per curated grammar (docs/research/crates.md lists the 23) | 0.27.2 | MIT | `tree-sitter-language-pack`: mixed grammar licenses behind one label |
 | Word diff | gpui-component's inline diff; `similar` for draft re-anchoring | similar 2.7 | Apache-2.0 | `similar` 3.2: a second copy next to gpui-component's 2.7 |
 | Agents | `agent-client-protocol` (v1, no `process` feature), `rmcp` (`server`, `transport-async-rw`) | 5.6.1, ≥ 3.12.1 | Apache-2.0 | — |

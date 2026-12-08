@@ -1,5 +1,9 @@
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
-use gpui_kit::component::{Icon, IconName, IconNamed, Selectable as _, TitleBar, h_flex, v_flex};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, IconNamed, Selectable as _, Sizable as _, TitleBar, h_flex,
+    v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Decorations, Div, ElementId, Hsla, InteractiveElement as _, ParentElement as _,
@@ -24,7 +28,10 @@ const STATUS_TEXT_SIZE: f32 = 12.;
 const PANEL_PADDING: f32 = 8.;
 const PANEL_TITLE_PADDING: f32 = 4.;
 const EMPTY_GAP: f32 = 8.;
-const EMPTY_MAX_WIDTH: f32 = 480.;
+pub const EMPTY_MAX_WIDTH: f32 = 480.;
+const SEPARATOR_PADDING: f32 = 2.;
+const NOTE_GAP: f32 = 6.;
+const DETAIL_TEXT_SIZE: f32 = 12.;
 
 fn ghost(
     id: impl Into<ElementId>,
@@ -316,4 +323,28 @@ pub fn empty_state(text: impl Into<SharedString>, cx: &App) -> Div {
                 .text_color(palette.text)
                 .child(text.into()),
         )
+}
+
+pub fn title_separator(cx: &App) -> Div {
+    div()
+        .px(px(SEPARATOR_PADDING))
+        .text_color(cx.global::<Palette>().faint)
+        .child("/")
+}
+
+pub fn status_note(text: impl Into<SharedString>, cx: &App) -> Div {
+    h_flex()
+        .gap(px(NOTE_GAP))
+        .px(px(NOTICE_PADDING))
+        .whitespace_nowrap()
+        .child(Spinner::new().xsmall().color(cx.global::<Palette>().faint))
+        .child(text.into())
+}
+
+pub fn error_detail(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_size(px(DETAIL_TEXT_SIZE))
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_color(cx.global::<Palette>().error)
+        .child(text.into())
 }

@@ -1,34 +1,34 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::HashMap, future::Future, path::PathBuf, sync::Arc, time::Instant};
 
-use rever_model::{Effect, Msg, State, UiMsg, update};
+use rever_model::{Effect, GitJob, GitOutput, JobId, Msg, State, Target, UiMsg, update};
 use tokio::{
     select,
     sync::{mpsc, oneshot, watch},
-    task::spawn_blocking,
+    task::{AbortHandle, spawn_blocking},
 };
+use tracing::{debug, info, warn};
 
-use crate::{keymap, settings, store};
+use crate::{git::Git, keymap, settings, store};
 
 const RESULTS_CAPACITY: usize = 64;
+
+pub(crate) struct Paths {
+    pub(crate) settings_path: PathBuf,
+    pub(crate) layout_path: PathBuf,
+    pub(crate) keymap_path: PathBuf,
+}
 
 pub async fn run(
     mut state: State,
     state_tx: watch::Sender<Arc<State>>,
     mut ui: mpsc::UnboundedReceiver<UiMsg>,
     mut stop: oneshot::Receiver<()>,
-    settings_path: PathBuf,
-    layout_path: PathBuf,
-    keymap_path: PathBuf,
+    paths: Paths,
+    git: Git,
 ) {
     let (results_tx, mut results) = mpsc::channel(RESULTS_CAPACITY);
     let (effects_tx, effects_rx) = mpsc::unbounded_channel();
-    let effects_task = tokio::spawn(effects_task(
-        settings_path,
-        layout_path,
-        keymap_path,
-        effects_rx,
-        results_tx,
-    ));
+    let effects_task = tokio::spawn(effects_task(paths, git, effects_rx, results_tx));
 
     loop {
         let msg = select! {
@@ -50,32 +50,108 @@ pub async fn run(
 }
 
 async fn effects_task(
-    settings_path: PathBuf,
-    layout_path: PathBuf,
-    keymap_path: PathBuf,
+    paths: Paths,
+    git: Git,
     mut effects: mpsc::UnboundedReceiver<Effect>,
     results: mpsc::Sender<Msg>,
 ) {
+    let mut jobs: HashMap<JobId, AbortHandle> = HashMap::new();
     while let Some(effect) = effects.recv().await {
-        let settings_path = settings_path.clone();
-        let layout_path = layout_path.clone();
-        let keymap_path = keymap_path.clone();
-        let msg = spawn_blocking(move || match effect {
-            Effect::LoadSettings => Some(Msg::Settings(settings::load(&settings_path))),
-            Effect::LoadKeymap => Some(Msg::Keymap(keymap::load(&keymap_path))),
-            Effect::WriteSetting(setting) => settings::write(&settings_path, setting)
-                .err()
-                .map(Msg::SettingsWriteFailed),
-            Effect::SaveLayout(layout) => {
-                store::save_layout(&layout_path, layout);
+        let msg = match effect {
+            Effect::Git(job_id, job) => {
+                jobs.retain(|_, handle| !handle.is_finished());
+                let target = match &job {
+                    GitJob::LoadReview { target, .. } => Some(target.clone()),
+                    GitJob::OpenRepo { .. } => None,
+                };
+                let work = git_task(job_id, target, git.job(job), results.clone());
+                let handle = tokio::spawn(work);
+                jobs.insert(job_id, handle.abort_handle());
                 None
             }
-        })
-        .await
-        .ok()
-        .flatten();
+            Effect::Cancel(job_id) => {
+                if let Some(handle) = jobs.remove(&job_id)
+                    && !handle.is_finished()
+                {
+                    handle.abort();
+                    debug!(job_id = job_id.0, "git job cancelled");
+                }
+                None
+            }
+            Effect::CheckGit => {
+                let git = git.clone();
+                let results = results.clone();
+                tokio::spawn(async move {
+                    results.send(Msg::GitChecked(git.check().await)).await.ok();
+                });
+                None
+            }
+            Effect::LoadSettings => {
+                let path = paths.settings_path.clone();
+                blocking(move || Some(Msg::Settings(settings::load(&path)))).await
+            }
+            Effect::LoadKeymap => {
+                let path = paths.keymap_path.clone();
+                blocking(move || Some(Msg::Keymap(keymap::load(&path)))).await
+            }
+            Effect::WriteSetting(setting) => {
+                let path = paths.settings_path.clone();
+                blocking(move || {
+                    settings::write(&path, setting)
+                        .err()
+                        .map(Msg::SettingsWriteFailed)
+                })
+                .await
+            }
+            Effect::SaveLayout(layout) => {
+                let path = paths.layout_path.clone();
+                blocking(move || {
+                    store::save_layout(&path, layout);
+                    None
+                })
+                .await
+            }
+        };
         if let Some(msg) = msg {
             results.send(msg).await.ok();
         }
     }
+
+    for handle in jobs.values() {
+        handle.abort();
+    }
+}
+
+async fn blocking(work: impl FnOnce() -> Option<Msg> + Send + 'static) -> Option<Msg> {
+    spawn_blocking(work).await.ok().flatten()
+}
+
+async fn git_task(
+    job_id: JobId,
+    target: Option<Target>,
+    work: impl Future<Output = Result<GitOutput, String>>,
+    results: mpsc::Sender<Msg>,
+) {
+    let started = Instant::now();
+    let result = work.await;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    match &result {
+        Ok(GitOutput::Repo(repo)) => info!(
+            job_id = job_id.0,
+            path = ?repo.path,
+            branches = repo.branches.len(),
+            elapsed_ms,
+            "repo opened"
+        ),
+        Ok(GitOutput::Review { files, commits }) => info!(
+            job_id = job_id.0,
+            target = ?target,
+            files = files.len(),
+            commits = commits.as_ref().map_or(0, |commits| commits.len()),
+            elapsed_ms,
+            "review loaded"
+        ),
+        Err(error) => warn!(job_id = job_id.0, error = ?error, "git job failed"),
+    }
+    results.send(Msg::Git(job_id, result)).await.ok();
 }

@@ -1,10 +1,13 @@
+mod git;
 mod keymap;
 mod runtime;
 mod settings;
+mod spawn;
 mod store;
 
 use std::{
     cell::RefCell,
+    ffi::OsString,
     fs::{File, OpenOptions, TryLockError, create_dir_all},
     ops::Range,
     path::PathBuf,
@@ -12,6 +15,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
+use crate::{git::Git, runtime::Paths};
 use etcetera::{BaseStrategy, HomeDirError, choose_base_strategy};
 use rever_model::{Msg, update};
 use tokio::{
@@ -21,8 +25,9 @@ use tokio::{
 use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
 
 pub use rever_model::{
-    Binding, Layout, Notice, NoticeId, NoticeSource, PanelLayout, Setting, Settings, State, Theme,
-    UiMsg, WindowLayout,
+    Binding, Branch, Commit, FileDiff, FileKind, FileStatus, GitCheck, JobId, Layout, Load, Notice,
+    NoticeId, NoticeSource, PanelLayout, Project, ProjectId, ProjectLoad, Repo, Review, ReviewId,
+    Setting, Settings, Source, State, Target, Theme, UiMsg, WindowLayout, target_choices,
 };
 
 const HIGHLIGHT_NAMES: [&str; 10] = [
@@ -45,6 +50,8 @@ pub enum Kind {
 pub struct CoreConfig {
     pub config_dir: PathBuf,
     pub state_dir: PathBuf,
+    pub search_path: Option<OsString>,
+    pub home_dir: Option<PathBuf>,
 }
 
 impl CoreConfig {
@@ -58,6 +65,8 @@ impl CoreConfig {
         Ok(CoreConfig {
             config_dir: strategy.config_dir().join("rever"),
             state_dir,
+            search_path: std::env::var_os("PATH"),
+            home_dir: Some(strategy.home_dir().to_path_buf()),
         })
     }
 }
@@ -108,25 +117,28 @@ impl Core {
         let _ = update(&mut state, Msg::Keymap(keymap::load(&keymap_path)));
         state.layout = store::load_layout(&layout_path);
 
+        let runtime = Builder::new_multi_thread()
+            .worker_threads(WORKER_THREADS)
+            .enable_io()
+            .enable_time()
+            .build()?;
+        let git = Git::new(config.search_path, config.home_dir);
+        state.git = thread::scope(|scope| scope.spawn(|| runtime.block_on(git.check())).join())
+            .unwrap_or(GitCheck::Missing);
+
         let (state_tx, state_rx) = watch::channel(Arc::new(state.clone()));
         let (ui_tx, ui_rx) = mpsc::unbounded_channel();
         let (stop_tx, stop_rx) = oneshot::channel();
-        let runtime = Builder::new_multi_thread()
-            .worker_threads(WORKER_THREADS)
-            .build()?;
+        let paths = Paths {
+            settings_path,
+            layout_path,
+            keymap_path,
+        };
         let thread = thread::Builder::new()
             .name("rever-core".into())
             .spawn(move || {
                 let _lock: File = lock;
-                runtime.block_on(runtime::run(
-                    state,
-                    state_tx,
-                    ui_rx,
-                    stop_rx,
-                    settings_path,
-                    layout_path,
-                    keymap_path,
-                ));
+                runtime.block_on(runtime::run(state, state_tx, ui_rx, stop_rx, paths, git));
             })?;
         Ok(Core {
             ui: ui_tx,

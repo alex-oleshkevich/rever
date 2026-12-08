@@ -1596,6 +1596,7 @@ const ACTIONS = () => [
   ["Clear cache", "", () => say("Cleared the MR caches")],
   ["Open log", "", () => say("Opened ~/.local/state/rever/rever.2026-12-07.log")],
   [isMr() ? "Submit review" : "Export review", "", () => $("submitBtn").click()],
+  ["Open folder…", "", openFolder],
   ["Switch theme", "", () => setTheme(S.theme === "dark" ? "light" : "dark")],
   ["Open settings", "Ctrl-,", () => openSettings()],
   ["Mockup: head moves", "", headMoves],

@@ -132,11 +132,20 @@ pub fn apply_theme(
                 &mut colors.primary,
                 &mut colors.primary_hover,
                 &mut colors.primary_active,
+                &mut colors.button_primary,
+                &mut colors.button_primary_hover,
+                &mut colors.button_primary_active,
                 &mut colors.ring,
             ],
             palette.accent,
         );
-        colors.primary_foreground = palette.on_accent;
+        fill(
+            [
+                &mut colors.primary_foreground,
+                &mut colors.button_primary_foreground,
+            ],
+            palette.on_accent,
+        );
         fill(
             [
                 &mut colors.title_bar,

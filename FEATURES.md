@@ -72,14 +72,14 @@ The separate, non-modal settings window. Needs: E2.
 
 Open a local repository and pick what to review. Needs: E2.
 
-- 📋 Open a local repository from the project picker (Open folder…)
-- 📋 Target picker in the title bar
-- 📋 Targets: uncommitted changes with untracked files, branch against its base, one commit, a commit range; a repository with no commits
-- 📋 Branch picker from `git status --porcelain=v2` and `git for-each-ref`, base from `origin/HEAD`
-- 📋 git run directly, calls in parallel, each a job that closing the review or opening another target cancels; renames, modes, symlinks, submodules, LFS pointers, binary, CRLF
-- 📋 git log for History
-- 📋 `git` missing or older than 2.40 explained at startup
-- 📋 Windows: no console flashes (`CREATE_NO_WINDOW`), commands resolved through `PATHEXT`
+- ✅ Open a local repository from the project picker (Open folder…)
+- ✅ Target picker in the title bar
+- ✅ Targets: uncommitted changes with untracked files, branch against its base, one commit, a commit range; a repository with no commits
+- ✅ Branch picker from `git status --porcelain=v2` and `git for-each-ref`, base from `origin/HEAD`
+- ✅ git run directly, calls in parallel, each a job that opening another target cancels; renames, modes, symlinks, submodules, LFS pointers, binary, CRLF
+- ✅ git log for History
+- ✅ `git` missing or older than 2.40 explained at startup
+- ✅ Windows: no console flashes (`CREATE_NO_WINDOW`), commands resolved through `PATHEXT`
 
 ## E6. Diff view (L)
 

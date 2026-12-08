@@ -1,28 +1,44 @@
 use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{
-    Action, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Task, Window, WindowBounds,
-    component::{IconName, ThemeMode, button::Button, command::CommandState, h_flex, v_flex},
+    Action, AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    TestSupportExt as _, Window, WindowBounds,
+    component::{
+        IconName, ThemeMode,
+        button::{Button, ButtonVariants as _},
+        command::CommandState,
+        empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
+        h_flex, v_flex,
+    },
     div, point,
     prelude::FluentBuilder as _,
     px, size,
 };
-use rever_core::{Core, Layout, PanelLayout, Settings, State, Theme, UiMsg, WindowLayout};
-use rever_ui::{
-    Palette, Panel, Panels, PanelsChanged, Side, WorkbenchState, apply_theme, empty_state,
-    icon_button, notice_button, palette_layer, panel_head, panel_title, picker, status_bar,
-    tab_button, text_button, title_bar, window_controls, workbench,
+use rever_core::{
+    Core, GitCheck, JobId, Layout, Load, PanelLayout, Project, ProjectLoad, Repo, Settings, Source,
+    State, Target, Theme, UiMsg, WindowLayout, target_choices,
 };
-use tracing::info;
+use rever_ui::{
+    EMPTY_MAX_WIDTH, Palette, Panel, Panels, PanelsChanged, PickerPicked, PickerState, Side,
+    WorkbenchState, apply_theme, empty_state, error_detail, icon_button, notice_button,
+    palette_layer, panel_head, panel_title, picker, picker_popover, status_bar, status_note,
+    tab_button, text_button, title_bar, title_separator, window_controls, workbench,
+};
+use tracing::{info, warn};
 
 use crate::{
     commands::{self, Overlay},
     keymap,
+    targets::{
+        active_project, active_review, display_text, project_sections, target_items, target_label,
+    },
 };
 
 const MESSAGE_SECONDS: u64 = 4;
+const LOADING_DELAY_MS: u64 = 150;
+const OPEN_FOLDER_ROW: usize = 0;
 const CHANGES_TAB: usize = 1;
 const GEAR_MARGIN: f32 = 6.;
 const TOGGLE_WIDTH: f32 = 24.;
@@ -42,7 +58,8 @@ gpui_kit::actions!(
         ToggleZen,
         OpenCommandPalette,
         ShowKeyboardShortcuts,
-        ClosePalette
+        ClosePalette,
+        OpenFolder
     ]
 );
 
@@ -74,6 +91,24 @@ pub fn apply_settings(settings: &Settings, cx: &mut App) {
         code_font_size = settings.code_font_size,
         "settings applied"
     );
+}
+
+fn running_job(state: &State) -> Option<JobId> {
+    if let ProjectLoad::Loading { job_id } = active_project(state)?.load {
+        return Some(job_id);
+    }
+    match active_review(state)?.load {
+        Load::Loading { job_id } => Some(job_id),
+        _ => None,
+    }
+}
+
+fn opened_project(state: &State) -> Option<(&Project, &Arc<Repo>)> {
+    let project = active_project(state)?;
+    match &project.load {
+        ProjectLoad::Ready(repo) => Some((project, repo)),
+        _ => None,
+    }
 }
 
 fn panel(layout: PanelLayout) -> Panel {
@@ -123,6 +158,12 @@ pub struct Workspace {
     message_task: Option<Task<()>>,
     window_layout: WindowLayout,
     overlay: Option<Overlay>,
+    project_picker: Entity<PickerState>,
+    target_picker: Entity<PickerState>,
+    target_choices: Vec<Target>,
+    loading_note: Option<JobId>,
+    loading_task: Option<Task<()>>,
+    retry_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -142,11 +183,11 @@ impl Workspace {
             )
         });
 
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             while receiver.changed().await.is_ok() {
                 let state = receiver.borrow_and_update().clone();
                 if this
-                    .update(cx, |this, cx| this.set_state(state, cx))
+                    .update_in(cx, |this, window, cx| this.set_state(state, window, cx))
                     .is_err()
                 {
                     break;
@@ -154,6 +195,9 @@ impl Workspace {
             }
         })
         .detach();
+
+        let project_picker = cx.new(|cx| PickerState::new(window, cx));
+        let target_picker = cx.new(|cx| PickerState::new(window, cx));
 
         let subscriptions = vec![
             cx.subscribe(&workbench, |this, _, event: &PanelsChanged, _| {
@@ -174,12 +218,36 @@ impl Workspace {
             cx.observe_window_bounds(window, |this, window, _| {
                 this.window_layout = layout_from_bounds(window.window_bounds());
             }),
+            cx.observe(&project_picker, |_, _, cx| cx.notify()),
+            cx.observe(&target_picker, |_, _, cx| cx.notify()),
+            cx.subscribe(&project_picker, |this, _, event: &PickerPicked, cx| match (
+                event.section,
+                event.row,
+            ) {
+                (0, row) => {
+                    if let Some(project) = this.state.projects.get(row) {
+                        this.core.send(UiMsg::OpenProject(project.source.clone()));
+                    }
+                }
+                (1, OPEN_FOLDER_ROW) => this.open_folder(cx),
+                _ => this.say("Not available yet", cx),
+            }),
+            cx.subscribe(&target_picker, |this, _, event: &PickerPicked, _| {
+                let Some(project_id) = this.state.active_project_id else {
+                    return;
+                };
+                if let Some(target) = this.target_choices.get(event.row) {
+                    this.core
+                        .send(UiMsg::OpenReview(project_id, target.clone()));
+                }
+            }),
         ];
 
         let focus = cx.focus_handle();
+        let retry_focus = cx.focus_handle();
         focus.focus(window, cx);
 
-        Self {
+        let mut this = Self {
             core,
             state,
             workbench,
@@ -189,11 +257,19 @@ impl Workspace {
             message_task: None,
             window_layout: layout_from_bounds(window.window_bounds()),
             overlay: None,
+            project_picker,
+            target_picker,
+            target_choices: Vec::new(),
+            loading_note: None,
+            loading_task: None,
+            retry_focus,
             _subscriptions: subscriptions,
-        }
+        };
+        this.sync(&State::default(), window, cx);
+        this
     }
 
-    fn set_state(&mut self, state: Arc<State>, cx: &mut Context<Self>) {
+    fn set_state(&mut self, state: Arc<State>, window: &mut Window, cx: &mut Context<Self>) {
         if !Arc::ptr_eq(&self.state.settings, &state.settings) {
             apply_settings(&state.settings, cx);
         }
@@ -202,8 +278,237 @@ impl Workspace {
         {
             bind_keymap(&self.core, &state, cx);
         }
-        self.state = state;
+
+        let old = std::mem::replace(&mut self.state, state);
+        self.sync(&old, window, cx);
         cx.notify();
+    }
+
+    fn sync(&mut self, old: &State, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        let review = active_review(&state);
+        let review_changed = match (active_review(old), review) {
+            (Some(old), Some(new)) => !Arc::ptr_eq(old, new),
+            (None, None) => false,
+            _ => true,
+        };
+        if review_changed || !Arc::ptr_eq(&old.projects, &state.projects) {
+            self.target_choices =
+                match (active_project(&state).map(|project| &project.load), review) {
+                    (Some(ProjectLoad::Ready(repo)), Some(review)) => {
+                        target_choices(repo, &review.target)
+                    }
+                    _ => Vec::new(),
+                };
+        }
+
+        let job = running_job(&state);
+        if job != running_job(old) {
+            self.loading_note = None;
+            self.loading_task = job.map(|job_id| {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(LOADING_DELAY_MS))
+                        .await;
+                    this.update(cx, |this, cx| {
+                        if running_job(&this.state) == Some(job_id) {
+                            this.loading_note = Some(job_id);
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                })
+            });
+        }
+
+        let opened_name = opened_project(&state).and_then(|(project, repo)| {
+            let reopened = opened_project(old).is_some_and(|(_, old)| Arc::ptr_eq(old, repo));
+            (!reopened).then(|| display_text(&project.name))
+        });
+        if let Some(name) = opened_name {
+            self.say(format!("Opened {name}"), cx);
+        }
+
+        match (&old.git, &state.git) {
+            (GitCheck::Ready, GitCheck::Ready) => {}
+            (GitCheck::Ready, _) => self.retry_focus.focus(window, cx),
+            (_, GitCheck::Ready) => self.focus.focus(window, cx),
+            _ => {}
+        }
+
+        if self.target_picker.read(cx).is_open()
+            && !(opened_project(&state).is_some() && active_review(&state).is_some())
+        {
+            self.close_pickers(window, cx);
+        }
+    }
+
+    fn open_folder(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = paths.await else {
+                return;
+            };
+            this.update(cx, |this, cx| match result {
+                Ok(Some(paths)) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        this.core.send(UiMsg::OpenProject(Source::Local { path }));
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    warn!(error = ?error, "folder picker failed");
+                    this.say(format!("Couldn't open the folder picker: {error}"), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn close_pickers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut closed = false;
+        for picker in [self.project_picker.clone(), self.target_picker.clone()] {
+            if picker.read(cx).is_open() {
+                picker.update(cx, |picker, cx| picker.set_open(false, window, cx));
+                closed = true;
+            }
+        }
+        closed
+    }
+
+    fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.git == GitCheck::Ready {
+            self.focus.focus(window, cx);
+        } else {
+            self.retry_focus.focus(window, cx);
+        }
+    }
+
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_pickers(window, cx) {
+            self.restore_focus(window, cx);
+        } else {
+            self.close(window, cx);
+        }
+    }
+
+    fn loading_text(&self) -> Option<String> {
+        self.loading_note?;
+        let project = active_project(&self.state)?;
+        let what = match &project.load {
+            ProjectLoad::Loading { .. } => display_text(&project.name).to_string(),
+            _ => target_label(&active_review(&self.state)?.target),
+        };
+        Some(format!("Loading {what}"))
+    }
+
+    fn failed(
+        &self,
+        title: String,
+        error: SharedString,
+        retry: UiMsg,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let retry = text_button("retry-load", "Retry", cx)
+            .on_click(cx.listener(move |this, _, _, _| this.core.send(retry.clone())));
+
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .child(
+                Empty::new()
+                    .flex_none()
+                    .max_w(px(EMPTY_MAX_WIDTH))
+                    .header(
+                        EmptyHeader::new()
+                            .title(EmptyTitle::new().child(title))
+                            .description(EmptyDescription::new().child(error_detail(error, cx))),
+                    )
+                    .content(EmptyContent::new().child(retry)),
+            )
+            .into_any_element()
+    }
+
+    fn center(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(project) = active_project(&self.state) else {
+            let open_folder = text_button("open-folder", "Open folder…", cx)
+                .on_click(cx.listener(|this, _, _, cx| this.open_folder(cx)));
+            let open_forge =
+                self.unavailable(text_button("open-forge", "Open forge repository…", cx), cx);
+            let add_ssh = self.unavailable(text_button("add-ssh", "Add ssh remote…", cx), cx);
+
+            return empty_state("Open a project", cx)
+                .child(open_folder.mt(px(EMPTY_BUTTON_MARGIN)))
+                .child(open_forge.mt(px(EMPTY_BUTTON_MARGIN)))
+                .child(add_ssh.mt(px(EMPTY_BUTTON_MARGIN)))
+                .into_any_element();
+        };
+
+        if let ProjectLoad::Failed(error) = &project.load {
+            return self.failed(
+                format!("Couldn't load {}", display_text(&project.name)),
+                error.to_string().into(),
+                UiMsg::OpenProject(project.source.clone()),
+                cx,
+            );
+        }
+
+        match active_review(&self.state) {
+            Some(review) => match &review.load {
+                Load::Failed(error) => self.failed(
+                    format!("Couldn't load {}", target_label(&review.target)),
+                    error.to_string().into(),
+                    UiMsg::OpenReview(review.project_id, review.target.clone()),
+                    cx,
+                ),
+                _ => div().size_full().into_any_element(),
+            },
+            None => div().size_full().into_any_element(),
+        }
+    }
+
+    fn blocker(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let detail = match &self.state.git {
+            GitCheck::Ready => return None,
+            GitCheck::Missing => "No git found on PATH. Install git 2.40 or newer with your package manager, then retry.".to_string(),
+            GitCheck::TooOld { version, path } => format!(
+                "Found git {version} at {}. Install a newer git with your package manager, then retry.",
+                path.display()
+            ),
+        };
+        let retry = Button::new("retry-git")
+            .primary()
+            .label("Retry")
+            .track_focus(&self.retry_focus)
+            .on_click(cx.listener(|this, _, _, _| this.core.send(UiMsg::CheckGit)));
+
+        Some(
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .items_center()
+                .justify_center()
+                .bg(cx.global::<Palette>().editor)
+                .child(
+                    Empty::new()
+                        .flex_none()
+                        .max_w(px(EMPTY_MAX_WIDTH))
+                        .header(
+                            EmptyHeader::new()
+                                .title(EmptyTitle::new().child("rever needs git 2.40 or newer"))
+                                .description(EmptyDescription::new().child(detail)),
+                        )
+                        .content(EmptyContent::new().child(retry)),
+                )
+                .into_any_element(),
+        )
     }
 
     fn open(
@@ -212,6 +517,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_pickers(window, cx);
         let state = cx.new(|cx| CommandState::new(window, cx));
         state.focus_handle(cx).focus(window, cx);
         self.overlay = Some(overlay(state));
@@ -220,11 +526,11 @@ impl Workspace {
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay = None;
-        self.focus.focus(window, cx);
+        self.restore_focus(window, cx);
         cx.notify();
     }
 
-    fn say(&mut self, text: &'static str, cx: &mut Context<Self>) {
+    fn say(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.message = Some(text.into());
         self.message_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -285,13 +591,47 @@ impl Render for Workspace {
                 .accessibility_label("Settings"),
             cx,
         );
-        let project_picker = self.unavailable(picker("project-picker", "Open a project", cx), cx);
+        let project = active_project(&self.state);
+        let project_label = project.map_or("Open a project".into(), |project| {
+            display_text(&project.name).to_string()
+        });
+        let project_picker = picker_popover(
+            "project-popover",
+            picker("project-picker", project_label, cx),
+            &self.project_picker,
+            if self.project_picker.read(cx).is_open() {
+                project_sections(&self.state)
+            } else {
+                Vec::new()
+            },
+            cx,
+        );
+        let target_picker = project
+            .is_some_and(|project| matches!(project.load, ProjectLoad::Ready(_)))
+            .then(|| active_review(&self.state))
+            .flatten()
+            .map(|review| {
+                picker_popover(
+                    "target-popover",
+                    picker("target-picker", target_label(&review.target), cx),
+                    &self.target_picker,
+                    if self.target_picker.read(cx).is_open() {
+                        vec![target_items(&self.target_choices, &review.target)]
+                    } else {
+                        Vec::new()
+                    },
+                    cx,
+                )
+            });
         let title = title_bar(cx).child(
             h_flex()
                 .size_full()
                 .items_center()
                 .gap(px(BUTTON_GAP))
                 .child(project_picker)
+                .when_some(target_picker, |row, target_picker| {
+                    row.child(title_separator(cx)).child(target_picker)
+                })
                 .child(div().flex_1())
                 .child(gear)
                 .child(window_controls(window, cx)),
@@ -318,14 +658,7 @@ impl Render for Workspace {
             .child(panel_head(cx).children(tabs))
             .child(div().flex_1());
 
-        let open_folder = self.unavailable(text_button("open-folder", "Open folder…", cx), cx);
-        let open_forge =
-            self.unavailable(text_button("open-forge", "Open forge repository…", cx), cx);
-        let add_ssh = self.unavailable(text_button("add-ssh", "Add ssh remote…", cx), cx);
-        let center = empty_state("Open a project", cx)
-            .child(open_folder.mt(px(EMPTY_BUTTON_MARGIN)))
-            .child(open_forge.mt(px(EMPTY_BUTTON_MARGIN)))
-            .child(add_ssh.mt(px(EMPTY_BUTTON_MARGIN)));
+        let center = self.center(cx);
 
         let bottom = v_flex()
             .size_full()
@@ -369,6 +702,9 @@ impl Render for Workspace {
                 }))
             })
             .collect::<Vec<_>>();
+        let note = self.loading_text().map(|text| status_note(text, cx));
+        let blocker = self.blocker(cx);
+        let workbench_visible = blocker.is_none();
         let sidebar = self.panel_toggle(
             "toggle-sidebar",
             IconName::PanelLeft,
@@ -414,28 +750,41 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowKeyboardShortcuts, window, cx| {
                 this.open(Overlay::Shortcuts, window, cx)
             }))
-            .on_action(cx.listener(|this, _: &ClosePalette, window, cx| this.close(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenFolder, _, cx| this.open_folder(cx)))
+            .on_action(cx.listener(|this, _: &ClosePalette, window, cx| this.escape(window, cx)))
             .child(title)
-            .child(div().flex_1().min_h_0().child(workbench(
-                &self.workbench,
-                left,
-                center,
-                bottom,
-                right,
-                cx,
-            )))
-            .when(!zen, |root| {
+            .when_some(blocker, |root, blocker| root.child(blocker))
+            .when(workbench_visible, |root| {
+                root.child(div().flex_1().min_h_0().child(workbench(
+                    &self.workbench,
+                    left,
+                    center,
+                    bottom,
+                    right,
+                    cx,
+                )))
+            })
+            .when(workbench_visible && !zen, |root| {
                 root.child(
                     status_bar(cx)
                         .child(sidebar)
                         .when_some(self.message.clone(), |bar, message| {
-                            bar.child(div().px(px(MESSAGE_PADDING)).child(message))
+                            bar.child(
+                                div()
+                                    .id("status-message")
+                                    .role(Role::Label)
+                                    .aria_label(message.clone())
+                                    .px(px(MESSAGE_PADDING))
+                                    .child(message)
+                                    .test_support(),
+                            )
                         })
                         .child(
                             h_flex()
                                 .min_w_0()
                                 .overflow_hidden()
                                 .gap(px(NOTICE_GAP))
+                                .when_some(note, |row, note| row.child(note))
                                 .children(notices),
                         )
                         .child(div().flex_1())

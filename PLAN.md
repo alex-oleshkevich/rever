@@ -170,7 +170,7 @@ The app looks and behaves like a native desktop app, Zed-style. Design rules are
 
 ### Empty states
 
-Each has one line and one action, nothing else.
+Each has one line and one action, nothing else. `rever <folder>` opens that folder as a project at launch, skipping the empty state.
 
 | State | Diff view shows |
 |---|---|
@@ -283,6 +283,7 @@ flowchart LR
 
 - **Versions:** git on this computer must be 2.40 or newer, for `check-attr --source` and `merge-tree --write-tree` in the cache. A remote host needs 2.30 or newer.
 - **Local sources** run `git` directly, several calls in parallel; nothing goes through a shell, so Windows needs no POSIX `sh`.
+- **Trust:** opening a folder trusts its `.git`: git runs the clean filters its config names (LFS, git-crypt) on `status` and `diff`, as any shell prompt or editor showing git status does. rever turns off external diff, textconv, fsmonitor and signature checks. Clone a repository from an untrusted archive with `git clone --no-local` first.
 - **Untracked files** come from `git status --porcelain=v2` and are diffed with `git diff --no-index` against an empty file. A repository with no commits diffs against git's empty tree.
 - **Generated files:** `git check-attr -z --stdin linguist-generated gitlab-generated`, with `--source=<head>` in the bare cache.
 - **Alternates:** before git runs in the cache, rever checks that the borrowed checkout still exists; if it moved or was deleted, rever drops the entry and fetches what is missing.

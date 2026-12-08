@@ -1,0 +1,720 @@
+use std::{
+    ffi::OsString,
+    fs::read_link,
+    future::Future,
+    path::{Path, PathBuf},
+    process::ExitStatus,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+#[cfg(unix)]
+use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+use rever_model::{
+    Branch, Commit, FileDiff, FileKind, FileStatus, GitCheck, GitJob, GitOutput, Repo, Target,
+};
+use tokio::{
+    io::{self, AsyncRead, AsyncReadExt},
+    process::Command,
+    sync::Semaphore,
+    task::{JoinSet, spawn_blocking},
+    time::timeout,
+};
+use tracing::{debug, info, warn};
+
+use crate::spawn;
+
+const CHECK_TIMEOUT_SECS: u64 = 5;
+const UNTRACKED_PARALLEL: usize = 8;
+const UNTRACKED_LIMIT: usize = 500;
+const HISTORY_LIMIT: usize = 1000;
+const ERROR_LIMIT: usize = 500;
+const STDERR_LIMIT: u64 = 65536;
+const SYMLINK_MODE: u32 = 0o120000;
+const SUBMODULE_MODE: u32 = 0o160000;
+const LFS_POINTER: &str = "version https://git-lfs.github.com/spec/v1";
+const DIFF_OPTIONS: &[&str] = &[
+    "--raw",
+    "-p",
+    "-z",
+    "-M50%",
+    "-U3",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-relative",
+    "--submodule=short",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+];
+const BASE_CANDIDATES: [&str; 4] = [
+    "refs/remotes/origin/main",
+    "refs/remotes/origin/master",
+    "refs/heads/main",
+    "refs/heads/master",
+];
+
+#[derive(Clone)]
+pub(crate) struct Git {
+    search_path: Option<OsString>,
+    home_dir: Option<PathBuf>,
+    program: Arc<Mutex<Option<PathBuf>>>,
+}
+
+impl Git {
+    pub(crate) fn new(search_path: Option<OsString>, home_dir: Option<PathBuf>) -> Git {
+        Git {
+            search_path,
+            home_dir,
+            program: Arc::default(),
+        }
+    }
+
+    pub(crate) async fn check(&self) -> GitCheck {
+        self.set_program(None);
+        let found = which::which_in_global("git", self.search_path.as_ref())
+            .ok()
+            .and_then(|mut hits| hits.next());
+        let Some(path) = found else {
+            warn!("git missing");
+            return GitCheck::Missing;
+        };
+
+        let mut command = git_command(&path);
+        command.arg("--version");
+        let output = match timeout(Duration::from_secs(CHECK_TIMEOUT_SECS), async {
+            command.spawn()?.wait_with_output().await
+        })
+        .await
+        {
+            Ok(Ok(output)) if output.status.success() => output,
+            Ok(Ok(output)) => {
+                warn!(path = ?path, status = output.status.code(), "git missing");
+                return GitCheck::Missing;
+            }
+            Ok(Err(error)) => {
+                warn!(path = ?path, error = %error, "git missing");
+                return GitCheck::Missing;
+            }
+            Err(_) => {
+                warn!(path = ?path, "git missing: --version timed out");
+                return GitCheck::Missing;
+            }
+        };
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let check = GitCheck::from_version(&path, &stdout);
+        let version = stdout.trim().trim_start_matches("git version ");
+        match &check {
+            GitCheck::Ready => {
+                info!(path = ?path, version, "git found");
+                self.set_program(Some(path));
+            }
+            GitCheck::TooOld { .. } => warn!(path = ?path, version, "git too old"),
+            GitCheck::Missing => warn!("git missing"),
+        }
+        check
+    }
+
+    fn set_program(&self, program: Option<PathBuf>) {
+        if let Ok(mut current) = self.program.lock() {
+            *current = program;
+        }
+    }
+
+    pub(crate) fn job(
+        &self,
+        job: GitJob,
+    ) -> impl Future<Output = Result<GitOutput, String>> + Send + 'static {
+        let program = self.program.lock().ok().and_then(|program| program.clone());
+        let home_dir = self.home_dir.clone();
+        async move {
+            let program = program.ok_or_else(|| "git not found".to_string())?;
+            let cli = Cli { program };
+            match job {
+                GitJob::OpenRepo { path } => cli.open_repo(&path, home_dir.as_deref()).await,
+                GitJob::LoadReview { repo, target } => cli.load_review(&repo, &target).await,
+            }
+        }
+    }
+}
+
+fn git_command(program: &Path) -> Command {
+    let mut command = spawn::command(program);
+    for (name, _) in std::env::vars_os() {
+        if name.as_encoded_bytes().starts_with(b"GIT_") {
+            command.env_remove(name);
+        }
+    }
+    command
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("LC_ALL", "C");
+    command
+}
+
+fn argv(parts: &[&str]) -> Vec<OsString> {
+    parts.iter().map(OsString::from).collect()
+}
+
+fn diff_args(tail: &[&str]) -> Vec<OsString> {
+    argv(&["diff"])
+        .into_iter()
+        .chain(DIFF_OPTIONS.iter().map(OsString::from))
+        .chain(tail.iter().map(OsString::from))
+        .collect()
+}
+
+fn empty_tree() -> &'static str {
+    "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+}
+
+fn failure(stderr: &[u8], status: ExitStatus) -> String {
+    let stderr = String::from_utf8_lossy(stderr);
+    let line = stderr
+        .lines()
+        .find(|line| line.starts_with("fatal: ") || line.starts_with("error: "))
+        .or_else(|| stderr.lines().rfind(|line| !line.trim().is_empty()));
+    match line {
+        Some(line) => format!(
+            "git: {}",
+            line.chars()
+                .filter(|c| !c.is_control())
+                .take(ERROR_LIMIT)
+                .collect::<String>()
+        ),
+        None => format!("git: git exited with {status}"),
+    }
+}
+
+#[cfg(unix)]
+fn bytes_path(bytes: &[u8]) -> PathBuf {
+    PathBuf::from(OsStr::from_bytes(bytes))
+}
+
+#[cfg(not(unix))]
+fn bytes_path(bytes: &[u8]) -> PathBuf {
+    PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
+}
+
+async fn read_limited(mut reader: impl AsyncRead + Unpin, limit: u64) -> Vec<u8> {
+    let mut kept = Vec::new();
+    (&mut reader).take(limit).read_to_end(&mut kept).await.ok();
+    io::copy(&mut reader, &mut io::sink()).await.ok();
+    kept
+}
+
+async fn symlink_diff(repo: &Path, path: &Path) -> Option<FileDiff> {
+    let full = repo.join(path);
+    let target = spawn_blocking(move || read_link(full)).await.ok()?.ok()?;
+    let name = path.to_string_lossy();
+    let target = target.to_string_lossy();
+    Some(FileDiff {
+        old_path: name.as_ref().into(),
+        new_path: name.as_ref().into(),
+        status: FileStatus::Added,
+        old_mode: 0,
+        new_mode: SYMLINK_MODE,
+        kind: FileKind::Symlink,
+        added: 1,
+        removed: 0,
+        patch: format!(
+            "diff --git a/{name} b/{name}\nnew file mode 120000\n--- /dev/null\n+++ b/{name}\n@@ -0,0 +1 @@\n+{target}\n\\ No newline at end of file\n"
+        )
+        .into(),
+    })
+}
+
+struct Cli {
+    program: PathBuf,
+}
+
+struct Status {
+    oid: Option<String>,
+    head: Option<String>,
+    dirty: bool,
+    untracked: Vec<PathBuf>,
+}
+
+impl Cli {
+    async fn run(
+        &self,
+        cwd: &Path,
+        args: Vec<OsString>,
+        ok_codes: &[i32],
+    ) -> Result<Vec<u8>, String> {
+        let started = Instant::now();
+        let mut command = git_command(&self.program);
+        command
+            .current_dir(cwd)
+            .args(["-c", "core.fsmonitor=false"])
+            .args(&args);
+        let mut child = command.spawn().map_err(|error| format!("git: {error}"))?;
+        let (Some(mut stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+            return Err("git: no output pipes".into());
+        };
+        let (stdout, stderr, status) = tokio::join!(
+            async {
+                let mut kept = Vec::new();
+                stdout.read_to_end(&mut kept).await.ok();
+                kept
+            },
+            read_limited(stderr, STDERR_LIMIT),
+            child.wait()
+        );
+        let status = status.map_err(|error| format!("git: {error}"))?;
+
+        debug!(
+            args = ?args,
+            cwd = ?cwd,
+            status = status.code(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "git"
+        );
+        let code = status.code();
+        if code == Some(0) || code.is_some_and(|code| ok_codes.contains(&code)) {
+            Ok(stdout)
+        } else {
+            Err(failure(&stderr, status))
+        }
+    }
+
+    async fn open_repo(&self, path: &Path, home_dir: Option<&Path>) -> Result<GitOutput, String> {
+        let toplevel = self
+            .run(path, argv(&["rev-parse", "--show-toplevel"]), &[])
+            .await?;
+        let toplevel = toplevel.strip_suffix(b"\n").unwrap_or(&toplevel);
+        let toplevel: PathBuf = bytes_path(toplevel).components().collect();
+
+        let (status, refs) = tokio::join!(self.status(&toplevel), self.refs(&toplevel));
+        let status = status?;
+        let (branches, base) = refs?;
+
+        let name: PathBuf = home_dir
+            .and_then(|home| {
+                toplevel
+                    .strip_prefix(home.components().collect::<PathBuf>())
+                    .ok()
+            })
+            .map_or_else(
+                || toplevel.clone(),
+                |rest| Path::new("~").join(rest).components().collect(),
+            );
+
+        Ok(GitOutput::Repo(Arc::new(Repo {
+            name: name.display().to_string().into(),
+            path: toplevel.into(),
+            head: status.head.map(|name| format!("refs/heads/{name}").into()),
+            dirty: status.dirty,
+            base,
+            branches: branches.into(),
+        })))
+    }
+
+    async fn status(&self, cwd: &Path) -> Result<Status, String> {
+        let stdout = self
+            .run(
+                cwd,
+                argv(&[
+                    "status",
+                    "--porcelain=v2",
+                    "-z",
+                    "--untracked-files=all",
+                    "--branch",
+                ]),
+                &[],
+            )
+            .await?;
+
+        let mut status = Status {
+            oid: None,
+            head: None,
+            dirty: false,
+            untracked: Vec::new(),
+        };
+        let mut records = stdout.split(|&byte| byte == 0).filter(|r| !r.is_empty());
+        while let Some(record) = records.next() {
+            if let Some(header) = record.strip_prefix(b"# ") {
+                if let Some(oid) = header.strip_prefix(b"branch.oid ") {
+                    if oid != b"(initial)" {
+                        status.oid = Some(String::from_utf8_lossy(oid).into_owned());
+                    }
+                } else if let Some(head) = header.strip_prefix(b"branch.head ")
+                    && head != b"(detached)"
+                {
+                    status.head = Some(String::from_utf8_lossy(head).into_owned());
+                }
+                continue;
+            }
+
+            status.dirty = true;
+            if record.starts_with(b"2 ") {
+                records.next();
+            } else if let Some(path) = record.strip_prefix(b"? ")
+                && !path.ends_with(b"/")
+            {
+                status.untracked.push(bytes_path(path));
+            }
+        }
+        Ok(status)
+    }
+
+    async fn refs(&self, cwd: &Path) -> Result<(Vec<Branch>, Option<Arc<str>>), String> {
+        let stdout = self
+            .run(
+                cwd,
+                argv(&[
+                    "for-each-ref",
+                    "--sort=-committerdate",
+                    "--format=%(refname)%00%(refname:short)%00%(refname:lstrip=3)%00%(symref)",
+                    "refs/heads",
+                    "refs/remotes",
+                ]),
+                &[],
+            )
+            .await?;
+
+        let text = String::from_utf8_lossy(&stdout);
+        let mut local = Vec::new();
+        let mut remote = Vec::new();
+        let mut origin_head = None;
+        for line in text.lines() {
+            let mut fields = line.split('\0');
+            let (Some(refname), Some(short), Some(stripped), Some(symref)) =
+                (fields.next(), fields.next(), fields.next(), fields.next())
+            else {
+                continue;
+            };
+            if refname == "refs/remotes/origin/HEAD" && !symref.is_empty() {
+                origin_head = Some(symref.to_string());
+            }
+            if !symref.is_empty() {
+                continue;
+            }
+            let branch = Branch {
+                refname: refname.into(),
+                name: short.into(),
+            };
+            if refname.starts_with("refs/heads/") {
+                local.push(branch);
+            } else {
+                remote.push((stripped.to_string(), branch));
+            }
+        }
+
+        let base = origin_head
+            .or_else(|| {
+                BASE_CANDIDATES
+                    .into_iter()
+                    .find(|candidate| {
+                        local
+                            .iter()
+                            .chain(remote.iter().map(|(_, branch)| branch))
+                            .any(|branch| &*branch.refname == *candidate)
+                    })
+                    .map(str::to_string)
+            })
+            .map(Arc::from);
+
+        let shown: Vec<_> = remote
+            .into_iter()
+            .filter(|(stripped, _)| {
+                !local
+                    .iter()
+                    .any(|branch| branch.refname.strip_prefix("refs/heads/") == Some(stripped))
+            })
+            .map(|(_, branch)| branch)
+            .collect();
+        local.extend(shown);
+        Ok((local, base))
+    }
+
+    async fn load_review(&self, repo: &Path, target: &Target) -> Result<GitOutput, String> {
+        let (files, commits) = match target {
+            Target::WorkingTree => self.working_tree(repo).await?,
+            Target::Branch { base, head } => {
+                let symmetric = format!("{base}...{head}");
+                let range = format!("{base}..{head}");
+                let (files, commits) = tokio::join!(
+                    self.tracked_diff(repo, vec![&symmetric]),
+                    self.log(repo, &range),
+                );
+                (files?, Some(commits?))
+            }
+            Target::Commit { sha } => (self.commit_diff(repo, sha, sha).await?, None),
+            Target::Range { from, to } => (self.commit_diff(repo, from, to).await?, None),
+        };
+
+        Ok(GitOutput::Review {
+            files: files.into_iter().map(Arc::new).collect(),
+            commits: commits.map(Into::into),
+        })
+    }
+
+    async fn working_tree(
+        &self,
+        repo: &Path,
+    ) -> Result<(Vec<FileDiff>, Option<Vec<Commit>>), String> {
+        let status = self.status(repo).await?;
+        if status.untracked.len() > UNTRACKED_LIMIT {
+            return Err(format!(
+                "More than {UNTRACKED_LIMIT} untracked files. Add them to .gitignore or stage them, then retry."
+            ));
+        }
+
+        let oid = status.oid;
+        let base = oid.as_deref().unwrap_or(empty_tree());
+        let (tracked, untracked, commits) = tokio::join!(
+            self.tracked_diff(repo, vec![base]),
+            self.untracked_diffs(repo, status.untracked),
+            async {
+                match &oid {
+                    Some(oid) => self.log(repo, oid).await,
+                    None => Ok(Vec::new()),
+                }
+            },
+        );
+
+        let mut files = tracked?;
+        files.extend(untracked?);
+        files.sort_by(|a, b| a.new_path.cmp(&b.new_path));
+        Ok((files, Some(commits?)))
+    }
+
+    async fn commit_diff(
+        &self,
+        repo: &Path,
+        oldest: &str,
+        newest: &str,
+    ) -> Result<Vec<FileDiff>, String> {
+        let parent = self
+            .run(
+                repo,
+                argv(&[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    "--end-of-options",
+                    &format!("{oldest}^"),
+                ]),
+                &[1],
+            )
+            .await?;
+        let parent = String::from_utf8_lossy(&parent);
+        let parent = match parent.trim() {
+            "" => empty_tree(),
+            parent => parent,
+        };
+        self.tracked_diff(repo, vec![parent, newest]).await
+    }
+
+    async fn tracked_diff(
+        &self,
+        repo: &Path,
+        revisions: Vec<&str>,
+    ) -> Result<Vec<FileDiff>, String> {
+        let tail: Vec<&str> = ["--end-of-options"]
+            .into_iter()
+            .chain(revisions)
+            .chain(["--"])
+            .collect();
+        let stdout = self.run(repo, diff_args(&tail), &[]).await?;
+        parse_diff(&stdout)
+    }
+
+    async fn untracked_diffs(
+        &self,
+        repo: &Path,
+        paths: Vec<PathBuf>,
+    ) -> Result<Vec<FileDiff>, String> {
+        let permits = Arc::new(Semaphore::new(UNTRACKED_PARALLEL));
+        let mut tasks = JoinSet::new();
+        for path in paths {
+            let permits = permits.clone();
+            let cli = Cli {
+                program: self.program.clone(),
+            };
+            let repo = repo.to_path_buf();
+            tasks.spawn(async move {
+                let _permit = permits.acquire().await;
+                if let Some(file) = symlink_diff(&repo, &path).await {
+                    return Ok(vec![file]);
+                }
+                let mut args = diff_args(&["--no-index", "--", "/dev/null"]);
+                args.push(path.into_os_string());
+                let stdout = cli.run(&repo, args, &[1]).await?;
+                parse_diff(&stdout)
+            });
+        }
+
+        let mut files = Vec::new();
+        while let Some(done) = tasks.join_next().await {
+            files.extend(done.map_err(|error| format!("git: {error}"))??);
+        }
+        Ok(files)
+    }
+
+    async fn log(&self, repo: &Path, revisions: &str) -> Result<Vec<Commit>, String> {
+        let max_count = format!("--max-count={HISTORY_LIMIT}");
+        let stdout = self
+            .run(
+                repo,
+                argv(&[
+                    "log",
+                    "-z",
+                    "--no-show-signature",
+                    "--no-color",
+                    "--format=%H%x00%s",
+                    &max_count,
+                    "--end-of-options",
+                    revisions,
+                    "--",
+                ]),
+                &[],
+            )
+            .await?;
+
+        let text = String::from_utf8_lossy(&stdout);
+        let fields: Vec<&str> = text.split('\0').collect();
+        Ok(fields
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| Commit {
+                sha: pair[0].into(),
+                subject: pair[1].into(),
+            })
+            .collect())
+    }
+}
+
+struct Raw<'a> {
+    status: char,
+    old_path: &'a str,
+    new_path: &'a str,
+    old_mode: u32,
+    new_mode: u32,
+}
+
+fn unexpected() -> String {
+    "git: unexpected diff output".into()
+}
+
+fn parse_diff(stdout: &[u8]) -> Result<Vec<FileDiff>, String> {
+    let text = String::from_utf8_lossy(stdout);
+    let mut rest: &str = &text;
+    let mut raws = Vec::new();
+    while rest.starts_with(':') {
+        let (meta, after) = rest[1..].split_once('\0').ok_or_else(unexpected)?;
+        let (path, after) = after.split_once('\0').ok_or_else(unexpected)?;
+        let mut fields = meta.split(' ');
+        let old_mode = fields
+            .next()
+            .and_then(|mode| u32::from_str_radix(mode, 8).ok());
+        let new_mode = fields
+            .next()
+            .and_then(|mode| u32::from_str_radix(mode, 8).ok());
+        let status = fields.nth(2).and_then(|status| status.chars().next());
+        let (Some(old_mode), Some(new_mode), Some(status)) = (old_mode, new_mode, status) else {
+            return Err(unexpected());
+        };
+
+        let (new_path, after) = if matches!(status, 'R' | 'C') {
+            after.split_once('\0').ok_or_else(unexpected)?
+        } else {
+            (path, after)
+        };
+        raws.push(Raw {
+            status,
+            old_path: path,
+            new_path,
+            old_mode,
+            new_mode,
+        });
+        rest = after;
+    }
+
+    let patch = rest.strip_prefix('\0').unwrap_or(rest);
+    let mut starts: Vec<usize> = patch
+        .match_indices("diff --git ")
+        .map(|(index, _)| index)
+        .filter(|&index| index == 0 || patch.as_bytes()[index - 1] == b'\n')
+        .collect();
+    starts.push(patch.len());
+    let mut segments = starts.windows(2).map(|pair| &patch[pair[0]..pair[1]]);
+
+    let mut files = Vec::with_capacity(raws.len());
+    for raw in raws {
+        let first = segments.next().ok_or_else(unexpected)?;
+        let (mut kind, mut added, mut removed) = analyze(first);
+        let mut text = first.to_string();
+        if raw.status == 'T' {
+            let second = segments.next().ok_or_else(unexpected)?;
+            let (_, second_added, second_removed) = analyze(second);
+            added += second_added;
+            removed += second_removed;
+            text.push_str(second);
+        }
+
+        if [raw.old_mode, raw.new_mode].contains(&SYMLINK_MODE) {
+            kind = FileKind::Symlink;
+        } else if [raw.old_mode, raw.new_mode].contains(&SUBMODULE_MODE) {
+            kind = FileKind::Submodule;
+        }
+
+        files.push(FileDiff {
+            old_path: raw.old_path.into(),
+            new_path: raw.new_path.into(),
+            status: match raw.status {
+                'A' => FileStatus::Added,
+                'D' => FileStatus::Deleted,
+                'R' => FileStatus::Renamed,
+                'T' => FileStatus::TypeChanged,
+                _ => FileStatus::Modified,
+            },
+            old_mode: raw.old_mode,
+            new_mode: raw.new_mode,
+            kind,
+            added,
+            removed,
+            patch: text.into(),
+        });
+    }
+
+    if segments.next().is_some() {
+        return Err(unexpected());
+    }
+    Ok(files)
+}
+
+fn analyze(segment: &str) -> (FileKind, u32, u32) {
+    let (header, body) = match segment.find("\n@@") {
+        Some(index) => segment.split_at(index + 1),
+        None => (segment, ""),
+    };
+
+    let kind = if header.lines().any(|line| line.starts_with("Binary files ")) {
+        FileKind::Binary
+    } else if body
+        .lines()
+        .nth(1)
+        .is_some_and(|line| line.get(1..) == Some(LFS_POINTER))
+    {
+        FileKind::Lfs
+    } else {
+        FileKind::Text
+    };
+
+    let mut added = 0;
+    let mut removed = 0;
+    for line in body.lines() {
+        match line.as_bytes().first() {
+            Some(b'+') => added += 1,
+            Some(b'-') => removed += 1,
+            _ => {}
+        }
+    }
+    (kind, added, removed)
+}

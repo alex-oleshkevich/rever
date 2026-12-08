@@ -37,6 +37,8 @@ async fn harness<R>(
     let config = CoreConfig {
         config_dir: root.path().join("config"),
         state_dir: root.path().join("state"),
+        search_path: std::env::var_os("PATH"),
+        home_dir: None,
     };
     fs::create_dir_all(&config.config_dir).unwrap();
     if let Some(text) = settings {

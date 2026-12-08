@@ -3,10 +3,10 @@ use std::process::ExitCode;
 use anyhow::Result;
 use gpui_kit::{AppContext, TaskExt, px, size};
 use rever::{
-    logs,
+    logs, targets,
     workspace::{Workspace, apply_settings, bind_keys, bounds_from_layout},
 };
-use rever_core::{Core, CoreConfig, StartError};
+use rever_core::{Core, CoreConfig, Source, StartError, UiMsg};
 use rever_ui::Metrics;
 use tracing::{error, info};
 
@@ -41,6 +41,10 @@ fn main() -> Result<ExitCode> {
             return Err(error.into());
         }
     };
+
+    if let Some(path) = targets::folder_argument(std::env::args_os().nth(1)) {
+        core.send(UiMsg::OpenProject(Source::Local { path }));
+    }
 
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)

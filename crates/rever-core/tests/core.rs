@@ -9,6 +9,8 @@ fn dirs() -> (TempDir, CoreConfig) {
     let config = CoreConfig {
         config_dir: root.path().join("config"),
         state_dir: root.path().join("state"),
+        search_path: None,
+        home_dir: None,
     };
     (root, config)
 }
@@ -17,6 +19,8 @@ fn config_again(config: &CoreConfig) -> CoreConfig {
     CoreConfig {
         config_dir: config.config_dir.clone(),
         state_dir: config.state_dir.clone(),
+        search_path: None,
+        home_dir: None,
     }
 }
 
