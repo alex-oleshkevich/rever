@@ -4,17 +4,18 @@ pub fn key_text(action: &dyn Action, cx: &App) -> Option<SharedString> {
     let keymap = cx.key_bindings();
     let keymap = keymap.borrow();
     let binding = keymap.bindings_for_action(action).next_back()?;
-    let text = binding
-        .keystrokes()
+    let keystrokes = binding.keystrokes();
+    let single_keystroke = keystrokes.len() == 1;
+    let text = keystrokes
         .iter()
-        .map(keystroke_text)
+        .map(|keystroke| keystroke_text(keystroke, single_keystroke))
         .collect::<Vec<_>>()
         .join(" ");
 
     Some(text.into())
 }
 
-fn keystroke_text(keystroke: &KeybindingKeystroke) -> String {
+fn keystroke_text(keystroke: &KeybindingKeystroke, single_keystroke: bool) -> String {
     let modifiers = keystroke.modifiers();
     let platform = if cfg!(target_os = "macos") {
         "Cmd"
@@ -37,7 +38,11 @@ fn keystroke_text(keystroke: &KeybindingKeystroke) -> String {
     if modifiers.shift {
         parts.push("Shift".to_string());
     }
-    parts.push(key_label(keystroke.key()));
+    let key = keystroke.key();
+    if single_keystroke && parts.is_empty() && key.chars().count() == 1 {
+        return key.to_string();
+    }
+    parts.push(key_label(key));
 
     parts.join("-")
 }

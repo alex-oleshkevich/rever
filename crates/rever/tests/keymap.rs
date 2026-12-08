@@ -133,7 +133,7 @@ fn single_keys_off_drops_question_mark(cx: &mut TestAppContext) {
 // WHEN bind is called with it and single_key_shortcuts false
 // THEN key_text(&ToggleTerminal) is Some("Ctrl-`")
 // WHEN bind is called with it and single_key_shortcuts true
-// THEN key_text(&ToggleTerminal) is Some("T")
+// THEN key_text(&ToggleTerminal) is Some("t")
 #[gpui_kit::test]
 fn single_keys_off_drops_user_single_keys(cx: &mut TestAppContext) {
     start(cx);
@@ -147,7 +147,7 @@ fn single_keys_off_drops_user_single_keys(cx: &mut TestAppContext) {
 
         bind(&user, true, cx);
 
-        assert_eq!(text(&ToggleTerminal, cx), Some("T".into()));
+        assert_eq!(text(&ToggleTerminal, cx), Some("t".into()));
     });
 }
 
