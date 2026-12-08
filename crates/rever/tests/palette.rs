@@ -402,3 +402,17 @@ async fn user_single_key_stays_out_of_text_fields(cx: &mut TestAppContext) {
     state.wait_for(|s| !s.layout.sidebar.open).await.unwrap();
     assert!(!state.borrow().layout.terminal.open);
 }
+
+// GIVEN a rever window on empty settings and keymap files
+// WHEN ? is pressed
+// THEN the list holds the row "Settings"
+#[gpui_kit::test]
+async fn shortcut_list_has_settings(cx: &mut TestAppContext) {
+    let (_root, window, _state) = harness(cx, None, None, Core::state).await;
+    assert!(!is_open(cx, window));
+
+    press(cx, window, "?");
+
+    assert!(is_open(cx, window));
+    assert!(has_row(cx, window, "Settings"));
+}

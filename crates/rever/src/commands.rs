@@ -65,12 +65,13 @@ pub fn view(
             )
         }
         Overlay::Shortcuts(_) => {
-            let rows: [(&'static str, Box<dyn Action>); 6] = [
+            let rows: [(&'static str, Box<dyn Action>); 7] = [
                 ("Command palette", Box::new(OpenCommandPalette)),
                 ("Files panel", Box::new(ToggleSidebar)),
                 ("Assistant panel", Box::new(ToggleAssistant)),
                 ("Terminal panel", Box::new(ToggleTerminal)),
                 ("Zen mode", Box::new(ToggleZen)),
+                ("Settings", Box::new(OpenSettings)),
                 ("Keyboard shortcuts", Box::new(ShowKeyboardShortcuts)),
             ];
             let review: [(&'static str, Box<dyn Action>); 1] =
