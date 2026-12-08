@@ -7,7 +7,7 @@ use tokio::{
     task::spawn_blocking,
 };
 
-use crate::{settings, store};
+use crate::{keymap, settings, store};
 
 const RESULTS_CAPACITY: usize = 64;
 
@@ -18,12 +18,14 @@ pub async fn run(
     mut stop: oneshot::Receiver<()>,
     settings_path: PathBuf,
     layout_path: PathBuf,
+    keymap_path: PathBuf,
 ) {
     let (results_tx, mut results) = mpsc::channel(RESULTS_CAPACITY);
     let (effects_tx, effects_rx) = mpsc::unbounded_channel();
     let effects_task = tokio::spawn(effects_task(
         settings_path,
         layout_path,
+        keymap_path,
         effects_rx,
         results_tx,
     ));
@@ -50,14 +52,17 @@ pub async fn run(
 async fn effects_task(
     settings_path: PathBuf,
     layout_path: PathBuf,
+    keymap_path: PathBuf,
     mut effects: mpsc::UnboundedReceiver<Effect>,
     results: mpsc::Sender<Msg>,
 ) {
     while let Some(effect) = effects.recv().await {
         let settings_path = settings_path.clone();
         let layout_path = layout_path.clone();
+        let keymap_path = keymap_path.clone();
         let msg = spawn_blocking(move || match effect {
             Effect::LoadSettings => Some(Msg::Settings(settings::load(&settings_path))),
+            Effect::LoadKeymap => Some(Msg::Keymap(keymap::load(&keymap_path))),
             Effect::WriteSetting(setting) => settings::write(&settings_path, setting)
                 .err()
                 .map(Msg::SettingsWriteFailed),

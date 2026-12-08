@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use rever_model::{
-    Effect, Layout, Msg, Notice, NoticeId, NoticeSource, PanelLayout, Setting, Settings, State,
-    Theme, UiMsg, WindowLayout, update,
+    Binding, Effect, Layout, Msg, Notice, NoticeId, NoticeSource, PanelLayout, Setting, Settings,
+    State, Theme, UiMsg, WindowLayout, update,
 };
 
 // GIVEN Settings::default()
@@ -17,6 +17,7 @@ fn default_settings_are_dark_14_13() {
             theme: Theme::Dark,
             ui_font_size: 14,
             code_font_size: 13,
+            single_key_shortcuts: true,
         }
     );
 }
@@ -209,6 +210,7 @@ fn set_theme_and_code_font_size_change_and_write() {
             theme: Theme::Light,
             ui_font_size: 14,
             code_font_size: 13,
+            single_key_shortcuts: true,
         }
     );
     assert_eq!(
@@ -227,6 +229,7 @@ fn set_theme_and_code_font_size_change_and_write() {
             theme: Theme::Light,
             ui_font_size: 14,
             code_font_size: 15,
+            single_key_shortcuts: true,
         }
     );
     assert_eq!(
@@ -363,4 +366,198 @@ fn same_window_saves_nothing() {
 #[test]
 fn default_layout_has_no_window() {
     assert_eq!(Layout::default().window, None);
+}
+
+// GIVEN Settings::default()
+// THEN single key shortcuts are on
+#[test]
+fn default_single_key_shortcuts_on() {
+    assert!(Settings::default().single_key_shortcuts);
+}
+
+// GIVEN a fresh state
+// THEN the keymap is empty
+#[test]
+fn default_keymap_is_empty() {
+    assert!(State::default().keymap.is_empty());
+}
+
+// GIVEN a fresh state
+// WHEN the user asks to reload the keymap
+// THEN one keymap load effect is returned
+#[test]
+fn reload_keymap_asks_for_a_load() {
+    let mut state = State::default();
+
+    let effects = update(&mut state, Msg::Ui(UiMsg::ReloadKeymap));
+
+    assert_eq!(effects, vec![Effect::LoadKeymap]);
+}
+
+// GIVEN a fresh state
+// WHEN the loaded keymap is ctrl-alt-b in Workspace for rever::ToggleSidebar
+// THEN the keymap is that one binding
+// AND no effect is returned
+#[test]
+fn loaded_keymap_replaces() {
+    let mut state = State::default();
+    let loaded = vec![binding("Workspace", "ctrl-alt-b", "rever::ToggleSidebar")];
+
+    let effects = update(&mut state, Msg::Keymap(Ok(loaded)));
+
+    assert_eq!(
+        *state.keymap,
+        [binding("Workspace", "ctrl-alt-b", "rever::ToggleSidebar")]
+    );
+    assert!(effects.is_empty());
+}
+
+// GIVEN a state whose keymap is ctrl-alt-b in Workspace for rever::ToggleSidebar
+// WHEN the same keymap is loaded again
+// THEN the keymap Arc is the same pointer as before
+#[test]
+fn loaded_equal_keymap_keeps_the_arc() {
+    let mut state = State::default();
+    let loaded = vec![binding("Workspace", "ctrl-alt-b", "rever::ToggleSidebar")];
+    update(&mut state, Msg::Keymap(Ok(loaded.clone())));
+    let before = Arc::clone(&state.keymap);
+
+    update(&mut state, Msg::Keymap(Ok(loaded)));
+
+    assert!(Arc::ptr_eq(&before, &state.keymap));
+}
+
+// GIVEN a fresh state
+// WHEN loading the keymap fails with "first"
+// AND loading the keymap fails with "second"
+// THEN the keymap Arc is the same pointer as before
+// AND exactly one keymap notice shows "second"
+// AND no effect is returned
+#[test]
+fn keymap_load_error_keeps_keymap_and_shows_one_notice() {
+    let mut state = State::default();
+    let before = Arc::clone(&state.keymap);
+    update(&mut state, Msg::Keymap(Err("first".into())));
+
+    let effects = update(&mut state, Msg::Keymap(Err("second".into())));
+
+    assert!(Arc::ptr_eq(&before, &state.keymap));
+    assert_eq!(state.notices.len(), 1);
+    assert_eq!(state.notices[0].source, NoticeSource::Keymap);
+    assert_eq!(&*state.notices[0].text, "second");
+    assert!(effects.is_empty());
+}
+
+// GIVEN a state that shows a keymap error
+// WHEN the loaded keymap is empty, which equals the current keymap
+// THEN no notice is left
+#[test]
+fn loaded_keymap_clears_the_file_notice() {
+    let mut state = State::default();
+    update(&mut state, Msg::Keymap(Err("bad".into())));
+
+    update(&mut state, Msg::Keymap(Ok(Vec::new())));
+
+    assert!(state.notices.is_empty());
+}
+
+// GIVEN a fresh state
+// WHEN the entry check reports unknown action "rever::Nope"
+// THEN one notice from the keymap entry shows that text
+// AND no effect is returned
+// WHEN the entry check reports no error
+// THEN no notice is left
+// AND no effect is returned
+#[test]
+fn keymap_check_shows_and_clears_its_notice() {
+    let mut state = State::default();
+
+    let effects = update(
+        &mut state,
+        Msg::Ui(UiMsg::KeymapChecked(Some(
+            "keymap.toml: unknown action \"rever::Nope\"".into(),
+        ))),
+    );
+
+    assert_eq!(state.notices.len(), 1);
+    assert_eq!(state.notices[0].source, NoticeSource::KeymapEntry);
+    assert_eq!(
+        &*state.notices[0].text,
+        "keymap.toml: unknown action \"rever::Nope\""
+    );
+    assert!(effects.is_empty());
+
+    let effects = update(&mut state, Msg::Ui(UiMsg::KeymapChecked(None)));
+
+    assert!(state.notices.is_empty());
+    assert!(effects.is_empty());
+}
+
+// GIVEN a fresh state
+// WHEN settings fail with "settings"
+// AND the keymap file fails with "file"
+// AND the entry check fails with "entry"
+// THEN the notices read "settings", "file", "entry"
+// WHEN the entry check reports no error
+// THEN the notices read "settings", "file"
+// WHEN the keymap file loads with no bindings
+// THEN the notices read "settings"
+#[test]
+fn keymap_notices_clear_independently() {
+    let mut state = State::default();
+    update(&mut state, Msg::Settings(Err("settings".into())));
+    update(&mut state, Msg::Keymap(Err("file".into())));
+    update(
+        &mut state,
+        Msg::Ui(UiMsg::KeymapChecked(Some("entry".into()))),
+    );
+    let texts: Vec<&str> = state.notices.iter().map(|n| &*n.text).collect();
+    assert_eq!(texts, ["settings", "file", "entry"]);
+
+    update(&mut state, Msg::Ui(UiMsg::KeymapChecked(None)));
+    let texts: Vec<&str> = state.notices.iter().map(|n| &*n.text).collect();
+    assert_eq!(texts, ["settings", "file"]);
+
+    update(&mut state, Msg::Keymap(Ok(Vec::new())));
+    let texts: Vec<&str> = state.notices.iter().map(|n| &*n.text).collect();
+    assert_eq!(texts, ["settings"]);
+}
+
+// GIVEN a state with a pending keymap entry notice "entry"
+// WHEN the keymap loads with its current bindings
+// THEN the entry notice "entry" is still there
+// WHEN the keymap load fails with "x"
+// THEN the entry notice "entry" is still there
+#[test]
+fn keymap_load_keeps_the_entry_notice() {
+    let mut state = State::default();
+    update(
+        &mut state,
+        Msg::Ui(UiMsg::KeymapChecked(Some("entry".into()))),
+    );
+
+    let current = state.keymap.to_vec();
+    update(&mut state, Msg::Keymap(Ok(current)));
+
+    assert_eq!(state.notices.len(), 1);
+    assert_eq!(state.notices[0].source, NoticeSource::KeymapEntry);
+    assert_eq!(&*state.notices[0].text, "entry");
+
+    update(&mut state, Msg::Keymap(Err("x".into())));
+
+    assert_eq!(state.notices.len(), 2);
+    assert!(
+        state
+            .notices
+            .iter()
+            .any(|n| n.source == NoticeSource::KeymapEntry && &*n.text == "entry")
+    );
+}
+
+fn binding(context: &str, keystrokes: &str, action: &str) -> Binding {
+    Binding {
+        context: context.into(),
+        keystrokes: keystrokes.into(),
+        action: action.into(),
+    }
 }

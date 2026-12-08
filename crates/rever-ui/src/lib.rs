@@ -1,4 +1,7 @@
 mod chrome;
+mod keys;
+mod menu;
+mod palette;
 mod theme;
 mod workbench;
 
@@ -12,6 +15,9 @@ pub use chrome::{
     empty_state, icon_button, notice_button, panel_head, panel_title, picker, status_bar,
     tab_button, text_button, title_bar, window_controls,
 };
+pub use keys::key_text;
+pub use menu::{menu, menu_entry};
+pub use palette::{option_row, palette, palette_layer, shortcut_row};
 pub use theme::{Palette, apply_theme};
 pub use workbench::{Panel, Panels, PanelsChanged, Side, WorkbenchState, workbench};
 

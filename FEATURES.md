@@ -52,11 +52,11 @@ A window that looks and behaves like the mockup, with no data. Needs: E0, E1.
 
 The plumbing every later surface hangs its actions on. Needs: E2.
 
-- 📋 gpui actions with key contexts, loaded from `keymap.toml`
-- 📋 Command palette (`Ctrl-Shift-P`) with the actions that exist so far
-- 📋 `?` shortcut list
-- 📋 Single-key shortcuts setting (user only), re-binding at once
-- 📋 Right-click menu plumbing; each surface's menu lands with its epic
+- ✅ gpui actions with key contexts, loaded from `keymap.toml`
+- ✅ Command palette (`Ctrl-Shift-P`) with the actions that exist so far
+- ✅ `?` shortcut list
+- ✅ Single-key shortcuts setting (user only), re-binding when a window regains focus
+- ✅ Right-click menu plumbing; each surface's menu lands with its epic
 
 ## E4. Settings window (M)
 

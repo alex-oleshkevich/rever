@@ -231,8 +231,10 @@ flowchart TD
 ### Keys
 
 - gpui `actions!` in the `rever` namespace, with key contexts `Workspace`, `Sidebar`, `Diff`, `Composer`, `Reply`, `Chat`, `Picker`, `Terminal`.
-- `keymap.toml` holds one table per key context (`[Diff]`, `[Workspace]`), each entry a keystroke and an action name. rever parses it with `toml_edit`, builds each action by name (`cx.build_action`) and binds it with `KeyBinding::load`. The component's own `Diff` context keeps its scrolling and copy keys; rever adds `j k n p N P ] [ c s v u ?` on top.
-- The "single-key shortcuts" setting is user-only. Changing it clears and re-binds the keymap at once.
+- `keymap.toml` sits next to `settings.toml`. Each table is a gpui context predicate (`[Workspace]`, `["Workspace && !Input"]`), each entry a keystroke and a namespaced action (`"ctrl-alt-b" = "rever::ToggleSidebar"`). The core reads it at start and when a window regains focus and publishes it as `State.keymap`; a broken file keeps the previous keys and shows `keymap.toml line N: …`, and an entry that can't bind shows `keymap.toml: unknown action "…"` (or invalid keystroke or context) in the status bar.
+- The GUI binds in this order: gpui-kit's own bindings (captured once after `gpui_kit::init`, since `clear_key_bindings` wipes them), rever's defaults, then the user's entries, so a user entry wins in the same context and `"zed::NoAction"` unbinds a default. User tables bind in table-name order. Every rever binding is a `DEFAULT_KEYMAP` row in `crates/rever/src/keymap.rs`: a `cx.bind_keys` elsewhere is wiped by the next re-bind, so later epics add their keys there.
+- The component's own `Diff` context keeps its scrolling and copy keys; rever adds `j k n p N P ] [ c s v u` on top. `?` lives in `Workspace && !Input`, so it works before a diff exists.
+- The "single-key shortcuts" setting (`single_key_shortcuts`, user-only, default on). Off drops every binding, rever's or the user's, whose first keystroke is one character without Ctrl, Alt, Cmd or Fn. On, every such binding gets the context `(<context>) && !Input`, so it never fires while a text field has focus. A change re-binds when the window regains focus.
 
 ## 5. Testing
 

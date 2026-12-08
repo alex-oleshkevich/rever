@@ -18,6 +18,7 @@ pub struct Palette {
     pub error: Hsla,
     pub close_hover: Hsla,
     pub on_close_hover: Hsla,
+    pub shadow: Hsla,
 }
 
 impl Palette {
@@ -38,6 +39,7 @@ impl Palette {
             error: oklch(0.78, 0.11, 20.),
             close_hover: oklch(0.54, 0.2, 27.),
             on_close_hover: oklch(0.99, 0.002, 27.),
+            shadow: oklch(0., 0., 0.).alpha(0.4),
         }
     }
 
@@ -58,6 +60,7 @@ impl Palette {
             error: oklch(0.46, 0.16, 20.),
             close_hover: oklch(0.54, 0.2, 27.),
             on_close_hover: oklch(0.99, 0.002, 27.),
+            shadow: oklch(0.3, 0.02, 255.).alpha(0.16),
         }
     }
 }

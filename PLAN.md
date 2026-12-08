@@ -181,7 +181,7 @@ Each has one line and one action, nothing else.
 
 ### Keymap (Ctrl on Linux and Windows, Cmd on macOS)
 
-The terminal keys stay on Control on macOS, where ``Cmd-` `` cycles an app's windows. Submit review has no key: publishing every draft takes the button or the palette, so a slipped `Ctrl-Shift-Enter` can only ever post one comment.
+Every key can be rebound in `keymap.toml` next to `settings.toml`, read again when a window regains focus (`docs/architecture.md` §4 Keys). The terminal keys stay on Control on macOS, where ``Cmd-` `` cycles an app's windows. Submit review has no key: publishing every draft takes the button or the palette, so a slipped `Ctrl-Shift-Enter` can only ever post one comment.
 
 | Key | Context | Action |
 |---|---|---|

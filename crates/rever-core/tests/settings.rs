@@ -186,3 +186,20 @@ fn writes_through_a_symlink() {
     assert_eq!(read(&other), "theme = \"light\"\n");
     assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
 }
+
+// GIVEN settings.toml containing "single_key_shortcuts = false\n"
+// WHEN the core starts
+// THEN single key shortcuts are off
+// AND no notices are shown
+#[test]
+fn single_key_shortcuts_read_from_settings() {
+    let (_root, config) = dirs();
+    settings_file(&config, "single_key_shortcuts = false\n");
+
+    let core = Core::start(config).unwrap();
+
+    let state = core.state().borrow().clone();
+    assert!(!state.settings.single_key_shortcuts);
+    assert!(state.notices.is_empty());
+    core.shutdown();
+}

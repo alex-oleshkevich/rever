@@ -1,3 +1,4 @@
+mod keymap;
 mod runtime;
 mod settings;
 mod store;
@@ -20,8 +21,8 @@ use tokio::{
 use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
 
 pub use rever_model::{
-    Layout, Notice, NoticeId, NoticeSource, PanelLayout, Setting, Settings, State, Theme, UiMsg,
-    WindowLayout,
+    Binding, Layout, Notice, NoticeId, NoticeSource, PanelLayout, Setting, Settings, State, Theme,
+    UiMsg, WindowLayout,
 };
 
 const HIGHLIGHT_NAMES: [&str; 10] = [
@@ -101,8 +102,10 @@ impl Core {
 
         let settings_path = config.config_dir.join("settings.toml");
         let layout_path = config.state_dir.join("layout.json");
+        let keymap_path = config.config_dir.join("keymap.toml");
         let mut state = State::default();
         let _ = update(&mut state, Msg::Settings(settings::load(&settings_path)));
+        let _ = update(&mut state, Msg::Keymap(keymap::load(&keymap_path)));
         state.layout = store::load_layout(&layout_path);
 
         let (state_tx, state_rx) = watch::channel(Arc::new(state.clone()));
@@ -122,6 +125,7 @@ impl Core {
                     stop_rx,
                     settings_path,
                     layout_path,
+                    keymap_path,
                 ));
             })?;
         Ok(Core {

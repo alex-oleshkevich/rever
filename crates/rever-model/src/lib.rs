@@ -22,6 +22,7 @@ pub struct Settings {
     pub theme: Theme,
     pub ui_font_size: u16,
     pub code_font_size: u16,
+    pub single_key_shortcuts: bool,
 }
 
 impl Default for Settings {
@@ -30,6 +31,7 @@ impl Default for Settings {
             theme: Theme::Dark,
             ui_font_size: DEFAULT_UI_FONT_SIZE,
             code_font_size: DEFAULT_CODE_FONT_SIZE,
+            single_key_shortcuts: true,
         }
     }
 }
@@ -91,6 +93,8 @@ pub struct NoticeId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoticeSource {
     Settings,
+    Keymap,
+    KeymapEntry,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,11 +104,19 @@ pub struct Notice {
     pub text: Arc<str>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Binding {
+    pub context: String,
+    pub keystrokes: String,
+    pub action: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct State {
     pub settings: Arc<Settings>,
     pub notices: Arc<[Notice]>,
     pub layout: Layout,
+    pub keymap: Arc<[Binding]>,
     next_notice_id: u64,
 }
 
@@ -112,9 +124,11 @@ pub struct State {
 pub enum UiMsg {
     SetSetting(Setting),
     ReloadSettings,
+    ReloadKeymap,
     DismissNotice(NoticeId),
     SetLayout(Layout),
     SetWindow(WindowLayout),
+    KeymapChecked(Option<String>),
 }
 
 #[derive(Debug)]
@@ -122,11 +136,13 @@ pub enum Msg {
     Ui(UiMsg),
     Settings(Result<Settings, String>),
     SettingsWriteFailed(String),
+    Keymap(Result<Vec<Binding>, String>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     LoadSettings,
+    LoadKeymap,
     WriteSetting(Setting),
     SaveLayout(Layout),
 }
@@ -143,6 +159,14 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
             vec![Effect::WriteSetting(setting)]
         }
         Msg::Ui(UiMsg::ReloadSettings) => vec![Effect::LoadSettings],
+        Msg::Ui(UiMsg::ReloadKeymap) => vec![Effect::LoadKeymap],
+        Msg::Ui(UiMsg::KeymapChecked(text)) => {
+            match text {
+                Some(text) => show_notice(state, NoticeSource::KeymapEntry, text),
+                None => retain_notices(state, |notice| notice.source != NoticeSource::KeymapEntry),
+            }
+            Vec::new()
+        }
         Msg::Ui(UiMsg::DismissNotice(notice_id)) => {
             retain_notices(state, |notice| notice.notice_id != notice_id);
             Vec::new()
@@ -169,12 +193,23 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
         Msg::Settings(Err(text)) => {
-            show_settings_error(state, text);
+            show_notice(state, NoticeSource::Settings, text);
             Vec::new()
         }
         Msg::SettingsWriteFailed(text) => {
-            show_settings_error(state, text);
+            show_notice(state, NoticeSource::Settings, text);
             vec![Effect::LoadSettings]
+        }
+        Msg::Keymap(Ok(bindings)) => {
+            if bindings[..] != state.keymap[..] {
+                state.keymap = bindings.into();
+            }
+            retain_notices(state, |notice| notice.source != NoticeSource::Keymap);
+            Vec::new()
+        }
+        Msg::Keymap(Err(text)) => {
+            show_notice(state, NoticeSource::Keymap, text);
+            Vec::new()
         }
     }
 }
@@ -196,19 +231,19 @@ fn retain_notices(state: &mut State, keep: impl Fn(&Notice) -> bool) {
         .collect();
 }
 
-fn show_settings_error(state: &mut State, text: String) {
+fn show_notice(state: &mut State, source: NoticeSource, text: String) {
     let notice_id = NoticeId(state.next_notice_id);
     state.next_notice_id += 1;
 
     let mut notices: Vec<Notice> = state
         .notices
         .iter()
-        .filter(|notice| notice.source != NoticeSource::Settings)
+        .filter(|notice| notice.source != source)
         .cloned()
         .collect();
     notices.push(Notice {
         notice_id,
-        source: NoticeSource::Settings,
+        source,
         text: text.into(),
     });
     state.notices = notices.into();

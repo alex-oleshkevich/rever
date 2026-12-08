@@ -16,6 +16,9 @@ test:
 test-one crate test:
     cargo test -p {{crate}} {{test}}
 
+test-file crate file:
+    cargo test -p {{crate}} --test {{file}}
+
 lint-one crate:
     cargo clippy -p {{crate}} --all-targets -- -D warnings
 

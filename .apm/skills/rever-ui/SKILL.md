@@ -25,6 +25,11 @@ A visible change matches the mockup, or updates the mockup in the same change wi
 approval, checked in both themes. `PLAN.md`, `FEATURES.md` and the mockup never disagree. Editing
 and checking the mockup: [references/mockup.md](references/mockup.md).
 
+**Components before our own (user, 2026-12-08).** When gpui-kit, gpui-component or gpui-base
+has a component for a surface (palette, settings, menus, dialogs, lists), use it, even where it
+looks different from the mockup; that difference is accepted, not a defect. Build our own only
+where no component exists. The mockup still sets layout, tokens, labels and states.
+
 ## Quiet by placement
 
 Removing a label never removes a feature; the feature moves to its desktop place.

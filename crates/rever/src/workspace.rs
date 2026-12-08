@@ -1,10 +1,10 @@
 use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{
-    Action, App, AppContext as _, Bounds, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Render, SharedString, Styled as _, Subscription,
-    Task, Window, WindowBounds,
-    component::{IconName, ThemeMode, button::Button, h_flex, v_flex},
+    Action, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Subscription, Task, Window, WindowBounds,
+    component::{IconName, ThemeMode, button::Button, command::CommandState, h_flex, v_flex},
     div, point,
     prelude::FluentBuilder as _,
     px, size,
@@ -12,10 +12,15 @@ use gpui_kit::{
 use rever_core::{Core, Layout, PanelLayout, Settings, State, Theme, UiMsg, WindowLayout};
 use rever_ui::{
     Palette, Panel, Panels, PanelsChanged, Side, WorkbenchState, apply_theme, empty_state,
-    icon_button, notice_button, panel_head, panel_title, picker, status_bar, tab_button,
-    text_button, title_bar, window_controls, workbench,
+    icon_button, notice_button, palette_layer, panel_head, panel_title, picker, status_bar,
+    tab_button, text_button, title_bar, window_controls, workbench,
 };
 use tracing::info;
+
+use crate::{
+    commands::{self, Overlay},
+    keymap,
+};
 
 const MESSAGE_SECONDS: u64 = 4;
 const CHANGES_TAB: usize = 1;
@@ -30,22 +35,25 @@ const TERMINAL_HEAD_GAP: f32 = 2.;
 
 gpui_kit::actions!(
     rever,
-    [ToggleSidebar, ToggleAssistant, ToggleTerminal, ToggleZen]
+    [
+        ToggleSidebar,
+        ToggleAssistant,
+        ToggleTerminal,
+        ToggleZen,
+        OpenCommandPalette,
+        ShowKeyboardShortcuts,
+        ClosePalette
+    ]
 );
 
 pub fn bind_keys(cx: &mut App) {
-    let (sidebar, assistant, zen) = if cfg!(target_os = "macos") {
-        ("cmd-b", "cmd-r", "cmd-k z")
-    } else {
-        ("ctrl-b", "ctrl-r", "ctrl-k z")
-    };
+    keymap::init(cx);
+    keymap::bind(&[], true, cx);
+}
 
-    cx.bind_keys([
-        KeyBinding::new(sidebar, ToggleSidebar, Some("Workspace")),
-        KeyBinding::new(assistant, ToggleAssistant, Some("Workspace")),
-        KeyBinding::new("ctrl-`", ToggleTerminal, Some("Workspace")),
-        KeyBinding::new(zen, ToggleZen, Some("Workspace")),
-    ]);
+fn bind_keymap(core: &Core, state: &State, cx: &mut App) {
+    let rejected = keymap::bind(&state.keymap, state.settings.single_key_shortcuts, cx);
+    core.send(UiMsg::KeymapChecked(rejected));
 }
 
 pub fn apply_settings(settings: &Settings, cx: &mut App) {
@@ -114,6 +122,7 @@ pub struct Workspace {
     message: Option<SharedString>,
     message_task: Option<Task<()>>,
     window_layout: WindowLayout,
+    overlay: Option<Overlay>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -121,6 +130,7 @@ impl Workspace {
     pub fn new(core: Core, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut receiver = core.state();
         let state = receiver.borrow().clone();
+        bind_keymap(&core, &state, cx);
         let workbench = cx.new(|cx| {
             WorkbenchState::new(
                 Panels {
@@ -158,6 +168,7 @@ impl Workspace {
             cx.observe_window_activation(window, |this, window, _| {
                 if window.is_window_active() {
                     this.core.send(UiMsg::ReloadSettings);
+                    this.core.send(UiMsg::ReloadKeymap);
                 }
             }),
             cx.observe_window_bounds(window, |this, window, _| {
@@ -177,6 +188,7 @@ impl Workspace {
             message: None,
             message_task: None,
             window_layout: layout_from_bounds(window.window_bounds()),
+            overlay: None,
             _subscriptions: subscriptions,
         }
     }
@@ -185,7 +197,30 @@ impl Workspace {
         if !Arc::ptr_eq(&self.state.settings, &state.settings) {
             apply_settings(&state.settings, cx);
         }
+        if !Arc::ptr_eq(&self.state.keymap, &state.keymap)
+            || self.state.settings.single_key_shortcuts != state.settings.single_key_shortcuts
+        {
+            bind_keymap(&self.core, &state, cx);
+        }
         self.state = state;
+        cx.notify();
+    }
+
+    fn open(
+        &mut self,
+        overlay: fn(Entity<CommandState>) -> Overlay,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = cx.new(|cx| CommandState::new(window, cx));
+        state.focus_handle(cx).focus(window, cx);
+        self.overlay = Some(overlay(state));
+        cx.notify();
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay = None;
+        self.focus.focus(window, cx);
         cx.notify();
     }
 
@@ -361,6 +396,7 @@ impl Render for Workspace {
 
         v_flex()
             .size_full()
+            .relative()
             .text_base()
             .key_context("Workspace")
             .track_focus(&self.focus)
@@ -372,6 +408,13 @@ impl Render for Workspace {
                     .update(cx, |workbench, cx| workbench.toggle_zen(cx));
                 this.focus.focus(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
+                this.open(Overlay::Commands, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowKeyboardShortcuts, window, cx| {
+                this.open(Overlay::Shortcuts, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ClosePalette, window, cx| this.close(window, cx)))
             .child(title)
             .child(div().flex_1().min_h_0().child(workbench(
                 &self.workbench,
@@ -399,6 +442,32 @@ impl Render for Workspace {
                         .child(terminal)
                         .child(assistant),
                 )
+            })
+            .when_some(self.overlay.as_ref(), |root, overlay| {
+                let this = cx.entity().downgrade();
+                let overlay_id = overlay.state().entity_id();
+                let dismiss = this.clone();
+                let command =
+                    commands::view(overlay, window, cx).on_confirm(move |_, window, cx| {
+                        this.update(cx, |this, cx| {
+                            let current = this
+                                .overlay
+                                .as_ref()
+                                .map(|overlay| overlay.state().entity_id());
+                            if current == Some(overlay_id) {
+                                this.close(window, cx);
+                            }
+                        })
+                        .ok();
+                    });
+
+                root.child(palette_layer(
+                    command,
+                    move |window, cx| {
+                        dismiss.update(cx, |this, cx| this.close(window, cx)).ok();
+                    },
+                    cx,
+                ))
             })
     }
 }

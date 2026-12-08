@@ -67,7 +67,7 @@ fn set(document: &mut DocumentMut, key: &str, mut value: Value) {
     document[key] = value.into();
 }
 
-fn line_of(text: &str, span: Option<Range<usize>>) -> usize {
+pub(crate) fn line_of(text: &str, span: Option<Range<usize>>) -> usize {
     1 + span.map_or(0, |span| {
         text.bytes()
             .take(span.start)

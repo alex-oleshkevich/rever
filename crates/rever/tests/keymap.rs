@@ -1,0 +1,215 @@
+use gpui_kit::component::menu::ShowContextMenu;
+use gpui_kit::{Action, App, TestAppContext};
+use rever::keymap::bind;
+use rever::workspace::{
+    ClosePalette, OpenCommandPalette, ShowKeyboardShortcuts, ToggleAssistant, ToggleSidebar,
+    ToggleTerminal, ToggleZen, bind_keys,
+};
+use rever_core::Binding;
+use rever_ui::key_text;
+
+fn binding(context: &str, keystrokes: &str, action: &str) -> Binding {
+    Binding {
+        context: context.into(),
+        keystrokes: keystrokes.into(),
+        action: action.into(),
+    }
+}
+
+fn bound(action: &dyn Action, cx: &App) -> usize {
+    cx.key_bindings()
+        .borrow()
+        .bindings_for_action(action)
+        .count()
+}
+
+fn text(action: &dyn Action, cx: &App) -> Option<String> {
+    key_text(action, cx).map(|text| text.to_string())
+}
+
+fn start(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+}
+
+// GIVEN gpui_kit is initialized
+// WHEN bind_keys is called
+// THEN each of ToggleSidebar, ToggleAssistant, ToggleTerminal, ToggleZen, OpenCommandPalette,
+// ShowKeyboardShortcuts and ClosePalette has a key binding
+#[gpui_kit::test]
+fn defaults_bind_cleanly(cx: &mut TestAppContext) {
+    start(cx);
+
+    cx.update(|cx| {
+        assert!(bound(&ToggleSidebar, cx) > 0);
+        assert!(bound(&ToggleAssistant, cx) > 0);
+        assert!(bound(&ToggleTerminal, cx) > 0);
+        assert!(bound(&ToggleZen, cx) > 0);
+        assert!(bound(&OpenCommandPalette, cx) > 0);
+        assert!(bound(&ShowKeyboardShortcuts, cx) > 0);
+        assert!(bound(&ClosePalette, cx) > 0);
+    });
+}
+
+// GIVEN gpui_kit is initialized and bind_keys has run
+// WHEN bind(&[], true, cx) is called twice
+// THEN the number of key bindings is the same after both calls
+// AND gpui_kit's ShowContextMenu still has a binding
+#[gpui_kit::test]
+fn rebinding_keeps_component_keys(cx: &mut TestAppContext) {
+    start(cx);
+
+    let first = cx.update(|cx| {
+        bind(&[], true, cx);
+        cx.key_bindings().borrow().bindings().len()
+    });
+    let second = cx.update(|cx| {
+        bind(&[], true, cx);
+        cx.key_bindings().borrow().bindings().len()
+    });
+
+    assert_eq!(first, second);
+    cx.update(|cx| assert!(bound(&ShowContextMenu, cx) > 0));
+}
+
+// GIVEN gpui_kit is initialized and bind_keys has run
+// WHEN bind is called with the user entry ("Workspace", "ctrl-alt-b", "rever::ToggleSidebar")
+// THEN it returns None
+// AND key_text(&ToggleSidebar) is Some("Ctrl-Alt-B")
+#[gpui_kit::test]
+fn user_binding_wins(cx: &mut TestAppContext) {
+    start(cx);
+
+    cx.update(|cx| {
+        let user = [binding("Workspace", "ctrl-alt-b", "rever::ToggleSidebar")];
+
+        assert_eq!(bind(&user, true, cx), None);
+        assert_eq!(text(&ToggleSidebar, cx), Some("Ctrl-Alt-B".into()));
+    });
+}
+
+// GIVEN gpui_kit is initialized and bind_keys has run
+// WHEN bind is called with the user entry ("Workspace", "ctrl-`", "zed::NoAction")
+// THEN key_text(&ToggleTerminal) is None
+#[gpui_kit::test]
+fn no_action_unbinds_a_default(cx: &mut TestAppContext) {
+    start(cx);
+
+    cx.update(|cx| {
+        let user = [binding("Workspace", "ctrl-`", "zed::NoAction")];
+
+        bind(&user, true, cx);
+
+        assert_eq!(text(&ToggleTerminal, cx), None);
+    });
+}
+
+// GIVEN gpui_kit is initialized and bind_keys has run
+// WHEN bind(&[], false, cx) is called
+// THEN key_text(&ShowKeyboardShortcuts) is None
+// AND key_text(&ClosePalette) is Some("Esc")
+// WHEN bind(&[], true, cx) is called
+// THEN key_text(&ShowKeyboardShortcuts) is Some("?")
+#[gpui_kit::test]
+fn single_keys_off_drops_question_mark(cx: &mut TestAppContext) {
+    start(cx);
+
+    cx.update(|cx| {
+        bind(&[], false, cx);
+
+        assert_eq!(text(&ShowKeyboardShortcuts, cx), None);
+        assert_eq!(text(&ClosePalette, cx), Some("Esc".into()));
+
+        bind(&[], true, cx);
+
+        assert_eq!(text(&ShowKeyboardShortcuts, cx), Some("?".into()));
+    });
+}
+
+// GIVEN gpui_kit is initialized and bind_keys has run
+// AND the user entry ("Workspace", "t", "rever::ToggleTerminal")
+// WHEN bind is called with it and single_key_shortcuts false
+// THEN key_text(&ToggleTerminal) is Some("Ctrl-`")
+// WHEN bind is called with it and single_key_shortcuts true
+// THEN key_text(&ToggleTerminal) is Some("T")
+#[gpui_kit::test]
+fn single_keys_off_drops_user_single_keys(cx: &mut TestAppContext) {
+    start(cx);
+
+    cx.update(|cx| {
+        let user = [binding("Workspace", "t", "rever::ToggleTerminal")];
+
+        bind(&user, false, cx);
+
+        assert_eq!(text(&ToggleTerminal, cx), Some("Ctrl-`".into()));
+
+        bind(&user, true, cx);
+
+        assert_eq!(text(&ToggleTerminal, cx), Some("T".into()));
+    });
+}
+
+// GIVEN gpui_kit is initialized and bind_keys has run
+// WHEN bind is called with ("Workspace", "ctrl-alt-n", "rever::Nope")
+// AND ("Workspace", "ctrl-alt-t", "rever::ToggleTerminal")
+// THEN it returns Some("keymap.toml: unknown action \"rever::Nope\"")
+// AND key_text(&ToggleTerminal) is Some("Ctrl-Alt-T")
+#[gpui_kit::test]
+fn unknown_action_is_reported_and_skipped(cx: &mut TestAppContext) {
+    start(cx);
+
+    cx.update(|cx| {
+        let user = [
+            binding("Workspace", "ctrl-alt-n", "rever::Nope"),
+            binding("Workspace", "ctrl-alt-t", "rever::ToggleTerminal"),
+        ];
+
+        let notice = bind(&user, true, cx);
+
+        assert_eq!(
+            notice,
+            Some("keymap.toml: unknown action \"rever::Nope\"".into())
+        );
+        assert_eq!(text(&ToggleTerminal, cx), Some("Ctrl-Alt-T".into()));
+    });
+}
+
+// GIVEN gpui_kit is initialized and bind_keys has run
+// WHEN bind is called with ("Workspace", "ctrl-b-c", "rever::ToggleTerminal")
+// THEN it returns Some("keymap.toml: invalid keystroke \"ctrl-b-c\"")
+#[gpui_kit::test]
+fn invalid_keystroke_is_reported(cx: &mut TestAppContext) {
+    start(cx);
+
+    cx.update(|cx| {
+        let user = [binding("Workspace", "ctrl-b-c", "rever::ToggleTerminal")];
+
+        assert_eq!(
+            bind(&user, true, cx),
+            Some("keymap.toml: invalid keystroke \"ctrl-b-c\"".into())
+        );
+    });
+}
+
+// GIVEN gpui_kit is initialized and bind_keys has run
+// WHEN bind is called with ("Workspace &&", "ctrl-alt-t", "rever::ToggleTerminal")
+// THEN it returns Some("keymap.toml: invalid context \"Workspace &&\"")
+#[gpui_kit::test]
+fn invalid_context_is_reported(cx: &mut TestAppContext) {
+    start(cx);
+
+    cx.update(|cx| {
+        let user = [binding(
+            "Workspace &&",
+            "ctrl-alt-t",
+            "rever::ToggleTerminal",
+        )];
+
+        assert_eq!(
+            bind(&user, true, cx),
+            Some("keymap.toml: invalid context \"Workspace &&\"".into())
+        );
+    });
+}
