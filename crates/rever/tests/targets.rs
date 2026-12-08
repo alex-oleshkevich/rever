@@ -83,7 +83,7 @@ fn target_label_table() {
 // GIVEN a state with one Ready project named "~/r" that is the active project
 // WHEN project_sections is called
 // THEN the first section holds the item "~/r" with detail "local", current
-// AND the second section holds "Open folder…", "Open forge repository…" and "Add ssh remote…", each without detail and not current
+// AND the second section holds "Open folder…" and "Add ssh remote…", each without detail and not current
 // WHEN the state has no projects
 // THEN the first section is empty
 #[test]
@@ -99,11 +99,7 @@ fn project_sections_list_projects_then_actions() {
     }]
     .into();
     state.active_project_id = Some(ProjectId(0));
-    let actions = vec![
-        action("Open folder…"),
-        action("Open forge repository…"),
-        action("Add ssh remote…"),
-    ];
+    let actions = vec![action("Open folder…"), action("Add ssh remote…")];
 
     assert_eq!(
         project_sections(&state),

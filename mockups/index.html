@@ -455,16 +455,16 @@ select.field { cursor: default; }
 
 <script>
 const PROJECTS = [
-  { id: "api", name: "acme/api", host: "gitlab.com", kind: "forge" },
-  { id: "web", name: "acme/web", host: "github.com", kind: "forge" },
-  { id: "cli", name: "acme/cli", host: "codeberg.org", kind: "forge" },
+  { id: "api", name: "~/src/api", host: "local", kind: "local", forge: "gitlab.com" },
+  { id: "web", name: "~/src/web", host: "local", kind: "local", forge: "github.com" },
+  { id: "cli", name: "~/src/cli", host: "local", kind: "local", forge: "codeberg.org" },
   { id: "devbox", name: "devbox:~/work/api", host: "ssh", kind: "ssh" },
   { id: "rever", name: "~/projects/rever", host: "local", kind: "local" },
 ];
 const MRS = [
-  { id: "482", label: "!482 Fix token refresh race", group: "Review requested" },
-  { id: "479", label: "!479 Add rate limiter metrics", group: "Review requested" },
-  { id: "471", label: "!471 Drop legacy session store", group: "Mine" },
+  { id: "482", mr: true, label: "!482 Fix token refresh race", group: "Review requested" },
+  { id: "479", mr: true, label: "!479 Add rate limiter metrics", group: "Review requested" },
+  { id: "471", mr: true, label: "!471 Drop legacy session store", group: "Mine" },
 ];
 const BRANCHES = [
   { id: "wt", label: "Uncommitted changes" },
@@ -685,7 +685,8 @@ const S = {
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const icon = (n) => `<svg class="icon"><use href="#i-${n}"/></svg>`;
-const isMr = () => S.project.kind === "forge";
+const isMr = () => !!S.target.mr;
+const targets = () => S.project.forge ? [...MRS, ...BRANCHES.map((b) => ({ ...b, group: "Local" }))] : BRANCHES;
 const FRESH = COMMITS.filter((c) => c.fresh).map((c) => c.sha);
 const sinceOnly = () => S.commits.size === FRESH.length && FRESH.every((s) => S.commits.has(s));
 const visible = () => FILES.map((f, i) => i).filter((i) => (!sinceOnly() || FILES[i].fresh) && !(S.hideViewed && S.viewed.has(i)));
@@ -993,7 +994,7 @@ function renderDiff() {
 }
 
 function emptyState() {
-  const [text, acts] = S.empty === "first" ? ["Open a project", [["Open folder…", openFolder], ["Open forge repository…", () => addForgeRepo($("projectPicker"))], ["Add ssh remote…", () => openSettings({ scope: "user", page: "remotes" })]]]
+  const [text, acts] = S.empty === "first" ? ["Open a project", [["Open folder…", openFolder], ["Add ssh remote…", () => openSettings({ scope: "user", page: "remotes" })]]]
     : S.empty === "clean" && S.ws ? ["No changes with whitespace hidden", []]
     : S.empty === "clean" ? ["No uncommitted changes", [["Pick a branch", () => $("targetPicker").click()]]]
     : S.hideViewed ? ["Every file is viewed", [["Show viewed files", () => setHideViewed(false)]]]
@@ -1001,22 +1002,7 @@ function emptyState() {
   $("diff").innerHTML = `<div class="empty"><div class="box"><span>${text}</span>${acts.map((a, i) => `<button class="tb" data-empty="${i}">${a[0]}</button>`).join("")}</div></div>`;
   $("diff").querySelectorAll("[data-empty]").forEach((b) => b.onclick = acts[+b.dataset.empty][1]);
 }
-function openFolder() { S.empty = null; S.project = PROJECTS.find((p) => p.kind === "local"); S.target = BRANCHES[1]; S.active = 0; renderAll(); say("Opened ~/projects/rever"); }
-function addForgeRepo(anchor) {
-  popup(anchor, `<input class="filter" placeholder="owner/repo or MR URL" aria-label="Forge repository or MR URL" spellcheck="false">` + [...new Set(ACCOUNTS.map((a) => a.url))].map((h) => `<button class="opt" data-host="${esc(h)}"><span class="title">on ${esc(h)}</span></button>`).join(""),
-    (p) => {
-      const f = p.querySelector(".filter");
-      const open = (host) => {
-        let v = f.value.trim(); if (!v) return f.focus();
-        try { const u = new URL(v); host = u.host; v = u.pathname.split("/").filter(Boolean).slice(0, 2).join("/"); } catch {}
-        const proj = { id: "f" + PROJECTS.length, name: v, host, kind: "forge" };
-        PROJECTS.splice(PROJECTS.findIndex((x) => x.kind !== "forge"), 0, proj);
-        S.empty = null; S.project = proj; S.target = MRS[0]; S.active = -1; closePop(); renderAll();
-      };
-      p.querySelectorAll("[data-host]").forEach((b) => b.onclick = () => open(b.dataset.host));
-      f.onkeydown = (e) => { if (e.key === "Enter") open(ACCOUNTS[0].url); };
-    });
-}
+function openFolder() { S.empty = null; S.project = PROJECTS.find((p) => p.id === "rever"); S.target = BRANCHES[1]; S.active = 0; renderAll(); say("Opened ~/projects/rever"); }
 function codeCut(fi, hi, x, lang, w) {
   return code(x.t, lang, w);
 }
@@ -1158,7 +1144,7 @@ function postTo(t, body, composer) {
     renderDiff();
   }, 700);
 }
-const host = () => S.project.kind === "ssh" ? "devbox" : S.project.kind === "forge" ? S.project.host : "git";
+const host = () => S.project.forge ?? (S.project.kind === "ssh" ? "devbox" : "git");
 function notify(n) { const i = S.notices.findIndex((x) => x.key === n.key); i < 0 ? S.notices.push(n) : S.notices[i] = n; renderNotices(); }
 function clearNotice(key) { S.notices = S.notices.filter((x) => x.key !== key); renderNotices(); }
 function renderNotices() {
@@ -1181,13 +1167,13 @@ function headMoves() {
   renderLeft();
 }
 function toggleOffline() {
-  if (S.project.kind === "local") return say("A local repository is never offline");
+  if (!S.project.forge && S.project.kind === "local") return say("A local repository is never offline");
   S.offline = !S.offline;
   if (S.offline) return notify({ key: "offline", text: `${host()} offline, retrying`, tip: "The last snapshot stays readable and drafts keep working" });
   clearNotice("offline");
 }
 function refreshReview() {
-  if (S.project.kind === "local") return say("Refreshed");
+  if (!S.project.forge && S.project.kind === "local") return say("Refreshed");
   notify({ key: "refresh", spin: true, text: `Refreshing from ${host()}` });
   setTimeout(() => { clearNotice("refresh"); say("Up to date"); }, 900);
 }
@@ -1356,7 +1342,7 @@ function renderAll() { renderTitle(); renderToolbar(); renderLeft(); renderDiff(
 
 const TERMS = [
   { id: 1, title: "~/src/api", cwd: "~/src/api", input: "", lines: [
-    `<span class="a-b">~</span> $ cd src/api && cargo test refresh`,
+    `<span class="a-b">~/src/api</span> $ cargo test refresh`,
     `<span class="a-g a-bo">   Compiling</span> api v0.14.2 (/home/dev/src/api)`,
     `<span class="a-g a-bo">    Finished</span> \`test\` profile [unoptimized + debuginfo] target(s) in 4.12s`,
     `<span class="a-g a-bo">     Running</span> unittests src/lib.rs (target/debug/deps/api-3f9c2a1b)`, "",
@@ -1365,10 +1351,10 @@ const TERMS = [
     `test auth::refresh::tests::refreshes_before_expiry ... <span class="a-g">ok</span>`,
     `test auth::refresh::tests::concurrent_callers_share_one_refresh ... <span class="a-g">ok</span>`, "",
     `test result: <span class="a-g">ok</span>. 3 passed; 0 failed; 0 ignored; finished in 0.31s`, ""] },
-  { id: 2, title: "~", cwd: "~", input: "", lines: [] },
+  { id: 2, title: "~/src/api", cwd: "~/src/api", input: "", lines: [] },
 ];
 let nextTerm = 3;
-const termCwd = () => S.project.kind === "local" ? S.project.name : S.project.kind === "ssh" ? "~/work/api" : "~";
+const termCwd = () => S.project.kind === "local" ? S.project.name : "~/work/api";
 const termHost = () => S.project.kind === "ssh" ? `<span class="a-m">devbox</span> ` : "";
 const promptHtml = (t) => `${t.host || ""}<span class="a-b">${esc(t.cwd)}</span> $ `;
 function curTerm() { return TERMS.find((t) => t.id === S.termActive) || TERMS[0]; }
@@ -1462,21 +1448,21 @@ document.addEventListener("mousedown", (e) => { if (pop && !pop.contains(e.targe
 
 $("projectPicker").onclick = (e) => popup(e.currentTarget,
   `<input class="filter" aria-label="Find project">` + PROJECTS.map((p) => `<button class="opt ${p === S.project ? "current" : ""}" data-p="${p.id}"><span class="title">${esc(p.name)}</span><span class="k">${esc(p.host)}</span></button>`).join("") +
-  `<hr><button class="opt" data-add="folder"><span class="title">Open folder…</span></button><button class="opt" data-add="forge"><span class="title">Open forge repository…</span></button><button class="opt" data-add="ssh"><span class="title">Add ssh remote…</span></button>`,
+  `<hr><button class="opt" data-add="folder"><span class="title">Open folder…</span></button><button class="opt" data-add="ssh"><span class="title">Add ssh remote…</span></button>`,
   (p) => {
     filterList(p);
     p.querySelectorAll("[data-p]").forEach((b) => b.onclick = () => {
       S.project = PROJECTS.find((x) => x.id === b.dataset.p); S.empty = null;
-      S.target = isMr() ? MRS[0] : BRANCHES[1]; S.composer = null; S.active = isMr() ? -1 : 0;
+      S.target = S.project.forge ? MRS[0] : BRANCHES[1]; S.composer = null; S.active = isMr() ? -1 : 0;
       S.commits = new Set(COMMITS.map((c) => c.sha)); closePop(); renderAll();
     });
-    const add = { folder: () => { closePop(); openFolder(); }, forge: () => { const a = $("projectPicker"); closePop(); addForgeRepo(a); }, ssh: () => { closePop(); openSettings({ scope: "user", page: "remotes" }); } };
+    const add = { folder: () => { closePop(); openFolder(); }, ssh: () => { closePop(); openSettings({ scope: "user", page: "remotes" }); } };
     p.querySelectorAll("[data-add]").forEach((b) => b.onclick = add[b.dataset.add]);
   });
 
 $("targetPicker").onclick = (e) => popup(e.currentTarget,
-  `<input class="filter" aria-label="Find">` + (isMr() ? MRS : BRANCHES).map((t, i, a) => `${t.group && t.group !== a[i - 1]?.group ? `<div class="group">${t.group}</div>` : ""}<button class="opt ${t.id === S.target.id ? "current" : ""}" data-t="${t.id}"><span class="title">${esc(t.label)}</span></button>`).join(""),
-  (p) => { filterList(p); p.querySelectorAll("[data-t]").forEach((b) => b.onclick = () => { S.target = (isMr() ? MRS : BRANCHES).find((t) => t.id === b.dataset.t); S.empty = null; closePop(); renderTitle(); renderDiff(); }); });
+  `<input class="filter" aria-label="Find">` + targets().map((t, i, a) => `${t.group && t.group !== a[i - 1]?.group ? `<div class="group">${t.group}</div>` : ""}<button class="opt ${t.id === S.target.id ? "current" : ""}" data-t="${t.id}"><span class="title">${esc(t.label)}</span></button>`).join(""),
+  (p) => { filterList(p); p.querySelectorAll("[data-t]").forEach((b) => b.onclick = () => { S.target = targets().find((t) => t.id === b.dataset.t); S.empty = null; S.composer = null; S.active = isMr() ? -1 : 0; closePop(); renderAll(); }); });
 function optLabel(o) { const x = o.options.find(([v]) => v === o.value), l = x ? x[2] ?? x[1] : o.value; return o.cat === "thought_level" ? `Effort: ${l}` : l; }
 function newChat() { S.transcript = []; S.token++; S.busy = false; renderChat(); }
 function renderCbar() {
@@ -1587,7 +1573,6 @@ const ACTIONS = () => [
   ["Show files as tree or list", "", () => { S.tree = !S.tree; renderLeft(); }],
   ["New assistant conversation", "", newChat],
   ["Refresh the review", "Ctrl-Shift-R", refreshReview],
-  ["Clear cache", "", () => say("Cleared the MR caches")],
   ["Open log", "", () => say("Opened ~/.local/state/rever/rever.2026-12-07.log")],
   [isMr() ? "Submit review" : "Export review", "", () => $("submitBtn").click()],
   ["Open folder…", "", openFolder],
@@ -1598,7 +1583,6 @@ const ACTIONS = () => [
   [S.offline ? "Mockup: go online" : "Mockup: go offline", "", toggleOffline],
   ["Mockup: token rejected", "", () => notify({ key: "auth", err: true, text: `${host()} rejected the token`, tip: "Open Accounts", act: () => { clearNotice("auth"); openSettings({ scope: "user", page: "accounts" }); } })],
   ["Mockup: rate limited", "", rateLimited],
-  ["Mockup: partial clone refused", "", () => notify({ key: "clone", spin: true, text: `${host()} refused a partial clone, fetching everything` })],
   ["Mockup: GitHub pending review", "", () => notify({ key: "pending", text: "A pending review on GitHub has 2 comments", act: (e) => menu(e, [["Include its comments", "", () => { clearNotice("pending"); S.drafts.push({ id: S.nextDraft++, file: 0, hunk: 0, start: 4, end: 4, body: "Is tokio already a direct dependency?", sugg: null }, { id: S.nextDraft++, file: null, general: true, body: "Looks good once the timeout is configurable.", sugg: null }); renderDiff(); renderTitle(); }], ["Discard it", "", () => clearNotice("pending")]]) })],
   ["Mockup: ssh host key unknown", "", () => notify({ key: "hostkey", err: true, text: "devbox: unknown host key", tip: "Connect once with ssh devbox in a terminal to trust the host key", act: () => { clearNotice("hostkey"); newTerm(); curTerm().input = "ssh devbox"; renderTerm(); } })],
   ["Mockup: review loading", "", loadReview],
@@ -1608,7 +1592,7 @@ const ACTIONS = () => [
   ["Mockup: agent asks to run a command", "", agentAsks],
   ["Mockup: git missing", "", () => { $("blocker").hidden = false; $("retryGit").focus(); }],
   ["Mockup: first launch", "", () => { S.empty = "first"; S.term = false; S.right = false; applyPanels(); renderTitle(); renderDiff(); }],
-  ["Mockup: no uncommitted changes", "", () => { S.project = PROJECTS.find((p) => p.kind === "local"); S.target = BRANCHES[0]; S.empty = "clean"; renderAll(); }],
+  ["Mockup: no uncommitted changes", "", () => { S.project = PROJECTS.find((p) => p.id === "rever"); S.target = BRANCHES[0]; S.empty = "clean"; renderAll(); }],
   [OVERVIEW.state ? "Mockup: MR open again" : "Mockup: MR merged", "", () => { OVERVIEW.state = OVERVIEW.state ? null : "Merged"; if (OVERVIEW.state) S.verdict = "Commented"; renderDiff(); }],
 ];
 let palItems = [], palHl = 0, palMode = "";

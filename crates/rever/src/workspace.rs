@@ -545,13 +545,10 @@ impl Workspace {
         let Some(project) = active_project(&self.state) else {
             let open_folder = text_button("open-folder", "Open folder…", cx)
                 .on_click(cx.listener(|this, _, _, cx| this.open_folder(cx)));
-            let open_forge =
-                self.unavailable(text_button("open-forge", "Open forge repository…", cx), cx);
             let add_ssh = self.unavailable(text_button("add-ssh", "Add ssh remote…", cx), cx);
 
             return empty_state("Open a project", cx)
                 .child(open_folder.mt(px(EMPTY_BUTTON_MARGIN)))
-                .child(open_forge.mt(px(EMPTY_BUTTON_MARGIN)))
                 .child(add_ssh.mt(px(EMPTY_BUTTON_MARGIN)))
                 .into_any_element();
         };

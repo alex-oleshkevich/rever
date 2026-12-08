@@ -30,7 +30,7 @@ Status: design approved for planning. Reviewed by Gemini 4 Neon twice on 2026-12
 1. **Sources**
    - A local repository.
    - A repository on a remote host over ssh.
-   - A forge repository with no local checkout, read through a managed cache (§5). You add one from the project picker: type `owner/repo` and pick the account it lives on, or paste an MR URL, whose host picks the account.
+   - A project is a repository folder you open, as in Zed. Its MRs come from the forge its remote points to, through the account for that host.
 2. **Targets**
    - Uncommitted changes: the working tree compared with HEAD, untracked files included as added files. A repository with no commits yet compares with the empty tree. Local or over ssh.
    - A branch (base…head).
@@ -98,11 +98,11 @@ Status: design approved for planning. Reviewed by Gemini 4 Neon twice on 2026-12
     - A GUI editor (`$VISUAL`, else Zed when installed) starts directly. A terminal editor (`$EDITOR` set to vim, Neovim, Helix, nano, micro, Kakoune or `emacs -nw`) opens in a new terminal tab; for an ssh source that tab runs the host's `$EDITOR` there.
 16. **Terminal panel**
     - A panel under the diff with tabs, one shell per tab, as many as you open. A tab's title comes from the shell (its OSC title), else the shell's name; a tab closes when its shell exits.
-    - A new tab starts in the project: your checkout for a local source; for an ssh source an interactive `ssh -t <host>` that changes to the repo path and starts the login shell (the one ssh call without `BatchMode`, so password and 2FA prompts work); your home directory for a forge-only source, since the MR cache is rever's.
+    - A new tab starts in the project: your checkout for a local source; for an ssh source an interactive `ssh -t <host>` that changes to the repo path and starts the login shell (the one ssh call without `BatchMode`, so password and 2FA prompts work).
     - Scrollback of 10,000 lines, selection, copy and paste with bracketed paste, mouse reporting, and the code font and theme colors.
     - While a terminal has focus every key goes to the shell, `Esc` and `Ctrl-R`, `Ctrl-B`, `Ctrl-P` included, except Ctrl-Shift chords, ``Ctrl-` `` and `Ctrl-,`. Copy and paste are `Ctrl-Shift-C` / `Ctrl-Shift-V` (`Cmd-C` / `Cmd-V` on macOS, where no Cmd chord reaches the shell). ``Ctrl-` `` focuses an open but unfocused terminal before it hides the panel.
     - Tabs live as long as the window; they are not restored after a restart.
-    - Commands you type are yours: rever itself still never writes to your repositories (D8), and the assistant can neither see nor type into the terminal.
+    - Commands you type are yours: rever itself writes to your repositories only to check out an MR (D30), and the assistant can neither see nor type into the terminal.
 
 ### Cut from v1
 
@@ -151,7 +151,7 @@ The app looks and behaves like a native desktop app, Zed-style. Design rules are
 
 | Region | Contents |
 |---|---|
-| Title bar | Project picker (forges, ssh remotes, local repos, then Open folder…, Open forge repository… and Add ssh remote…), target picker (MRs, or for non-MR sources "Uncommitted changes" and branches), Submit review (Export review for non-MR targets), settings, window controls |
+| Title bar | Project picker (ssh remotes and local repos, then Open folder… and Add ssh remote…), target picker (the repository's MRs when its remote is on a forge with an account, then a "Local" group with "Uncommitted changes" and branches), Submit review (Export review for non-MR targets), settings, window controls |
 | Sidebar | Three views: **Explorer** (the whole repository; changed files are colored, and an unchanged file opens read-only in a plain file view), **Changes** (the changed files as a tree, with the MR Overview at the top), **History** (pushes, then commits; checking two pushes compares them, checking commits sets the range, and commits new since your last review carry a dot) |
 | Diff header | +/− totals and the Unified / Split switch |
 | Diff view | Overview, then the files. File headers are sticky and collapsible, with a viewed toggle. Hovering a line inside a hunk shows a + in the gutter that opens the composer for that line, or for the selection if the line is in it. Threads, drafts and the composer are inline blocks under their lines |
@@ -174,7 +174,7 @@ Each has one line and one action, nothing else. `rever <folder>` opens that fold
 
 | State | Diff view shows |
 |---|---|
-| First launch, no projects | "Open a project" with Open folder…, Open forge repository… and Add ssh remote… |
+| First launch, no projects | "Open a project" with Open folder… and Add ssh remote… |
 | No uncommitted changes | "No uncommitted changes" with Pick a branch |
 | An MR with no changed files | "No changed files" |
 | Every file hidden as viewed | "Every file is viewed" with Show viewed files |
@@ -274,24 +274,22 @@ flowchart LR
 
 ## 5. Git and sources
 
-### Rever never writes to your repositories
+### Rever writes to your repositories only to check out an MR
 
 | Target | Where git runs |
 |---|---|
 | Uncommitted changes, branch, commit, range | Your checkout (local or over ssh), with read-only commands only |
-| MR / PR | A managed bare cache at `<cache>/rever/<host>/<owner>/<repo>.git`. If you have a local checkout of the same repository, the cache borrows its objects through `objects/info/alternates`, so nothing is downloaded twice |
+| MR / PR | A detached worktree of the MR head, checked out from the project's repository (on this computer or over ssh) and diffed like a branch (D30) |
 
-- **Versions:** git on this computer must be 2.40 or newer, for `check-attr --source` and `merge-tree --write-tree` in the cache. A remote host needs 2.30 or newer.
+- **Versions:** git on this computer must be 2.40 or newer, for `merge-tree --write-tree`. A remote host needs 2.30 or newer.
 - **Local sources** run `git` directly, several calls in parallel; nothing goes through a shell, so Windows needs no POSIX `sh`.
 - **Trust:** opening a folder trusts its `.git`: git runs the clean filters its config names (LFS, git-crypt) on `status` and `diff`, as any shell prompt or editor showing git status does. rever turns off external diff, textconv, fsmonitor and signature checks. Clone a repository from an untrusted archive with `git clone --no-local` first.
 - **Untracked files** come from `git status --porcelain=v2` and are diffed with `git diff --no-index` against an empty file. A repository with no commits diffs against git's empty tree.
-- **Generated files:** `git check-attr -z --stdin linguist-generated gitlab-generated`, with `--source=<head>` in the bare cache.
-- **Alternates:** before git runs in the cache, rever checks that the borrowed checkout still exists; if it moved or was deleted, rever drops the entry and fetches what is missing.
-- **Cleanup:** "Clear cache" in the palette deletes the managed caches. Rever's detached worktrees are removed when their review closes.
+- **Generated files:** `git check-attr -z --stdin linguist-generated gitlab-generated`.
 
 ### Where the picker lists come from
 
-**MR picker** (forge projects). The list is cached and shows immediately, then refreshes in the background each time the picker opens. Sections run in order: review requested from you, yours, then all other open MRs with the most recently updated first. Typing filters by title, number or author. Typing `#123`, `!123` or pasting an MR URL opens that MR even if it is closed or merged.
+**MR picker** (projects whose remote is on a forge). The list is cached and shows immediately, then refreshes in the background each time the picker opens. Sections run in order: review requested from you, yours, then all other open MRs with the most recently updated first. Typing filters by title, number or author. Typing `#123`, `!123` or pasting an MR URL opens that MR even if it is closed or merged.
 
 | Forge | Calls |
 |---|---|
@@ -303,21 +301,21 @@ flowchart LR
 - `git status --porcelain=v2` decides whether "Uncommitted changes" appears at the top.
 - `git for-each-ref --sort=-committerdate refs/heads refs/remotes` lists local branches, then remote-tracking branches that have no local branch.
 - The base defaults to the upstream's default branch (`refs/remotes/origin/HEAD`, else `main` or `master`). "Compare against…" in the palette and on right-click changes it. The diff is `merge-base(base, branch)..branch`.
-- Remote-tracking branches are as fresh as your last `git fetch`. Rever doesn't fetch into your repository; "Fetch" in the palette runs `git fetch` in the managed cache and lists the remote's branches from there, marked by remote name.
+- Remote-tracking branches are as fresh as your last `git fetch`.
 
 ### MR heads are git refs
 
-- The cache fetches both the target branch and the MR head:
+- **Opening an MR checks it out** into a detached worktree under rever's cache directory on the machine that holds the repository (`<cache>/rever/worktrees/<repo>/<N>`), and the diff runs there like any branch diff (D30):
+  - In the project's repository: `git fetch --no-tags <remote> +<MR head ref>:refs/rever/mr/<N>/head +refs/heads/<target>:refs/rever/mr/<N>/base`, then `git worktree add --detach <path> refs/rever/mr/<N>/head`. rever writes only those refs, the worktree entry and the fetched objects: never your branches, index, working tree or config.
 
   | Forge | MR head ref |
   |---|---|
   | GitHub, Forgejo, Gitea | `refs/pull/N/head` |
   | GitLab | `refs/merge-requests/N/head` |
 
-- The cache is a partial clone (`--filter=blob:none`). git fetches the missing blobs in one batch per diff command.
-- If the server refuses filters, rever falls back to a full clone.
+- **Hooks never run:** every checkout runs with `-c core.hooksPath=<an empty directory>`, since a repository can point its hooks into its own tree (husky) and an MR would then run its code on checkout.
+- **Closing the review** runs `git worktree remove --force` and deletes `refs/rever/mr/<N>/*`; reopening checks it out again.
 - **Auth:** git reads the token through `GIT_ASKPASS` pointing at `rever-cli askpass`, which gets the token from an environment variable. The token never appears in argv or in git config.
-- **For the assistant:** when you start the assistant on a forge-only MR, rever checks out a detached worktree from the cache, so the agent gets a real file tree (§7). Opening an MR never does this, so the partial clone stays partial.
 
 ### The base SHA must match the forge exactly
 
@@ -431,7 +429,7 @@ ACP agents advertise their own options; rever doesn't hard-code model lists.
 - **Agents spawned locally also get rever's MCP server:**
   - Tools: `get_review`, `get_diff(path?)`, `read_file(rev, path)`, `list_threads`.
   - Transport: the session config lists `rever-cli mcp --port <port>` as a stdio MCP server, which every ACP agent must support. The bridge connects to the core's MCP server on `127.0.0.1` and presents the session token, which is passed in that MCP server's `env`, never in argv.
-- **The agent's cwd** is your checkout, the detached cache worktree for forge-only MRs, or, for remote agents, the repo path on the server.
+- **The agent's cwd** is your checkout, the MR's worktree, or, for remote agents, the repo path on the server.
 
 ### The assistant can't change anything
 
@@ -521,8 +519,6 @@ Memory: ≤ 150 MB idle on a typical MR (a guess until measured), ≤ 1 GB on th
 | GitLab: no `diff_refs` yet, or the fork's branch is gone | The review shows "Couldn't load" with the forge's reason and Retry |
 | The head moves during a review | The status bar says so and History marks the new commits. Drafts are re-anchored, and unmappable drafts are marked outdated (§5) |
 | Force push breaks "since last review" | The last reviewed head is no longer an ancestor, so rever shows the full diff and the status bar says the history was rewritten |
-| Partial clone refused by the server | Rever falls back to a full clone, and the status bar notes it |
-| The cache's borrowed checkout moved or was deleted | Rever drops the alternates entry and fetches what is missing (§5) |
 | Comment now or reply now fails | The text goes back into the composer or reply field, and the forge's error shows in the status bar. Nothing is lost |
 | Agent exits | The chat shows the exit code and the end of stderr, with a Restart button. The transcript stays |
 | Agent asks to edit or run something | Denied automatically, with a line in the chat |
@@ -589,7 +585,7 @@ Each milestone groups epics from FEATURES.md and produces something you can use.
 | D5 | The git CLI is used for every source. Local sources run git directly; ssh means `sh -s` batches sent over stdin |
 | D6 | The frame budget is half the display's frame interval: 120 Hz is the aim, 60 Hz the floor on reference machines. CI fails above a 16 ms ceiling |
 | D7 | All panels collapse |
-| D8 | Rever never writes to your repositories. MRs go through a managed cache |
+| D8 | Rever never writes to your repositories, except to check out an MR (D30) |
 | D9 | tree-sitter replaces syntect/two-face, for clear grammar licenses and whole-file highlighting |
 | D10 | M0 is a gpui go/no-go spike on all three OSes, run before any forge, ssh or ACP work |
 | D11 | Native desktop UI. Only the requested surfaces are visible; there are no tags, banners or toasts, and the only counts are the diff's +/− totals and the pending drafts on Submit. Settings live in a separate Zed-style window shared with rest-client, and the sidebar has Explorer, Changes and History |
@@ -611,6 +607,7 @@ Each milestone groups epics from FEATURES.md and produces something you can use.
 | D27 | E0 go on Linux: keep gpui-component's `Diff`, syntax colors through its highlighter hook. Accepted: the 105 ms unified/split switch and 8 s full coloring on the stress fixture. Open: the Windows build, IME. The macOS build and the Xcode git version are left out of E0 |
 | D28 | No database. Each review, project and agent has one JSON file in the state directory, loaded when it opens and replaced atomically on save; new fields take serde defaults, so there are no migrations. `rever.lock` keeps one rever per user: a second launch exits and says why |
 | D29 | Settings and the keymap are TOML (`settings.toml`, `keymap.toml`), edited in place with comments kept; `toml_edit` approved |
+| D30 | A project is a repository folder you open, as in Zed, on this computer or over ssh; there are no forge-only projects and no managed cache. An MR review is a detached worktree of the MR head, fetched into the project's repository under `refs/rever/mr/<N>/` and diffed like a branch; hooks are off on checkout; the worktree is removed when the review closes (user, 2026-12-08) |
 
 ## 14. Review log
 

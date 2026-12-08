@@ -165,17 +165,16 @@ Connect to forges safely. Needs: E4.
 - 📋 Instance version read on connect; capabilities switched off instead of failing
 - 📋 401/403, missing scopes, GraphQL `errors` and 429 handled as in PLAN §9
 
-## E14. MR picker and cache (L)
+## E14. MR picker and checkout (L)
 
-Open any MR without a local checkout. Needs: E8, E13.
+Review the MRs of an open repository. Needs: E8, E13.
 
-- 📋 Open forge repository… in the project picker: `owner/repo` on a picked account, or a pasted MR URL matched to an account by host
-- 📋 MR picker: review requested from you, yours, then all open, refreshed in the background; Forgejo listed per repository
+- 📋 The project's forge comes from its remote's host, matched to an account
+- 📋 MR picker in the target picker: review requested from you, yours, then all open, refreshed in the background; Forgejo listed per repository
 - 📋 Open by `#123`, `!123` or a pasted URL, closed and merged too; the MR's state in the Overview header
-- 📋 Managed bare cache, partial clone with fallback, alternates from a local checkout, checked before each use
+- 📋 Opening an MR fetches its head into `refs/rever/mr/<N>/` and checks out a detached worktree, on this computer or over ssh; hooks off; removed when the review closes (D30)
 - 📋 `rever-cli` with `askpass`; `GIT_ASKPASS` through it, tested from a path with spaces on Windows; tokens never in argv or git config
-- 📋 Base SHA exactly as the forge computes it; rename threshold `-M50%`; generated files through `check-attr --source`
-- 📋 "Clear cache" in the palette
+- 📋 Base SHA exactly as the forge computes it; rename threshold `-M50%`; generated files through `check-attr`
 - 📋 GitHub and GitLab first
 
 ## E15. Threads and comment now (L)
@@ -263,7 +262,7 @@ Give agents the review, wherever they run. Needs: E14, E15, E19, E21.
 
 - 📋 MCP server on `127.0.0.1` with a session token; `rever-cli mcp` stdio bridge
 - 📋 Tools: `get_review`, `get_diff`, `read_file`, `list_threads`, answered from core state or through git
-- 📋 Detached cache worktree created when the assistant starts on a forge-only MR, removed when the review closes
+- 📋 The agent's cwd is the MR's worktree
 - 📋 Remote agents started through `ssh host sh -s` with an exporting start script that ends in `exec`
 
 ## E23. Terminal panel (M)
@@ -274,7 +273,7 @@ Run commands next to the diff without leaving rever. Needs: E3, E4; E19 for ssh 
 - 📋 `terminal` module: PTY or ConPTY per tab, output parsed into a grid off the main thread, title, bell and exit as messages
 - 📋 Panel under the diff: tab bar, + for a new tab, × on hover, collapsible and resizable, saved
 - 📋 ``Ctrl-` `` toggles the panel, ``Ctrl-Shift-` `` opens a tab; while a terminal has focus every key goes to the shell except Ctrl-Shift chords, ``Ctrl-` `` and `Ctrl-,`
-- 📋 New tabs start in the project: the checkout, `ssh -t <host>` into the repo path, or home for forge-only sources
+- 📋 New tabs start in the project: the checkout, `ssh -t <host>` into the repo path
 - 📋 Rendering with the code font and theme colors, 10,000 lines of scrollback, selection, copy, bracketed paste, mouse reporting
 - 📋 Terminal settings page: shell and arguments, empty for the login shell or PowerShell
 - 📋 Open in editor with a terminal editor opens it in a new tab, on the host for ssh sources

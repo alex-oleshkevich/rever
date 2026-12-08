@@ -75,11 +75,7 @@ pub fn project_sections(state: &State) -> Vec<Vec<PickerItem>> {
 
     vec![
         projects,
-        vec![
-            item("Open folder…"),
-            item("Open forge repository…"),
-            item("Add ssh remote…"),
-        ],
+        vec![item("Open folder…"), item("Add ssh remote…")],
     ]
 }
 
