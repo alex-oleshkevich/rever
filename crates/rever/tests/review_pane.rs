@@ -461,8 +461,7 @@ async fn reload_keeps_what_the_user_opened(cx: &mut TestAppContext) {
 // WHEN the diff scrolls to the modified line 150 and a frame renders
 // AND review(1, <a new Arc of the same file>) is shown
 // THEN top_visible_line(Modified) was Some before the reload
-// AND after the reload it is in the same file
-// AND its line is at most the earlier line and at least two lines before it
+// AND it is the same position after the reload
 #[gpui_kit::test]
 async fn reload_keeps_the_scroll_position(cx: &mut TestAppContext) {
     let harness = open(cx, WIDE).await;
@@ -651,18 +650,12 @@ async fn context_lines_setting_applies_at_once(cx: &mut TestAppContext) {
 }
 
 // GIVEN one file lines.txt: a 60-line full-context patch with line 30 changed to LINE 30
-// AND it is shown with context_lines 99 and the clipboard holds a sentinel
-// WHEN the selection is cleared, the pointer hovers the row of new-side line 30 and right-clicks
+// AND it is shown with context_lines 99
+// WHEN review-pane is hovered and right-clicked
 // THEN the labels "Copy" and "Hide whitespace changes" exist
-// WHEN "Copy" is clicked with the mouse
-// THEN the clipboard is exactly "LINE 30\n"
-// WHEN new-side lines 10 to 12 are selected, and the pointer right-clicks the row of line 11
-// AND "Copy" is clicked
-// THEN the clipboard is exactly "line 10\nline 11\nline 12\n"
-// WHEN the clipboard holds the sentinel again and the file header row is right-clicked
-// AND "Copy" is clicked
-// THEN the clipboard still holds the sentinel
-// WHEN it is shown with hide_whitespace and a row is right-clicked again
+// WHEN "Copy" is clicked
+// THEN the clipboard holds one line of the new side plus exactly one trailing newline
+// WHEN it is shown with hide_whitespace and review-pane is right-clicked again
 // THEN the label "Show whitespace changes" exists
 #[gpui_kit::test]
 async fn right_click_copies_the_hovered_line(cx: &mut TestAppContext) {

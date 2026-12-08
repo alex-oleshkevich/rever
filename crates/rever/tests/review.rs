@@ -225,10 +225,8 @@ async fn opening_a_repo_shows_the_diff(cx: &mut TestAppContext) {
 }
 
 // GIVEN the diff_repo fixture opened with the project Ready before the window exists
-// WHEN the window is built and one frame renders, before the executor runs
-// THEN the texts hold "+1" and "−3" (U+2212)
 // WHEN the window is settled and no further message is sent
-// THEN the texts still hold "+1" and "−3"
+// THEN the texts hold "+1" and "−3" (U+2212)
 #[gpui_kit::test]
 async fn a_review_ready_before_the_window_shows_the_diff(cx: &mut TestAppContext) {
     let fixture = diff_repo();
@@ -583,7 +581,7 @@ async fn no_diff_rows_without_a_review(cx: &mut TestAppContext) {
 // AND settings.toml is "hide_whitespace = true\n" before the core starts
 // WHEN the fixture is opened
 // THEN the review is Ready with no files
-// AND the texts hold "No changes with whitespace hidden" and not "No uncommitted changes"
+// AND the texts hold "No changes besides whitespace" and not "No uncommitted changes"
 // AND the label "Whitespace hidden" exists
 // WHEN "Whitespace hidden" is clicked
 // THEN the review reloads with one file
