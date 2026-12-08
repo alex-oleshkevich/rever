@@ -13,6 +13,7 @@ use gpui_kit::{
     px, size,
     test::TestWindowExt,
 };
+use mimalloc::MiMalloc;
 use rever::{review_pane::ReviewPane, spike::SpikeView, workspace::apply_settings};
 use rever_core::{
     FileDiff, FileKind, FileStatus, Load, ProjectId, Review, ReviewId, Settings, Target,
@@ -39,6 +40,9 @@ const METRICS: Metrics = Metrics {
     window_min: size(px(800.), px(500.)),
     window_initial: size(px(1280.), px(800.)),
 };
+
+#[global_allocator]
+static GLOBAL: MiMalloc = MiMalloc;
 
 struct Stats(Vec<Duration>);
 

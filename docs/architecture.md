@@ -280,6 +280,7 @@ flowchart TD
 | Paths, time | `etcetera`, `jiff` | 0.11.0, 1.1.0 | MIT/Apache, MIT/Unlicense | `dirs`, `directories`: chosen against for `option-ext` (MPL-2.0), which gpui's font stack ships anyway (§6); no gain in switching back |
 | Errors, logs | `thiserror` (core), `anyhow` (binaries), `tracing`, `tracing-subscriber`, `tracing-appender` | 2.0, 1.0.105, 0.1, 0.3.23, 0.2.5 | MIT/Apache, MIT | `human-panic`, `sentry`: stderr reports, or data leaving the machine |
 | CLI helpers | `clap` | 4.6 | MIT/Apache | — |
+| Allocator | `mimalloc`, the GUI binary's global allocator | 0.1.52 | MIT | glibc malloc kept each reload's freed blocks in per-thread arenas (peak RSS 508 MB to 1.6 GB over four reloads); `mallopt(M_ARENA_MAX, 1)` fixed it with the workspace's only `unsafe` and peaked about 145 MB lower than mimalloc (805 vs 950 MB over 8 reloads); the user chose mimalloc (2026-12-08) |
 | Tests | `insta`, `proptest`, `httpmock` (with `record`), `tempfile`, `cargo-nextest` | 1.49, 1.12, 0.9, 3.27, 0.9 | MIT/Apache | `wiremock`, `mockito`: no recording |
 | License gates | `cargo-deny`, `cargo-about` | 0.22, 0.9 | MIT/Apache | — |
 | Packages | `cargo-packager` (build tool) | 0.11.8 | MIT/Apache | `cargo-bundle`: no `.dmg`, experimental MSI |
