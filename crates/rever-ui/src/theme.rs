@@ -5,6 +5,7 @@ use gpui_kit::{App, Global, Hsla, Pixels};
 pub struct Palette {
     pub bg: Hsla,
     pub panel: Hsla,
+    pub chrome: Hsla,
     pub editor: Hsla,
     pub hover: Hsla,
     pub active: Hsla,
@@ -27,10 +28,11 @@ impl Palette {
     pub fn dark() -> Self {
         Self {
             bg: oklch(0.205, 0.008, 255.),
-            panel: oklch(0.225, 0.008, 255.),
-            editor: oklch(0.215, 0.008, 255.),
-            hover: oklch(0.27, 0.01, 255.),
-            active: oklch(0.31, 0.012, 255.),
+            panel: oklch(0.232, 0.008, 255.),
+            chrome: oklch(0.265, 0.008, 255.),
+            editor: oklch(0.205, 0.008, 255.),
+            hover: oklch(0.29, 0.01, 255.),
+            active: oklch(0.33, 0.012, 255.),
             line: oklch(0.33, 0.01, 255.),
             line_strong: oklch(0.56, 0.012, 255.),
             text: oklch(0.92, 0.006, 255.),
@@ -50,10 +52,11 @@ impl Palette {
     pub fn light() -> Self {
         Self {
             bg: oklch(0.96, 0.004, 255.),
-            panel: oklch(0.975, 0.003, 255.),
+            panel: oklch(0.965, 0.003, 255.),
+            chrome: oklch(0.93, 0.003, 255.),
             editor: oklch(0.995, 0.002, 255.),
-            hover: oklch(0.93, 0.006, 255.),
-            active: oklch(0.89, 0.012, 255.),
+            hover: oklch(0.915, 0.006, 255.),
+            active: oklch(0.885, 0.012, 255.),
             line: oklch(0.87, 0.006, 255.),
             line_strong: oklch(0.6, 0.01, 255.),
             text: oklch(0.23, 0.01, 255.),
@@ -158,8 +161,6 @@ pub fn apply_theme(
         );
         fill(
             [
-                &mut colors.title_bar,
-                &mut colors.status_bar,
                 &mut colors.sidebar,
                 &mut colors.tab_bar,
                 &mut colors.tab,
@@ -176,6 +177,8 @@ pub fn apply_theme(
             ],
             palette.error,
         );
+        colors.title_bar = palette.chrome;
+        colors.status_bar = palette.chrome;
         colors.success = palette.add;
         colors.selection = palette.selection;
         colors.danger_foreground = palette.on_close_hover;

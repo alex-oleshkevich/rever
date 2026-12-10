@@ -76,7 +76,7 @@ pub fn title_bar(cx: &App) -> TitleBar {
     TitleBar::new()
         .window_controls(false)
         .h(cx.global::<Metrics>().title_bar)
-        .bg(palette.panel)
+        .bg(palette.chrome)
         .when(!cfg!(target_os = "macos"), |bar| {
             bar.pl(px(TITLE_BAR_PADDING))
         })
@@ -299,7 +299,7 @@ pub fn status_bar(cx: &App) -> Div {
         .px(px(PANEL_PADDING))
         .gap(px(GAP))
         .flex_none()
-        .bg(palette.panel)
+        .bg(palette.chrome)
         .border_t_1()
         .border_color(palette.line)
         .text_size(px(STATUS_TEXT_SIZE))
