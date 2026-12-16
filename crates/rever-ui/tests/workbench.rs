@@ -4,7 +4,7 @@ use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AppContext, Context, Entity, IntoElement, ParentElement, Pixels, Render, Styled,
-    TestAppContext, Window, WindowHandle, div, point, px, size,
+    TestAppContext, Window, WindowHandle, canvas, div, point, px, size,
 };
 use rever_ui::{
     Palette, Panel, Panels, PanelsChanged, Side, WorkbenchState, apply_theme, workbench,
@@ -15,6 +15,9 @@ const BOTTOM_SIZE: f32 = 240.;
 const RIGHT_SIZE: f32 = 360.;
 const WINDOW_WIDTH: f32 = 1280.;
 const WINDOW_HEIGHT: f32 = 800.;
+const NARROW_WIDTH: f32 = 800.;
+const NARROW_HEIGHT: f32 = 600.;
+const CENTER_MIN: f32 = 320.;
 const DRAG: f32 = 60.;
 const OVERSHOOT_DRAG: f32 = 300.;
 const BOTTOM_MAX: f32 = 600.;
@@ -23,6 +26,10 @@ const TOLERANCE: f32 = 1.;
 const UI_FONT_SIZE: f32 = 14.;
 const CODE_FONT_SIZE: f32 = 13.;
 const FRAMES: usize = 3;
+
+thread_local! {
+    static RIGHT_EDGES: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+}
 
 fn panels(left_open: bool, right_open: bool) -> Panels {
     Panels {
@@ -64,14 +71,18 @@ fn assert_near(actual: Pixels, expected: f32) {
     );
 }
 
+fn render_one_frame(window: WindowHandle<Host>, cx: &mut TestAppContext) {
+    cx.update_window(window.into(), |_, window, cx| {
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
 fn render_frames(window: WindowHandle<Host>, cx: &mut TestAppContext) {
     for _ in 0..FRAMES {
-        cx.update_window(window.into(), |_, window, cx| {
-            window.simulate_next_frame(cx);
-            window.render_frame(cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
+        render_one_frame(window, cx);
     }
 }
 
@@ -100,7 +111,13 @@ impl Render for Host {
             div(),
             div(),
             div(),
-            div(),
+            canvas(
+                |bounds, _, _| {
+                    RIGHT_EDGES.with_borrow_mut(|edges| edges.push(f32::from(bounds.right())))
+                },
+                |_, _, _, _| {},
+            )
+            .size_full(),
             self.bottom_max,
             cx,
         ))
@@ -508,4 +525,263 @@ fn drag_stops_at_bottom_max(cx: &mut TestAppContext) {
 
     let dragged = events.take().last().expect("a PanelsChanged").0;
     assert_near(dragged.bottom.size, CAPPED_BOTTOM_MAX);
+}
+
+// GIVEN the dark theme is applied
+// AND an 800x600 window showing the workbench with left (270) and right (360) open
+// WHEN three frames are rendered
+// THEN the distance between column handles 0 and 1, the center column's width, is at least 320 px
+// AND panels() is unchanged
+// AND no PanelsChanged is emitted
+#[gpui_kit::test]
+fn narrow_window_keeps_center_at_its_minimum(cx: &mut TestAppContext) {
+    let initial = panels(true, true);
+    let (state, window) = open_workbench(initial, (NARROW_WIDTH, NARROW_HEIGHT), cx);
+    let events = record(&state, cx);
+
+    render_frames(window, cx);
+
+    let [left_x, right_x] = handle_xs(window, cx);
+    assert!(
+        right_x - left_x >= CENTER_MIN - TOLERANCE,
+        "{} is narrower than {CENTER_MIN}",
+        right_x - left_x
+    );
+    state.read_with(cx, |state, _| assert_eq!(state.panels(), initial));
+    assert!(events.borrow().is_empty());
+}
+
+// GIVEN the dark theme is applied
+// AND an 800x600 window showing the workbench with left (270) and right (360) open
+// WHEN the window is widened to 1280x800
+// AND three frames are rendered
+// THEN column handle 0 is centered at x 270 px, within 1 px
+// AND column handle 1 is centered at x 920 px, within 1 px
+// AND panels() is unchanged
+// AND no PanelsChanged is emitted
+#[gpui_kit::test]
+fn widening_restores_chosen_side_sizes(cx: &mut TestAppContext) {
+    let initial = panels(true, true);
+    let (state, window) = open_workbench(initial, (NARROW_WIDTH, NARROW_HEIGHT), cx);
+    let events = record(&state, cx);
+    render_frames(window, cx);
+
+    widen(window, cx);
+
+    let [left_x, right_x] = handle_xs(window, cx);
+    assert_near(px(left_x), 270.);
+    assert_near(px(right_x), 920.);
+    state.read_with(cx, |state, _| assert_eq!(state.panels(), initial));
+    assert!(events.borrow().is_empty());
+}
+
+fn open_workbench(
+    initial: Panels,
+    window_size: (f32, f32),
+    cx: &mut TestAppContext,
+) -> (Entity<WorkbenchState>, WindowHandle<Host>) {
+    init_dark_theme(cx);
+    let state = cx.new(|cx| WorkbenchState::new(initial, cx));
+    let window = cx.open_window(size(px(window_size.0), px(window_size.1)), {
+        let state = state.clone();
+        move |_, _| Host {
+            state,
+            bottom_max: px(BOTTOM_MAX),
+        }
+    });
+
+    (state, window)
+}
+
+fn handle_xs(window: WindowHandle<Host>, cx: &mut TestAppContext) -> [f32; 2] {
+    cx.update_window(window.into(), |_, window, _| {
+        [0usize, 1].map(|index| {
+            f32::from(
+                window
+                    .within("workbench-columns")
+                    .find(("resizable-handle", index))
+                    .bounds()
+                    .center()
+                    .x,
+            )
+        })
+    })
+    .unwrap()
+}
+
+fn right_panel_edge() -> f32 {
+    RIGHT_EDGES.with_borrow(|edges| edges.last().copied().unwrap_or_default())
+}
+
+fn widen(window: WindowHandle<Host>, cx: &mut TestAppContext) {
+    cx.simulate_window_resize(window.into(), size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)));
+    render_frames(window, cx);
+}
+
+// GIVEN the dark theme is applied
+// AND a 900x600 window showing the workbench with left (200) and right (600) open
+// WHEN three frames are rendered
+// THEN column handle 0 is centered at x 180 px, within 1 px
+// AND column handle 1 is centered at x 500 px, within 1 px
+// AND the center column is at least 320 px wide
+// AND the right panel ends at x 900 px, within 1 px
+#[gpui_kit::test]
+fn unequal_sides_keep_center_at_its_minimum(cx: &mut TestAppContext) {
+    let mut initial = panels(true, true);
+    initial.left.size = px(200.);
+    initial.right.size = px(600.);
+    let (_, window) = open_workbench(initial, (900., NARROW_HEIGHT), cx);
+
+    render_frames(window, cx);
+
+    let [left_x, right_x] = handle_xs(window, cx);
+    assert_near(px(left_x), 180.);
+    assert_near(px(right_x), 500.);
+    assert!(right_x - left_x >= CENTER_MIN - TOLERANCE);
+    assert_near(px(right_panel_edge()), 900.);
+}
+
+// GIVEN the dark theme is applied
+// AND an 800x600 window showing the workbench with left (270) open and right (360) closed
+// WHEN the right panel is toggled open
+// AND three frames are rendered
+// AND the window is widened to 1280x800
+// AND three frames are rendered
+// THEN panels() has left 270 px and right 360 px, within 1 px
+// AND column handle 0 is centered at x 270 px, within 1 px
+// AND column handle 1 is centered at x 920 px, within 1 px
+#[gpui_kit::test]
+fn opening_a_side_while_narrow_keeps_chosen_sizes(cx: &mut TestAppContext) {
+    let (state, window) = open_workbench(panels(true, false), (NARROW_WIDTH, NARROW_HEIGHT), cx);
+    render_frames(window, cx);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        state.update(cx, |state, cx| state.toggle(Side::Right, window, cx))
+    })
+    .unwrap();
+    render_frames(window, cx);
+    widen(window, cx);
+
+    let current = state.read_with(cx, |state, _| state.panels());
+    assert_near(current.left.size, LEFT_SIZE);
+    assert_near(current.right.size, RIGHT_SIZE);
+    let [left_x, right_x] = handle_xs(window, cx);
+    assert_near(px(left_x), 270.);
+    assert_near(px(right_x), 920.);
+}
+
+// GIVEN the dark theme is applied
+// AND an 800x600 window showing the workbench with left (270) and right (360) open
+// WHEN the left panel's right edge is dragged 20 px to the left
+// AND three frames are rendered
+// AND the window is widened to 1280x800
+// AND three frames are rendered
+// THEN panels().right.size is 360 px, within 1 px
+// AND panels().left.size is below 270 px
+// AND column handle 0 is centered at panels().left.size, within 1 px
+// AND column handle 1 is centered at x 920 px, within 1 px
+#[gpui_kit::test]
+fn dragging_while_narrow_keeps_the_other_chosen_size(cx: &mut TestAppContext) {
+    let (state, window) = open_workbench(panels(true, true), (NARROW_WIDTH, NARROW_HEIGHT), cx);
+    render_frames(window, cx);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        let handle = window.find(("resizable-handle", 0usize)).bounds().center();
+        window.drag(handle, handle - point(px(20.), px(0.)), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    render_frames(window, cx);
+    widen(window, cx);
+
+    let current = state.read_with(cx, |state, _| state.panels());
+    assert_near(current.right.size, RIGHT_SIZE);
+    assert!(f32::from(current.left.size) < LEFT_SIZE);
+    let [left_x, right_x] = handle_xs(window, cx);
+    assert_near(px(left_x), f32::from(current.left.size));
+    assert_near(px(right_x), 920.);
+}
+
+// GIVEN the dark theme is applied
+// AND a 1280x800 window showing the workbench with left (270) and right (360) open
+// WHEN the window is resized to 800x600
+// AND one frame is rendered
+// AND the app is left to settle with run_until_parked
+// THEN the center column is at least 320 px wide
+// AND the right panel ends at x 800 px, within 1 px
+#[gpui_kit::test]
+fn resize_settles_without_input(cx: &mut TestAppContext) {
+    let (_, window) = open_workbench(panels(true, true), (WINDOW_WIDTH, WINDOW_HEIGHT), cx);
+    render_frames(window, cx);
+
+    cx.simulate_window_resize(window.into(), size(px(NARROW_WIDTH), px(NARROW_HEIGHT)));
+    cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    let [left_x, right_x] = handle_xs(window, cx);
+    assert!(right_x - left_x >= CENTER_MIN - TOLERANCE);
+    assert_near(px(right_panel_edge()), NARROW_WIDTH);
+}
+
+fn assert_fits(window: WindowHandle<Host>, width: f32, cx: &mut TestAppContext) {
+    let [left_x, right_x] = handle_xs(window, cx);
+    assert!(
+        right_x - left_x >= CENTER_MIN - TOLERANCE,
+        "the center is {} px wide",
+        right_x - left_x
+    );
+    for edge in RIGHT_EDGES.take() {
+        assert!(
+            edge <= width + TOLERANCE,
+            "a frame put the right panel's edge at {edge}"
+        );
+    }
+}
+
+// GIVEN the dark theme is applied
+// AND an 800x600 window showing the workbench with left (270) open and right (360) closed
+// WHEN the right panel is toggled open
+// AND frames are rendered one at a time, six in all
+// THEN after every frame the center column is at least 320 px wide
+// AND after every frame the right panel ends at or before x 800 px
+#[gpui_kit::test]
+fn toggling_while_narrow_never_squeezes_the_center(cx: &mut TestAppContext) {
+    let (state, window) = open_workbench(panels(true, false), (NARROW_WIDTH, NARROW_HEIGHT), cx);
+    render_frames(window, cx);
+    RIGHT_EDGES.take();
+
+    cx.update_window(window.into(), |_, window, cx| {
+        state.update(cx, |state, cx| state.toggle(Side::Right, window, cx))
+    })
+    .unwrap();
+    for _ in 0..6 {
+        render_one_frame(window, cx);
+        assert_fits(window, NARROW_WIDTH, cx);
+    }
+}
+
+// GIVEN the dark theme is applied
+// AND an 800x600 window showing the workbench with left (270) and right (360) open
+// WHEN the left panel's right edge is dragged 20 px to the left
+// AND frames are rendered one at a time, six in all
+// THEN after the drag and after every frame the center column is at least 320 px wide
+// AND after the drag and after every frame the right panel ends at or before x 800 px
+#[gpui_kit::test]
+fn dragging_while_narrow_never_squeezes_the_center(cx: &mut TestAppContext) {
+    let (_, window) = open_workbench(panels(true, true), (NARROW_WIDTH, NARROW_HEIGHT), cx);
+    render_frames(window, cx);
+    RIGHT_EDGES.take();
+
+    cx.update_window(window.into(), |_, window, cx| {
+        let handle = window.find(("resizable-handle", 0usize)).bounds().center();
+        window.drag(handle, handle - point(px(20.), px(0.)), cx);
+    })
+    .unwrap();
+    assert_fits(window, NARROW_WIDTH, cx);
+    for _ in 0..6 {
+        render_one_frame(window, cx);
+        assert_fits(window, NARROW_WIDTH, cx);
+    }
 }
