@@ -785,3 +785,56 @@ fn dragging_while_narrow_never_squeezes_the_center(cx: &mut TestAppContext) {
         assert_fits(window, NARROW_WIDTH, cx);
     }
 }
+
+fn left_handle_x(window: WindowHandle<Host>, cx: &mut TestAppContext) -> f32 {
+    cx.update_window(window.into(), |_, window, _| {
+        f32::from(
+            window
+                .within("workbench-columns")
+                .find(("resizable-handle", 0usize))
+                .bounds()
+                .center()
+                .x,
+        )
+    })
+    .unwrap()
+}
+
+// GIVEN the dark theme is applied
+// AND an 800x600 window showing the workbench with left (264) and right (360) open
+// WHEN the right panel is toggled closed, open and closed again, three cycles
+// AND frames are rendered after each toggle
+// THEN column handle 0 is centered at x 264 px when the left panel is alone, within 1 px
+// AND at x 203.1 px when both are open, within 1 px
+// AND no frame puts the right panel's edge past x 800 px
+#[gpui_kit::test]
+fn left_panel_returns_to_its_size_on_every_right_toggle(cx: &mut TestAppContext) {
+    let mut initial = panels(true, true);
+    initial.left.size = px(264.);
+    let (state, window) = open_workbench(initial, (NARROW_WIDTH, NARROW_HEIGHT), cx);
+    render_frames(window, cx);
+    RIGHT_EDGES.take();
+
+    for cycle in 0..3 {
+        for right_open in [false, true] {
+            cx.update_window(window.into(), |_, window, cx| {
+                state.update(cx, |state, cx| state.toggle(Side::Right, window, cx))
+            })
+            .unwrap();
+            render_frames(window, cx);
+
+            let expected = if right_open { 480. * 264. / 624. } else { 264. };
+            let left_x = left_handle_x(window, cx);
+            assert!(
+                (left_x - expected).abs() <= TOLERANCE,
+                "cycle {cycle}, right open {right_open}: left is {left_x}, expected {expected}"
+            );
+            if right_open {
+                assert_fits(window, NARROW_WIDTH, cx);
+            }
+            for edge in RIGHT_EDGES.take() {
+                assert!(edge <= NARROW_WIDTH + TOLERANCE, "right edge at {edge}");
+            }
+        }
+    }
+}

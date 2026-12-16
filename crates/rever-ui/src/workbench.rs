@@ -114,6 +114,9 @@ impl WorkbenchState {
                     resizable.update(cx, |state, cx| state.resize_panel(index, size, window, cx));
                 });
             });
+        } else {
+            // Hiding a panel does not notify the columns, so nothing else would grow the remaining side back.
+            cx.on_next_frame(window, |this, _, cx| this.refit(cx));
         }
 
         cx.emit(PanelsChanged(self.panels));
