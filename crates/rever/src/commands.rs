@@ -1,24 +1,28 @@
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
 use gpui_kit::component::diff::DiffMode;
-use gpui_kit::{Action, App, Entity, Window};
+use std::sync::Arc;
+
+use gpui_kit::{Action, App, Entity, SharedString, Window};
 use rever_ui::{key_text, option_row, palette, shortcut_row};
 
 use crate::settings::OpenSettings;
 use crate::workspace::{
-    OpenCommandPalette, OpenFolder, ShowKeyboardShortcuts, ToggleAssistant, ToggleDiffMode,
-    ToggleSidebar, ToggleTerminal, ToggleWhitespace, ToggleZen,
+    GoToFile, MarkViewedAndNext, OpenCommandPalette, OpenFolder, ShowKeyboardShortcuts,
+    ToggleAssistant, ToggleDiffMode, ToggleFileTree, ToggleSidebar, ToggleTerminal,
+    ToggleViewedHidden, ToggleWhitespace, ToggleZen,
 };
 
 pub enum Overlay {
     Commands(Entity<CommandState>),
     Shortcuts(Entity<CommandState>),
+    Files(Entity<CommandState>),
 }
 
 impl Overlay {
     pub fn state(&self) -> &Entity<CommandState> {
         match self {
-            Self::Commands(state) | Self::Shortcuts(state) => state,
+            Self::Commands(state) | Self::Shortcuts(state) | Self::Files(state) => state,
         }
     }
 }
@@ -27,6 +31,8 @@ pub fn view(
     overlay: &Overlay,
     mode: Option<DiffMode>,
     whitespace: Option<bool>,
+    viewed: Option<bool>,
+    files: &[Arc<str>],
     window: &Window,
     cx: &App,
 ) -> Command {
@@ -47,6 +53,23 @@ pub fn view(
                 command_item(label, Box::new(ToggleWhitespace))
             });
 
+            let hide_viewed = viewed.map(|hidden| {
+                let label = if hidden {
+                    "Show viewed files"
+                } else {
+                    "Hide viewed files"
+                };
+                command_item(label, Box::new(ToggleViewedHidden))
+            });
+            let mark_viewed = mode.map(|_| {
+                command_item(
+                    "Mark file as viewed and go to next",
+                    Box::new(MarkViewedAndNext),
+                )
+            });
+            let file_tree = whitespace
+                .map(|_| command_item("Show files as tree or list", Box::new(ToggleFileTree)));
+
             command.items(
                 [
                     command_item("Toggle files panel", Box::new(ToggleSidebar)),
@@ -57,13 +80,24 @@ pub fn view(
                 .into_iter()
                 .chain(diff_mode)
                 .chain(hide_whitespace)
+                .chain(hide_viewed)
+                .chain([command_item(
+                    "Keyboard shortcuts",
+                    Box::new(ShowKeyboardShortcuts),
+                )])
+                .chain(mark_viewed)
+                .chain(file_tree)
                 .chain([
-                    command_item("Keyboard shortcuts", Box::new(ShowKeyboardShortcuts)),
                     command_item("Open folder…", Box::new(OpenFolder)),
                     command_item("Open settings", Box::new(OpenSettings)),
                 ]),
             )
         }
+        Overlay::Files(_) => command.items(
+            files
+                .iter()
+                .map(|path| CommandItem::new().label(SharedString::from(path.to_string()))),
+        ),
         Overlay::Shortcuts(_) => {
             let rows: [(&'static str, Box<dyn Action>); 7] = [
                 ("Command palette", Box::new(OpenCommandPalette)),
@@ -74,14 +108,21 @@ pub fn view(
                 ("Settings", Box::new(OpenSettings)),
                 ("Keyboard shortcuts", Box::new(ShowKeyboardShortcuts)),
             ];
-            let review: [(&'static str, Box<dyn Action>); 1] =
-                [("Unified or split", Box::new(ToggleDiffMode))];
-            let review = shortcut_items(review, cx);
-            let command = if review.is_empty() {
-                command
-            } else {
-                command.group(CommandGroup::new().label("Review").items(review))
-            };
+            let navigate: [(&'static str, Box<dyn Action>); 1] =
+                [("Go to file", Box::new(GoToFile))];
+            let review: [(&'static str, Box<dyn Action>); 2] = [
+                ("Mark viewed and go to next", Box::new(MarkViewedAndNext)),
+                ("Unified or split", Box::new(ToggleDiffMode)),
+            ];
+            let command = [
+                ("Navigate", shortcut_items(navigate, cx)),
+                ("Review", shortcut_items(review, cx)),
+            ]
+            .into_iter()
+            .filter(|(_, items)| !items.is_empty())
+            .fold(command, |command, (label, items)| {
+                command.group(CommandGroup::new().label(label).items(items))
+            });
 
             command.group(
                 CommandGroup::new()

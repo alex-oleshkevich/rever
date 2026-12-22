@@ -19,6 +19,7 @@ pub(crate) struct Paths {
     pub(crate) layout_path: PathBuf,
     pub(crate) keymap_path: PathBuf,
     pub(crate) project_settings_path: PathBuf,
+    pub(crate) reviews_dir: PathBuf,
     pub(crate) search_path: Option<OsString>,
 }
 
@@ -66,7 +67,9 @@ async fn effects_task(
                 jobs.retain(|_, handle| !handle.is_finished());
                 let target = match &job {
                     GitJob::LoadReview { target, .. } => Some(target.clone()),
-                    GitJob::OpenRepo { .. } => None,
+                    GitJob::OpenRepo { .. }
+                    | GitJob::ListFiles { .. }
+                    | GitJob::ReadFile { .. } => None,
                 };
                 let work = git_task(job_id, target, git.job(job), results.clone());
                 let handle = tokio::spawn(work);
@@ -124,6 +127,23 @@ async fn effects_task(
                 })
                 .await
             }
+            Effect::LoadReviewState(review_id, repo, target) => {
+                let dir = paths.reviews_dir.clone();
+                blocking(move || {
+                    let viewed = store::load_review_state(&dir, &repo, &target);
+                    Some(Msg::ReviewState(review_id, Arc::new(viewed)))
+                })
+                .await
+            }
+            Effect::SaveReviewState(repo, target, viewed) => {
+                let dir = paths.reviews_dir.clone();
+                blocking(move || {
+                    store::save_review_state(&dir, &repo, &target, &viewed)
+                        .err()
+                        .map(Msg::ActionFailed)
+                })
+                .await
+            }
             Effect::OpenSettingsFile => {
                 let path = paths.settings_path.clone();
                 let search_path = paths.search_path.clone();
@@ -175,6 +195,13 @@ async fn git_task(
             elapsed_ms,
             "review loaded"
         ),
+        Ok(GitOutput::Paths(paths)) => info!(
+            job_id = job_id.0,
+            paths = paths.len(),
+            elapsed_ms,
+            "files listed"
+        ),
+        Ok(GitOutput::File(_)) => info!(job_id = job_id.0, elapsed_ms, "file read"),
         Err(error) => warn!(job_id = job_id.0, error = ?error, "git job failed"),
     }
     results.send(Msg::Git(job_id, result)).await.ok();

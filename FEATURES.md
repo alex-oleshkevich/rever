@@ -131,7 +131,7 @@ Move through a review without the mouse, and jump to the code. Needs: E6.
 
 - 📋 `j` `k` lines, `n` `p` changes, `]` `[` files, across hunk and file boundaries
 - 📋 Visible cursor line
-- 📋 Open in editor (`Ctrl-O`, right-click): `$VISUAL` or Zed at the current file and line, `$EDITOR` split with `shlex`, for local and ssh sources
+- 📋 Open in editor (`Ctrl-O`, right-click): `$VISUAL` or Zed at the current file and line, `$EDITOR` split with `shlex`, for local sources
 
 ## E11. Local drafts and export (M)
 
@@ -232,6 +232,7 @@ Review work where a coding agent runs on a server. Needs: E4, E11.
 - 📋 Host key, agent, passphrase and 2FA failures explained with fixes
 - 📋 Offline host: last snapshot stays readable, drafts keep working, retries with backoff
 - 📋 Export review over ssh
+- 📋 Open in editor for ssh sources
 
 ## E20. Forgejo and Gitea (M)
 

@@ -1,6 +1,7 @@
 #![allow(clippy::disallowed_methods)]
 
 use std::{
+    collections::BTreeMap,
     fs,
     sync::Arc,
     time::{Duration, Instant},
@@ -16,7 +17,7 @@ use gpui_kit::{
 use mimalloc::MiMalloc;
 use rever::{review_pane::ReviewPane, spike::SpikeView, workspace::apply_settings};
 use rever_core::{
-    FileDiff, FileKind, FileStatus, Load, ProjectId, Review, ReviewId, Settings, Target,
+    FileDiff, FileKind, FileStatus, Listing, Load, ProjectId, Review, ReviewId, Settings, Target,
 };
 use rever_testkit::FILE_COUNT;
 use rever_ui::Metrics;
@@ -29,6 +30,8 @@ const SETTLE_QUIET: Duration = Duration::from_secs(2);
 const JUMPS: usize = 100;
 const JUMP_STRIDE: usize = 37;
 const TOGGLES: usize = 10;
+const VIEWED_MARKS: usize = 50;
+const VIEWED_FILES: usize = 100;
 const TYPED_LINES: usize = 20;
 const LOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const METRICS: Metrics = Metrics {
@@ -299,6 +302,7 @@ async fn review_suite(cx: &mut TestAppContext) {
                 patch: Arc::from(file.patch),
                 generated: false,
                 full_context: true,
+                blob: "".into(),
             })
         })
         .collect();
@@ -310,6 +314,10 @@ async fn review_suite(cx: &mut TestAppContext) {
         files,
         commits: Arc::from([]),
         expanded: Arc::from([]),
+        history: Target::WorkingTree,
+        viewed: Arc::default(),
+        listing: Listing::Idle,
+        open_file: None,
     };
 
     let (handle, pane): (_, Entity<ReviewPane>) = cx
@@ -337,7 +345,7 @@ async fn review_suite(cx: &mut TestAppContext) {
     let shown = Instant::now();
     cx.update_window(handle.into(), |_, window, cx| {
         pane.update(cx, |p, cx| {
-            p.show(&review, &Settings::default(), false, window, cx)
+            p.show(&review, &Settings::default(), false, false, window, cx)
         });
     })
     .unwrap();
@@ -424,6 +432,164 @@ async fn review_suite(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+fn stress_files() -> Arc<[Arc<FileDiff>]> {
+    rever_testkit::stress_fixture()
+        .into_iter()
+        .enumerate()
+        .map(|(index, file)| {
+            let path: Arc<str> = Arc::from(file.path);
+            Arc::new(FileDiff {
+                old_path: path.clone(),
+                new_path: path,
+                status: FileStatus::Modified,
+                old_mode: 0o100644,
+                new_mode: 0o100644,
+                kind: FileKind::Text,
+                added: file.changed_lines as u32,
+                removed: 0,
+                patch: Arc::from(file.patch),
+                generated: false,
+                full_context: true,
+                blob: format!("s{index}").into(),
+            })
+        })
+        .collect()
+}
+
+fn review_with(files: &Arc<[Arc<FileDiff>]>, viewed: Arc<BTreeMap<Arc<str>, Arc<str>>>) -> Review {
+    Review {
+        review_id: ReviewId(1),
+        project_id: ProjectId(0),
+        target: Target::WorkingTree,
+        load: Load::Ready,
+        files: files.clone(),
+        commits: Arc::from([]),
+        expanded: Arc::from([]),
+        history: Target::WorkingTree,
+        viewed,
+        listing: Listing::Idle,
+        open_file: None,
+    }
+}
+
+async fn open_pane(
+    cx: &mut TestAppContext,
+    files: Arc<[Arc<FileDiff>]>,
+    viewed: Arc<BTreeMap<Arc<str>, Arc<str>>>,
+    hide: bool,
+) -> (WindowHandle<gpui_kit::component::Root>, Entity<ReviewPane>) {
+    let (handle, pane): (_, Entity<ReviewPane>) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| {
+                    let focus = cx.focus_handle();
+                    cx.new(|cx| ReviewPane::new(focus, window, cx))
+                },
+            )
+        })
+        .await
+        .unwrap();
+    let handle: WindowHandle<gpui_kit::component::Root> = handle.downcast().unwrap();
+
+    let review = review_with(&files, viewed);
+    let settings = Settings::default();
+    cx.executor().allow_parking();
+    let shown = Instant::now();
+    cx.update_window(handle.into(), |_, window, cx| {
+        pane.update(cx, |p, cx| {
+            p.show(&review, &settings, false, hide, window, cx)
+        });
+    })
+    .unwrap();
+    loop {
+        cx.run_until_parked();
+        if cx.read_entity(&pane, |p, _| p.is_ready()) {
+            break;
+        }
+        assert!(shown.elapsed() < LOAD_TIMEOUT, "review pane load timed out");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    cx.run_until_parked();
+    timed(cx, handle, |_, _| {});
+    (handle, pane)
+}
+
+fn marked_path(
+    cx: &mut TestAppContext,
+    pane: &Entity<ReviewPane>,
+    files: &Arc<[Arc<FileDiff>]>,
+) -> Arc<str> {
+    cx.read_entity(pane, |p, _| {
+        p.active_file()
+            .map(|path| Arc::<str>::from(path.to_string()))
+    })
+    .unwrap_or_else(|| files[0].new_path.clone())
+}
+
+async fn viewed_suite(cx: &mut TestAppContext) {
+    let files = stress_files();
+    let settings = Settings::default();
+    for (hide, label) in [(false, "hide off"), (true, "hide on")] {
+        let (handle, pane) = open_pane(cx, files.clone(), Arc::default(), hide).await;
+        let mut viewed = BTreeMap::new();
+        let mut marks = Vec::new();
+        for _ in 0..VIEWED_MARKS {
+            let path = marked_path(cx, &pane, &files);
+            let blob = files
+                .iter()
+                .find(|file| file.new_path == path)
+                .unwrap()
+                .blob
+                .clone();
+            viewed.insert(path, blob);
+            let review = review_with(&files, Arc::new(viewed.clone()));
+            marks.push(timed(cx, handle, |window, cx| {
+                pane.update(cx, |p, cx| p.mark_viewed_and_next(cx));
+                pane.update(cx, |p, cx| {
+                    p.show(&review, &settings, false, hide, window, cx)
+                });
+            }));
+        }
+        println!(
+            "[viewed] {}",
+            Stats(marks).line(&format!("mark viewed and next ({label})"))
+        );
+        cx.update_window(handle.into(), |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    let viewed: BTreeMap<Arc<str>, Arc<str>> = files
+        .iter()
+        .take(VIEWED_FILES)
+        .map(|file| (file.new_path.clone(), file.blob.clone()))
+        .collect();
+    let viewed = Arc::new(viewed);
+    let (handle, pane) = open_pane(cx, files.clone(), viewed.clone(), false).await;
+    let mut toggles = Vec::new();
+    for i in 0..TOGGLES {
+        let review = review_with(&files, viewed.clone());
+        let hide = i % 2 == 0;
+        toggles.push(timed(cx, handle, |window, cx| {
+            pane.update(cx, |p, cx| {
+                p.show(&review, &settings, false, hide, window, cx)
+            });
+        }));
+    }
+    println!("[viewed] {}", Stats(toggles).line("hide toggle"));
+    cx.update_window(handle.into(), |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+}
+
 #[gpui_kit::test]
 #[ignore]
 async fn bench_scroll_jump_toggle(cx: &mut TestAppContext) {
@@ -432,6 +598,8 @@ async fn bench_scroll_jump_toggle(cx: &mut TestAppContext) {
         rever::spike::bind_keys(cx);
     });
     review_suite(cx).await;
+    viewed_suite(cx).await;
+
     suite(cx, "highlights on, word diff on", true, true).await;
     suite(cx, "highlights off, word diff off", false, false).await;
 }

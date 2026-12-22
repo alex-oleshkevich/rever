@@ -110,7 +110,7 @@ main.work { display: flex; min-height: 0; }
 .preview-head { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 8px 0 16px; background: var(--panel); border-bottom: 1px solid var(--line); font-family: var(--ui); }
 .row.plain { grid-template-columns: 52px 1fr; }
 .node.st-D .name { color: var(--del); }
-.node.viewed .name { color: var(--faint); }
+.node.viewed .name, .node.viewed .name.chg { color: var(--faint); }
 .node .check { color: var(--faint); }
 .commit { display: flex; align-items: center; gap: 10px; height: 30px; padding: 0 12px; white-space: nowrap; }
 .commit:hover { background: var(--hover); }
@@ -119,7 +119,6 @@ main.work { display: flex; min-height: 0; }
 .commit .sha { font: 12px var(--mono); color: var(--faint); }
 .commit .meta { font-size: 12px; color: var(--faint); white-space: nowrap; }
 .commit .nsp { width: 6px; flex: none; }
-@container (max-width: 279px) { .commit .sha { display: none; } }
 .commit .new { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
 
 .center { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--editor); }
@@ -192,6 +191,8 @@ mark.w { background: transparent; color: inherit; border-radius: 2px; }
 .box { display: flex; flex-direction: column; align-items: center; gap: 8px; max-width: 60ch; text-align: center; }
 .box .mono { font: 12px var(--mono); color: var(--del); user-select: text; }
 .box .primary, .box .tb { margin-top: 4px; }
+.lempty { display: grid; place-items: center; height: 100%; padding: 16px; font-family: var(--ui); color: var(--muted); }
+.lempty .box > span:first-child { color: var(--text); }
 .diff .empty .box > span:first-child { color: var(--text); }
 .ov .desc a { color: var(--accent); overflow-wrap: anywhere; }
 body.first #leftBody, body.first .slash, body.first #targetPicker, body.first #submitBtn, body.first #toolbar { visibility: hidden; }
@@ -668,11 +669,11 @@ const SOURCES = {
 const S = {
   project: PROJECTS[0], target: MRS[0], mode: "unified", ws: false, tree: true, tab: "changes",
   left: true, right: true, term: true, status: true, zen: false, theme: "dark", preview: null, openDirs: new Set(["src", "src/auth", "src/http", "tests", "docs"]),
-  viewed: new Set([1]), collapsed: new Set([4, ...FILES.flatMap((f, i) => f.generated ? [i] : [])]), expanded: new Set(), resolved: new Set(),
+  viewed: new Set([1]), collapsed: new Set([1, 4, ...FILES.flatMap((f, i) => f.generated ? [i] : [])]), expanded: new Set(), resolved: new Set(),
   drafts: [{ id: 1, file: 0, hunk: 1, start: 13, end: 13, body: "Holding the lock across the network call blocks every caller for up to REFRESH_TIMEOUT if the IdP is slow. Is that intended?", sugg: null },
     { id: 2, file: null, outdated: "src/http/client.rs:41", body: "Stop retrying once the timeout is spent, not after five attempts.", sugg: null }],
   nextDraft: 3, pushes: new Set(), hideRebase: true, hideViewed: false, summary: "", verdict: "Commented", composer: null, sel: null, cursor: { file: 0, hunk: 1, idx: 11 },
-  active: -1, chips: [], agent: AGENTS[0], busy: false, notices: [], load: null, failNext: false, offline: false, exited: false, empty: null,
+  active: -1, chips: [], agent: AGENTS[0], busy: false, notices: [], load: null, exp: null, pv: null, failNext: false, offline: false, exited: false, empty: null,
   chgClosed: new Set(), sw: { scope: "user", page: "agent:claude", q: "", x: null, y: null },
   cfg: { user: { theme: "dark", uiSize: 14, codeSize: 13, statusBar: true, shell: "", shellArgs: "", mode: "unified", ws: false, context: 3, generated: true, singleKeys: true, agent: "claude" }, project: {} },
   commits: new Set(COMMITS.map((c) => c.sha)), ovCollapsed: false, token: 0,
@@ -689,7 +690,10 @@ const isMr = () => !!S.target.mr;
 const targets = () => S.project.forge ? [...MRS, ...BRANCHES.map((b) => ({ ...b, group: "Local" }))] : BRANCHES;
 const FRESH = COMMITS.filter((c) => c.fresh).map((c) => c.sha);
 const sinceOnly = () => S.commits.size === FRESH.length && FRESH.every((s) => S.commits.has(s));
-const visible = () => FILES.map((f, i) => i).filter((i) => (!sinceOnly() || FILES[i].fresh) && !(S.hideViewed && S.viewed.has(i)));
+const diffFiles = () => FILES.map((f, i) => i).filter((i) => !sinceOnly() || FILES[i].fresh);
+const visible = () => diffFiles().filter((i) => !(S.hideViewed && S.viewed.has(i)));
+const isCollapsed = (fi) => S.collapsed.has(fi) || (S.hideViewed && S.viewed.has(fi));
+const resetCommits = () => { S.commits = S.target.id === "wt" ? new Set() : new Set(COMMITS.map((c) => c.sha)); };
 const effMode = () => S.mode === "split" && $("diff").clientWidth < 760 ? "unified" : S.mode;
 
 const KW = new Set("fn let mut pub use struct impl if else match return async await self Self crate mod const static for in while loop where as move ref true false enum trait type dyn".split(" "));
@@ -789,6 +793,7 @@ function treeNodes() {
   return out;
 }
 function renderExplorer() {
+  if (S.exp) { $("leftBody").innerHTML = S.exp === "failed" ? `<div class="lempty"><div class="box"><span>Couldn't list the files</span><span class="mono">git ls-tree: fatal: not a tree object</span></div></div>` : ""; return; }
   const changed = new Map(FILES.map((f, i) => [f.path, i]));
   const dirs = new Set();
   REPO.forEach((p) => p.split("/").slice(0, -1).forEach((_, i, a) => dirs.add(a.slice(0, i + 1).join("/"))));
@@ -806,21 +811,24 @@ function renderExplorer() {
   $("leftBody").querySelectorAll("[data-dir]").forEach((el) => el.onclick = () => { const d = el.dataset.dir; S.openDirs.has(d) ? S.openDirs.delete(d) : S.openDirs.add(d); renderExplorer(); });
   $("leftBody").querySelectorAll("[data-path]").forEach((el) => {
     const path = el.dataset.path, fi = changed.get(path);
-    el.onclick = () => fi != null && visible().includes(fi) ? (S.preview = null, jump(fi)) : openPreview(path);
+    el.onclick = () => fi != null && diffFiles().includes(fi) ? (S.preview = null, jump(fi)) : openPreview(path);
     el.oncontextmenu = (e) => menu(e, [
-      ["Open in editor", "Ctrl-O", () => say(`Opened ${path}`)],
+      ["Open in editor", "Ctrl-O", () => say(`Opening ${path}`)],
       ["Copy path", "", () => { navigator.clipboard?.writeText(path).catch(() => {}); say("Path copied"); }],
     ]);
   });
 }
-function openPreview(path) { S.preview = path; renderDiff(); renderLeft(); $("diff").scrollTop = 0; }
-function closePreview() { S.preview = null; renderDiff(); renderLeft(); }
+function showExplorer(state) { S.exp = state; S.pv = null; S.preview = null; S.tab = "explorer"; S.left = true; applyPanels(); renderLeft(); renderDiff(); }
+function showFile(state) { S.exp = null; S.tab = "explorer"; S.left = true; applyPanels(); openPreview("src/main.rs"); S.pv = state; renderDiff(); }
+function openPreview(path) { S.pv = null; S.preview = path; renderDiff(); renderLeft(); $("diff").scrollTop = 0; }
+function closePreview() { S.preview = null; S.pv = null; renderDiff(); renderLeft(); }
 function renderPreview() {
   const path = S.preview, parts = path.split("/"), name = parts.pop(), lang = path.endsWith(".rs") ? "rs" : path.endsWith(".md") ? "md" : "plain";
   const fi = FILES.findIndex((f) => f.path === path);
-  const text = SOURCES[path] ?? (fi >= 0 ? FILES[fi].hunks.flatMap((h) => h.lines.filter(([k]) => k !== "-").map(([, t]) => t)).join("\n") : "");
+  const failed = S.pv === "failed", note = { binary: "Binary file", large: "File too large to show", failed: `Couldn't read ${name}` }[S.pv];
+  const text = S.pv ? "" : SOURCES[path] ?? (fi >= 0 ? FILES[fi].hunks.flatMap((h) => h.lines.filter(([k]) => k !== "-").map(([, t]) => t)).join("\n") : "");
   $("diff").innerHTML = `<div class="preview-head"><span class="fname">${esc(name)}</span><span class="dir faint">${esc(parts.join("/"))}</span><span class="spacer"></span><button class="ib" id="closePreview" title="Close  Esc" aria-label="Close file">${icon("x")}</button></div>` +
-    text.split("\n").map((t, i) => `<div class="row plain"><span class="ln">${i + 1}</span><span class="code">${code(t, lang)}</span></div>`).join("");
+    (note ? `<div class="empty"><div class="box"><span>${esc(note)}</span>${failed ? `<span class="mono">git show: fatal: path '${esc(path)}' exists on disk, but not in 'HEAD'</span>` : ""}</div></div>` : S.pv === "loading" ? "" : text.split("\n").map((t, i) => `<div class="row plain"><span class="ln">${i + 1}</span><span class="code">${code(t, lang)}</span></div>`).join(""));
   $("closePreview").onclick = closePreview;
 }
 function renderLeft() {
@@ -845,11 +853,12 @@ function renderLeft() {
     });
     $("leftBody").querySelectorAll("[data-sha]").forEach((row) => {
       row.querySelector("input").onchange = (e) => {
-        e.target.checked ? S.commits.add(row.dataset.sha) : S.commits.delete(row.dataset.sha);
-        if (!S.commits.size) { S.commits.add(row.dataset.sha); e.target.checked = true; }
-        renderToolbar(); renderDiff();
+        const shas = COMMITS.map((c) => c.sha), i = shas.indexOf(row.dataset.sha), on = shas.flatMap((s, k) => S.commits.has(s) ? [k] : []);
+        const [lo, hi] = e.target.checked ? [Math.min(on[0] ?? i, i), Math.max(on.at(-1) ?? i, i)] : on.length === 1 ? [on[0], on[0]] : i === on[0] ? [on[0] + 1, on.at(-1)] : [on[0], i - 1];
+        S.commits = new Set(shas.slice(lo, hi + 1));
+        refreshRange();
       };
-      row.oncontextmenu = (e) => menu(e, [
+      if (S.target.id !== "wt") row.oncontextmenu = (e) => menu(e, [
         ["Select new since last review", "", selectSince],
         ["Select all", "", selectAll],
       ]);
@@ -870,7 +879,7 @@ function renderLeft() {
     el.onclick = () => jump(fi);
     if (fi >= 0) el.oncontextmenu = (e) => menu(e, [
       [S.viewed.has(fi) ? "Mark as not viewed" : "Mark as viewed", "v", () => setViewed(fi, !S.viewed.has(fi))],
-      ["Open in editor", "Ctrl-O", () => say(`Opened ${FILES[fi].path}`)],
+      ["Open in editor", "Ctrl-O", () => say(`Opening ${FILES[fi].path}`)],
       ["Copy path", "", () => { navigator.clipboard?.writeText(FILES[fi].path).catch(() => {}); say("Path copied"); }],
       null,
       [S.tree ? "Show as list" : "Show as tree", "", () => { S.tree = !S.tree; renderLeft(); }],
@@ -927,7 +936,7 @@ function overview() {
 }
 
 function renderDiff() {
-  const none = !S.preview && !S.load && (S.empty || !visible().length);
+  const none = !S.preview && !S.load && (S.empty || !diffFiles().length);
   $("toolbar").hidden = !!S.preview || !!S.load || !!none;
   if (S.preview) return renderPreview();
   if (none) return emptyState();
@@ -939,9 +948,9 @@ function renderDiff() {
   const keep = $("diff").scrollTop, mode = effMode();
   S.drawnMode = mode;
   let html = isMr() ? overview() : "";
-  visible().forEach((fi) => {
+  diffFiles().forEach((fi) => {
     const f = FILES[fi], parts = f.path.split("/"), name = parts.pop(), dir = parts.join("/"), v = S.viewed.has(fi);
-    html += `<div class="file ${S.collapsed.has(fi) ? "collapsed" : ""}" id="file-${fi}" data-file="${fi}">
+    html += `<div class="file ${isCollapsed(fi) ? "collapsed" : ""}" id="file-${fi}" data-file="${fi}">
       <div class="fhead" data-toggle="${fi}" tabindex="0"><span class="chev">${icon("chev")}</span>
         <span class="fname">${esc(name)}</span><span class="dir">${esc(dir)}${f.old ? ` ← ${esc(f.old)}` : ""}</span><span class="spacer"></span>
         <button class="ib vw" data-viewed="${fi}" aria-pressed="${v}" title="${v ? "Viewed" : "Mark as viewed"}  v" aria-label="Viewed">${icon(v ? "check" : "eye")}</button>
@@ -997,7 +1006,6 @@ function emptyState() {
   const [text, acts] = S.empty === "first" ? ["Open a project", [["Open folder…", openFolder], ["Add ssh remote…", () => openSettings({ scope: "user", page: "remotes" })]]]
     : S.empty === "clean" && S.ws ? ["No changes with whitespace hidden", []]
     : S.empty === "clean" ? ["No uncommitted changes", [["Pick a branch", () => $("targetPicker").click()]]]
-    : S.hideViewed ? ["Every file is viewed", [["Show viewed files", () => setHideViewed(false)]]]
     : ["No changed files", []];
   $("diff").innerHTML = `<div class="empty"><div class="box"><span>${text}</span>${acts.map((a, i) => `<button class="tb" data-empty="${i}">${a[0]}</button>`).join("")}</div></div>`;
   $("diff").querySelectorAll("[data-empty]").forEach((b) => b.onclick = acts[+b.dataset.empty][1]);
@@ -1045,7 +1053,7 @@ function wireDiff() {
       ["Comment on file", "", () => openComposer(fi, null, null, null)],
       [S.viewed.has(fi) ? "Mark as not viewed" : "Mark as viewed", "v", () => setViewed(fi, !S.viewed.has(fi))],
       null,
-      ["Open in editor", "Ctrl-O", () => say(`Opened ${FILES[fi].path}`)],
+      ["Open in editor", "Ctrl-O", () => say(`Opening ${FILES[fi].path}`)],
       ["Copy path", "", () => { navigator.clipboard?.writeText(FILES[fi].path).catch(() => {}); say("Path copied"); }],
     ]); };
   });
@@ -1078,7 +1086,7 @@ function wireDiff() {
         ["Ask assistant", "Ctrl-Enter", () => askAbout(fi, hi, r.a, r.b)],
         null,
         ["Copy", "Ctrl-C", () => say("Copied")],
-        ["Open in editor", "Ctrl-O", () => say(`Opened ${FILES[fi].path}:${lineNo(fi, hi, r.a)}`)],
+        ["Open in editor", "Ctrl-O", () => say(`Opening ${FILES[fi].path}:${lineNo(fi, hi, r.a)}`)],
         null,
         [S.ws ? "Show whitespace changes" : "Hide whitespace changes", "", () => setWs(!S.ws)],
       ]);
@@ -1201,7 +1209,8 @@ function renderFlags() {
 }
 function setHideViewed(on) { S.hideViewed = on; refreshRange(); renderFlags(); }
 function goLine(fi, hi, idx) {
-  if (!visible().includes(fi)) { S.hideViewed = false; S.commits = new Set(COMMITS.map((c) => c.sha)); renderFlags(); renderToolbar(); }
+  if (!diffFiles().includes(fi)) { resetCommits(); renderToolbar(); }
+  if (S.hideViewed && S.viewed.has(fi)) { S.hideViewed = false; renderFlags(); renderToolbar(); renderLeft(); }
   S.preview = null; S.active = fi; S.collapsed.delete(fi); S.sel = null;
   if (hi != null) S.cursor = { file: fi, hunk: hi, idx };
   renderDiff(); renderLeft();
@@ -1216,7 +1225,7 @@ function anchors() {
   const key = (a) => a.file * 1e6 + (a.hunk ?? -1) * 1e3 + (a.idx ?? -1);
   const a = (isMr() ? THREADS.filter((t) => !S.resolved.has(t.id)).map((t) => ({ file: t.file, hunk: t.hunk, idx: t.idx })) : [])
     .concat(S.drafts.filter((d) => d.file != null).map((d) => ({ file: d.file, hunk: d.hunk, idx: d.end })));
-  return a.filter((x) => visible().includes(x.file)).sort((x, y) => key(x) - key(y)).map((x) => ({ ...x, k: key(x) }));
+  return a.filter((x) => diffFiles().includes(x.file)).sort((x, y) => key(x) - key(y)).map((x) => ({ ...x, k: key(x) }));
 }
 function moveThread(dir) {
   const a = anchors(); if (!a.length) return;
@@ -1225,7 +1234,7 @@ function moveThread(dir) {
   goLine(n.file, n.hunk, n.idx);
 }
 function cancelComposer() { if (S.composer?.editing) { const { editing, ...d } = S.composer; S.drafts.push({ ...d, body: d.body.replace(/\n*```suggestion\n[\s\S]*?\n```/, "") }); } S.composer = null; renderDiff(); }
-function toggleFile(fi) { S.collapsed.has(fi) ? S.collapsed.delete(fi) : S.collapsed.add(fi); renderDiff(); }
+function toggleFile(fi) { if (S.hideViewed && S.viewed.has(fi)) return; S.collapsed.has(fi) ? S.collapsed.delete(fi) : S.collapsed.add(fi); renderDiff(); }
 function setViewed(fi, on) { if (on) { S.viewed.add(fi); S.collapsed.add(fi); } else { S.viewed.delete(fi); S.collapsed.delete(fi); } renderDiff(); renderLeft(); }
 function setMode(m, asked) {
   S.mode = m;
@@ -1239,7 +1248,8 @@ function reflow() { if (effMode() !== S.drawnMode) { renderToolbar(); renderDiff
 function jump(fi) {
   S.preview = null;
   if (fi === -1) { S.active = -1; S.ovCollapsed = false; renderDiff(); renderLeft(); $("diff").scrollTop = 0; return; }
-  if (!visible().includes(fi)) return;
+  if (!diffFiles().includes(fi)) return;
+  if (S.hideViewed && S.viewed.has(fi)) { S.hideViewed = false; renderFlags(); renderToolbar(); renderLeft(); }
   S.active = fi; S.collapsed.delete(fi);
   S.cursor = { file: fi, hunk: 0, idx: Math.max(0, FILES[fi].hunks[0].lines.findIndex(([k]) => k !== " ")) };
   renderDiff(); renderLeft();
@@ -1251,7 +1261,7 @@ function refreshRange() { if (S.active >= 0 && !visible().includes(S.active)) S.
 
 function stops() {
   const out = [];
-  visible().forEach((fi) => { if (S.collapsed.has(fi) || FILES[fi].generated) return; FILES[fi].hunks.forEach((h, hi) => h.lines.forEach(([k], i) => { if (k !== " " && (i === 0 || h.lines[i - 1][0] === " ")) out.push({ file: fi, hunk: hi, idx: i }); })); });
+  diffFiles().forEach((fi) => { if (isCollapsed(fi) || FILES[fi].generated) return; FILES[fi].hunks.forEach((h, hi) => h.lines.forEach(([k], i) => { if (k !== " " && (i === 0 || h.lines[i - 1][0] === " ")) out.push({ file: fi, hunk: hi, idx: i }); })); });
   return out;
 }
 function moveChange(dir) {
@@ -1263,8 +1273,12 @@ function moveChange(dir) {
 }
 function moveLine(dir) {
   if (!S.cursor) return moveChange(1);
-  const h = FILES[S.cursor.file].hunks[S.cursor.hunk];
-  S.cursor = { ...S.cursor, idx: Math.max(0, Math.min(h.lines.length - 1, S.cursor.idx + dir)) }; renderDiff();
+  const lines = diffFiles().filter((fi) => !isCollapsed(fi)).flatMap((fi) => FILES[fi].hunks.flatMap((h, hi) => h.lines.map((l, idx) => ({ file: fi, hunk: hi, idx }))));
+  const at = lines.findIndex((l) => l.file === S.cursor.file && l.hunk === S.cursor.hunk && l.idx === S.cursor.idx);
+  const next = lines[Math.max(0, Math.min(lines.length - 1, at + dir))], moved = next.file !== S.cursor.file;
+  S.cursor = next; S.sel = null;
+  if (moved) { S.active = next.file; renderLeft(); }
+  renderDiff();
   $("diff").querySelector(".row.cursor")?.scrollIntoView({ block: "nearest" });
 }
 function moveFile(dir) { const v = visible(), i = v.indexOf(S.active); jump(v[(i + dir + v.length) % v.length]); }
@@ -1274,9 +1288,10 @@ function viewAndNext() {
   if (next != null) jump(next);
 }
 function trackActive() {
-  let act = S.active; const top = $("diff").scrollTop + 4;
-  $("diff").querySelectorAll(".file").forEach((el) => { if (el.offsetTop <= top) act = +el.dataset.file; });
-  if (act !== S.active) { S.active = act; renderLeft(); }
+  let top = S.topSeen; const y = $("diff").scrollTop + 4;
+  $("diff").querySelectorAll(".file").forEach((el) => { if (el.offsetTop <= y) top = +el.dataset.file; });
+  if (top === S.topSeen) return;
+  S.topSeen = top; S.active = top; renderLeft();
 }
 
 function chipFor(fi, hi, a, b) { const n = FILES[fi].path.split("/").at(-1); return a === b ? `${n}:${lineNo(fi, hi, a)}` : `${n}:${lineNo(fi, hi, a)}-${lineNo(fi, hi, b)}`; }
@@ -1454,7 +1469,7 @@ $("projectPicker").onclick = (e) => popup(e.currentTarget,
     p.querySelectorAll("[data-p]").forEach((b) => b.onclick = () => {
       S.project = PROJECTS.find((x) => x.id === b.dataset.p); S.empty = null;
       S.target = S.project.forge ? MRS[0] : BRANCHES[1]; S.composer = null; S.active = isMr() ? -1 : 0;
-      S.commits = new Set(COMMITS.map((c) => c.sha)); closePop(); renderAll();
+      resetCommits(); closePop(); renderAll();
     });
     const add = { folder: () => { closePop(); openFolder(); }, ssh: () => { closePop(); openSettings({ scope: "user", page: "remotes" }); } };
     p.querySelectorAll("[data-add]").forEach((b) => b.onclick = add[b.dataset.add]);
@@ -1462,7 +1477,7 @@ $("projectPicker").onclick = (e) => popup(e.currentTarget,
 
 $("targetPicker").onclick = (e) => popup(e.currentTarget,
   `<input class="filter" aria-label="Find">` + targets().map((t, i, a) => `${t.group && t.group !== a[i - 1]?.group ? `<div class="group">${t.group}</div>` : ""}<button class="opt ${t.id === S.target.id ? "current" : ""}" data-t="${t.id}"><span class="title">${esc(t.label)}</span></button>`).join(""),
-  (p) => { filterList(p); p.querySelectorAll("[data-t]").forEach((b) => b.onclick = () => { S.target = targets().find((t) => t.id === b.dataset.t); S.empty = null; S.composer = null; S.active = isMr() ? -1 : 0; closePop(); renderAll(); }); });
+  (p) => { filterList(p); p.querySelectorAll("[data-t]").forEach((b) => b.onclick = () => { S.target = targets().find((t) => t.id === b.dataset.t); S.empty = null; S.composer = null; S.active = isMr() ? -1 : 0; resetCommits(); closePop(); renderAll(); }); });
 function optLabel(o) { const x = o.options.find(([v]) => v === o.value), l = x ? x[2] ?? x[1] : o.value; return o.cat === "thought_level" ? `Effort: ${l}` : l; }
 function newChat() { S.transcript = []; S.token++; S.busy = false; renderChat(); }
 function renderCbar() {
@@ -1567,7 +1582,7 @@ const ACTIONS = () => [
   [S.hideViewed ? "Show viewed files" : "Hide viewed files", "", () => setHideViewed(!S.hideViewed)],
   ["Go to thread…", "", () => setTimeout(() => openPalette("threads"))],
   ["Keyboard shortcuts", "?", () => setTimeout(() => openPalette("keys"))],
-  ["Collapse all files", "", () => { visible().forEach((i) => S.collapsed.add(i)); renderDiff(); }],
+  ["Collapse all files", "", () => { diffFiles().forEach((i) => S.collapsed.add(i)); renderDiff(); }],
   ["Expand all files", "", () => { S.collapsed.clear(); renderDiff(); }],
   ["Mark file as viewed and go to next", "v", viewAndNext],
   ["Show files as tree or list", "", () => { S.tree = !S.tree; renderLeft(); }],
@@ -1592,7 +1607,13 @@ const ACTIONS = () => [
   ["Mockup: agent asks to run a command", "", agentAsks],
   ["Mockup: git missing", "", () => { $("blocker").hidden = false; $("retryGit").focus(); }],
   ["Mockup: first launch", "", () => { S.empty = "first"; S.term = false; S.right = false; applyPanels(); renderTitle(); renderDiff(); }],
-  ["Mockup: no uncommitted changes", "", () => { S.project = PROJECTS.find((p) => p.id === "rever"); S.target = BRANCHES[0]; S.empty = "clean"; renderAll(); }],
+  ["Mockup: no uncommitted changes", "", () => { S.project = PROJECTS.find((p) => p.id === "rever"); S.target = BRANCHES[0]; S.empty = "clean"; resetCommits(); renderAll(); }],
+  ["Mockup: explorer fails to list files", "", () => showExplorer("failed")],
+  ["Mockup: explorer loading", "", () => showExplorer("loading")],
+  ["Mockup: file loading", "", () => showFile("loading")],
+  ["Mockup: binary file", "", () => showFile("binary")],
+  ["Mockup: file too large", "", () => showFile("large")],
+  ["Mockup: file fails to read", "", () => showFile("failed")],
   [OVERVIEW.state ? "Mockup: MR open again" : "Mockup: MR merged", "", () => { OVERVIEW.state = OVERVIEW.state ? null : "Merged"; if (OVERVIEW.state) S.verdict = "Commented"; renderDiff(); }],
 ];
 let palItems = [], palHl = 0, palMode = "";
@@ -1827,7 +1848,7 @@ document.addEventListener("keydown", (e) => {
 });
 document.addEventListener("contextmenu", (e) => { if (!e.target.closest("input, textarea, .transcript")) e.preventDefault(); });
 
-document.querySelectorAll("[data-tab]").forEach((b) => b.onclick = () => { S.tab = b.dataset.tab; renderLeft(); });
+document.querySelectorAll("[data-tab]").forEach((b) => b.onclick = () => { S.tab = b.dataset.tab; S.exp = null; renderLeft(); });
 $("sbLeft").onclick = () => togglePanel("left");
 $("newChat").onclick = newChat;
 $("sbRight").onclick = () => togglePanel("right");

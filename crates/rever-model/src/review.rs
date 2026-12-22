@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -82,6 +83,7 @@ pub struct FileDiff {
     pub patch: Arc<str>,
     pub generated: bool,
     pub full_context: bool,
+    pub blob: Arc<str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,6 +117,41 @@ pub struct Review {
     pub files: Arc<[Arc<FileDiff>]>,
     pub commits: Arc<[Commit]>,
     pub expanded: Arc<[Arc<str>]>,
+    pub history: Target,
+    pub viewed: Arc<BTreeMap<Arc<str>, Arc<str>>>,
+    pub listing: Listing,
+    pub open_file: Option<OpenFile>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Listing {
+    #[default]
+    Idle,
+    Loading {
+        job_id: JobId,
+    },
+    Ready(Arc<[Arc<str>]>),
+    Failed(Arc<str>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileText {
+    Text(Arc<str>),
+    Binary,
+    TooLarge,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileLoad {
+    Loading { job_id: JobId },
+    Ready(FileText),
+    Failed(Arc<str>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenFile {
+    pub path: Arc<str>,
+    pub load: FileLoad,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -165,6 +202,15 @@ pub enum GitJob {
         collapse_generated: bool,
         expanded: Arc<[Arc<str>]>,
     },
+    ListFiles {
+        repo: Arc<Path>,
+        target: Target,
+    },
+    ReadFile {
+        repo: Arc<Path>,
+        target: Target,
+        path: Arc<str>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -174,6 +220,8 @@ pub enum GitOutput {
         files: Arc<[Arc<FileDiff>]>,
         commits: Option<Arc<[Commit]>>,
     },
+    Paths(Arc<[Arc<str>]>),
+    File(FileText),
 }
 
 pub fn default_target(repo: &Repo) -> Target {
@@ -203,6 +251,28 @@ pub fn target_choices(repo: &Repo, current: &Target) -> Vec<Target> {
         );
     }
     choices
+}
+
+pub fn is_viewed(review: &Review, file: &FileDiff) -> bool {
+    review.viewed.get(&file.new_path) == Some(&file.blob)
+}
+
+pub fn is_shown(review: &Review, file: &FileDiff, hide_viewed: bool) -> bool {
+    !hide_viewed || !is_viewed(review, file)
+}
+
+pub fn commit_span(review: &Review) -> Option<(usize, usize)> {
+    let position = |sha: &Arc<str>| review.commits.iter().position(|commit| commit.sha == *sha);
+    match &review.target {
+        Target::WorkingTree => None,
+        Target::Branch { .. } => Some((0, review.commits.len().checked_sub(1)?)),
+        Target::Commit { sha } => position(sha).map(|index| (index, index)),
+        Target::Range { from, to } => {
+            let newest = position(to)?;
+            let oldest = position(from)?;
+            Some((newest.min(oldest), newest.max(oldest)))
+        }
+    }
 }
 
 pub fn starts_collapsed(file: &FileDiff, collapse_generated: bool) -> bool {
@@ -305,14 +375,18 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
     let repo = repo.clone();
     let collapse_generated = active_settings(state).collapse_generated;
 
-    let commits = match (&target, state.reviews.values().next()) {
-        (Target::Commit { .. } | Target::Range { .. }, Some(old))
-            if old.project_id == project_id =>
-        {
-            old.commits.clone()
-        }
-        _ => Arc::default(),
-    };
+    let carried = state
+        .reviews
+        .values()
+        .next()
+        .filter(|old| old.project_id == project_id)
+        .filter(|old| {
+            matches!(target, Target::Commit { .. } | Target::Range { .. }) || target == old.history
+        })
+        .map(|old| (old.history.clone(), old.commits.clone(), old.viewed.clone()));
+    let inherited = carried.is_some();
+    let (history, commits, viewed) =
+        carried.unwrap_or_else(|| (target.clone(), Arc::default(), Arc::default()));
 
     let mut effects = close_review(state);
     let review_id = ReviewId(take_id(state));
@@ -325,6 +399,10 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
         files: Arc::default(),
         commits,
         expanded: Arc::default(),
+        history: history.clone(),
+        viewed,
+        listing: Listing::Idle,
+        open_file: None,
     };
     Arc::make_mut(&mut state.reviews).insert(review_id, Arc::new(review));
     state.active_project_id = Some(project_id);
@@ -339,6 +417,13 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
             expanded: Arc::default(),
         },
     ));
+    if !inherited {
+        effects.push(Effect::LoadReviewState(
+            review_id,
+            repo.path.clone(),
+            history,
+        ));
+    }
     effects
 }
 
@@ -368,9 +453,45 @@ pub(crate) fn git_done(
                     review.commits = commits;
                 }
             }
-            Ok(GitOutput::Repo(_)) => review.load = Load::Failed("git: unexpected output".into()),
+            Ok(GitOutput::Repo(_) | GitOutput::Paths(_) | GitOutput::File(_)) => {
+                review.load = Load::Failed("git: unexpected output".into());
+            }
             Err(text) => review.load = Load::Failed(text.into()),
         }
+        return Vec::new();
+    }
+
+    if let Some(review) = Arc::make_mut(&mut state.reviews)
+        .values_mut()
+        .find(|review| review.listing == Listing::Loading { job_id })
+    {
+        Arc::make_mut(review).listing = match result {
+            Ok(GitOutput::Paths(paths)) => Listing::Ready(paths),
+            Ok(GitOutput::Repo(_) | GitOutput::Review { .. } | GitOutput::File(_)) => {
+                Listing::Failed("git: unexpected output".into())
+            }
+            Err(text) => Listing::Failed(text.into()),
+        };
+        return Vec::new();
+    }
+
+    if let Some(review) = Arc::make_mut(&mut state.reviews)
+        .values_mut()
+        .find(|review| {
+            review
+                .open_file
+                .as_ref()
+                .is_some_and(|open| open.load == FileLoad::Loading { job_id })
+        })
+        && let Some(open) = Arc::make_mut(review).open_file.as_mut()
+    {
+        open.load = match result {
+            Ok(GitOutput::File(text)) => FileLoad::Ready(text),
+            Ok(GitOutput::Repo(_) | GitOutput::Review { .. } | GitOutput::Paths(_)) => {
+                FileLoad::Failed("git: unexpected output".into())
+            }
+            Err(text) => FileLoad::Failed(text.into()),
+        };
     }
     Vec::new()
 }
@@ -379,7 +500,9 @@ fn project_done(state: &mut State, index: usize, result: Result<GitOutput, Strin
     let project_id = state.projects[index].project_id;
     let repo = match result {
         Ok(GitOutput::Repo(repo)) => Ok(repo),
-        Ok(GitOutput::Review { .. }) => Err("git: unexpected output".into()),
+        Ok(GitOutput::Review { .. } | GitOutput::Paths(_) | GitOutput::File(_)) => {
+            Err("git: unexpected output".into())
+        }
         Err(text) => Err(text),
     };
 
@@ -402,14 +525,22 @@ fn project_done(state: &mut State, index: usize, result: Result<GitOutput, Strin
 }
 
 fn close_review(state: &mut State) -> Vec<Effect> {
-    let effects = state
-        .reviews
-        .values()
-        .filter_map(|review| match review.load {
-            Load::Loading { job_id } => Some(Effect::Cancel(job_id)),
-            Load::Ready | Load::Failed(_) => None,
-        })
-        .collect();
+    let mut effects = Vec::new();
+    for review in state.reviews.values() {
+        if let Load::Loading { job_id } = review.load {
+            effects.push(Effect::Cancel(job_id));
+        }
+        if let Listing::Loading { job_id } = review.listing {
+            effects.push(Effect::Cancel(job_id));
+        }
+        if let Some(OpenFile {
+            load: FileLoad::Loading { job_id },
+            ..
+        }) = &review.open_file
+        {
+            effects.push(Effect::Cancel(*job_id));
+        }
+    }
     state.reviews = Arc::default();
     effects
 }
@@ -440,6 +571,199 @@ pub(crate) fn expand_file(state: &mut State, review_id: ReviewId, path: Arc<str>
     }
     review.expanded = review.expanded.iter().cloned().chain([path]).collect();
     reload(state, review_id)
+}
+
+pub(crate) fn mark_viewed(
+    state: &mut State,
+    review_id: ReviewId,
+    path: Arc<str>,
+    on: bool,
+) -> Vec<Effect> {
+    let Some(review) = state.reviews.get(&review_id) else {
+        return Vec::new();
+    };
+    let Some(repo) = repo_path(state, review.project_id) else {
+        return Vec::new();
+    };
+    let Some(file) = review.files.iter().find(|file| file.new_path == path) else {
+        return Vec::new();
+    };
+
+    let mut viewed = (*review.viewed).clone();
+    let changed = if on {
+        viewed.get(&path) != Some(&file.blob)
+    } else {
+        viewed.contains_key(&path)
+    };
+    if !changed {
+        return Vec::new();
+    }
+    if on {
+        viewed.insert(path, file.blob.clone());
+    } else {
+        viewed.remove(&path);
+    }
+
+    let history = review.history.clone();
+    let viewed = Arc::new(viewed);
+    if let Some(review) = review_mut(state, review_id) {
+        review.viewed = viewed.clone();
+    }
+    vec![Effect::SaveReviewState(repo, history, viewed)]
+}
+
+pub(crate) fn review_state_loaded(
+    state: &mut State,
+    review_id: ReviewId,
+    loaded: Arc<BTreeMap<Arc<str>, Arc<str>>>,
+) -> Vec<Effect> {
+    let Some(review) = state.reviews.get(&review_id) else {
+        return Vec::new();
+    };
+    let Some(repo) = repo_path(state, review.project_id) else {
+        return Vec::new();
+    };
+
+    let had_marks = !review.viewed.is_empty();
+    let mut merged = (*loaded).clone();
+    merged.extend(
+        review
+            .viewed
+            .iter()
+            .map(|(path, blob)| (path.clone(), blob.clone())),
+    );
+    let history = review.history.clone();
+    let merged = Arc::new(merged);
+    if let Some(review) = review_mut(state, review_id) {
+        review.viewed = merged.clone();
+    }
+    if had_marks {
+        vec![Effect::SaveReviewState(repo, history, merged)]
+    } else {
+        Vec::new()
+    }
+}
+
+pub(crate) fn check_commit(
+    state: &mut State,
+    review_id: ReviewId,
+    sha: Arc<str>,
+    on: bool,
+) -> Vec<Effect> {
+    let Some(review) = state.reviews.get(&review_id) else {
+        return Vec::new();
+    };
+    let Some(index) = review.commits.iter().position(|commit| commit.sha == sha) else {
+        return Vec::new();
+    };
+
+    let (lo, hi) = commit_span(review).unwrap_or((index, index));
+    let span = if on {
+        (lo.min(index), hi.max(index))
+    } else if lo == hi || index < lo || index > hi {
+        return Vec::new();
+    } else if index == lo {
+        (lo + 1, hi)
+    } else if index == hi {
+        (lo, hi - 1)
+    } else {
+        (lo, index - 1)
+    };
+
+    let target = span_target(review, span);
+    if target == review.target {
+        return Vec::new();
+    }
+    let project_id = review.project_id;
+    open_review(state, project_id, target)
+}
+
+fn span_target(review: &Review, (lo, hi): (usize, usize)) -> Target {
+    if (lo, hi) == (0, review.commits.len() - 1) && matches!(review.history, Target::Branch { .. })
+    {
+        return review.history.clone();
+    }
+    if lo == hi {
+        return Target::Commit {
+            sha: review.commits[lo].sha.clone(),
+        };
+    }
+    Target::Range {
+        from: review.commits[hi].sha.clone(),
+        to: review.commits[lo].sha.clone(),
+    }
+}
+
+pub(crate) fn list_files(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
+    let Some(review) = state.reviews.get(&review_id) else {
+        return Vec::new();
+    };
+    if matches!(review.listing, Listing::Loading { .. } | Listing::Ready(_)) {
+        return Vec::new();
+    }
+    let Some(repo) = repo_path(state, review.project_id) else {
+        return Vec::new();
+    };
+    let target = review.target.clone();
+
+    let job_id = JobId(take_id(state));
+    if let Some(review) = review_mut(state, review_id) {
+        review.listing = Listing::Loading { job_id };
+    }
+    vec![Effect::Git(job_id, GitJob::ListFiles { repo, target })]
+}
+
+pub(crate) fn open_file(state: &mut State, review_id: ReviewId, path: Arc<str>) -> Vec<Effect> {
+    let Some(review) = state.reviews.get(&review_id) else {
+        return Vec::new();
+    };
+    let Some(repo) = repo_path(state, review.project_id) else {
+        return Vec::new();
+    };
+    let target = review.target.clone();
+
+    let mut effects = Vec::new();
+    if let Some(OpenFile {
+        load: FileLoad::Loading { job_id },
+        ..
+    }) = &review.open_file
+    {
+        effects.push(Effect::Cancel(*job_id));
+    }
+
+    let job_id = JobId(take_id(state));
+    if let Some(review) = review_mut(state, review_id) {
+        review.open_file = Some(OpenFile {
+            path: path.clone(),
+            load: FileLoad::Loading { job_id },
+        });
+    }
+    effects.push(Effect::Git(job_id, GitJob::ReadFile { repo, target, path }));
+    effects
+}
+
+pub(crate) fn close_file(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
+    let Some(review) = review_mut(state, review_id) else {
+        return Vec::new();
+    };
+    let Some(open) = review.open_file.take() else {
+        return Vec::new();
+    };
+    match open.load {
+        FileLoad::Loading { job_id } => vec![Effect::Cancel(job_id)],
+        FileLoad::Ready(_) | FileLoad::Failed(_) => Vec::new(),
+    }
+}
+
+fn repo_path(state: &State, project_id: ProjectId) -> Option<Arc<Path>> {
+    let project = state
+        .projects
+        .iter()
+        .find(|project| project.project_id == project_id)?;
+    match &project.load {
+        ProjectLoad::Ready(repo) => Some(repo.path.clone()),
+        ProjectLoad::Loading { .. } | ProjectLoad::Failed(_) => None,
+    }
 }
 
 fn reload(state: &mut State, review_id: ReviewId) -> Vec<Effect> {

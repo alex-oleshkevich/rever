@@ -4,6 +4,7 @@ mod menu;
 mod palette;
 mod picker;
 mod theme;
+mod tree;
 mod workbench;
 
 use gpui_kit::component::TitleBar;
@@ -22,6 +23,7 @@ pub use menu::{menu, menu_entry};
 pub use palette::{disabled_option_row, option_row, palette, palette_layer, shortcut_row};
 pub use picker::{PickerItem, PickerPicked, PickerState, picker_popover};
 pub use theme::{Palette, apply_theme};
+pub use tree::path_tree;
 pub use workbench::{Panel, Panels, PanelsChanged, Side, WorkbenchState, workbench};
 
 #[derive(Clone, Copy, Debug)]

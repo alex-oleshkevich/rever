@@ -13,6 +13,7 @@ const SMALL_LINES: usize = 10;
 const FAR_LINES: usize = 40;
 const HUGE_LINES: usize = 6000;
 const HUGE_CHANGED_LINES: usize = 2600;
+const BIG_FILE_BYTES: usize = 1_048_576;
 
 pub struct FixtureRepo {
     _dir: TempDir,
@@ -277,6 +278,37 @@ fn diff(path: &Path, home: &Path) {
     g.write("gen.js", edited("g", SMALL_LINES, &[(5, "G5"), (6, "G6")]));
 }
 
+fn sidebar(path: &Path, home: &Path) {
+    let g = init(path, home);
+    g.write("README.md", "readme\n");
+    g.write("docs/guide/intro.md", "intro\n");
+    g.write("src/a/x.rs", "x\n");
+    g.write("src/a/y.rs", "y\n");
+    g.write("src/b.rs", "b\n");
+    let mut big = vec![b'a'; BIG_FILE_BYTES];
+    big.push(b'\n');
+    g.write("big.txt", big);
+    g.write("logo.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR");
+    g.git(&["add", "-A"]);
+    g.commit("2026-01-01T00:00:00Z", "Base");
+
+    g.git(&["checkout", "-q", "-b", "feature"]);
+    g.write("src/c.rs", numbered("c", 1..=120));
+    g.git(&["add", "-A"]);
+    g.commit("2026-01-02T00:00:00Z", "Add c");
+
+    g.write("src/b.rs", "b\nb2\n");
+    g.git(&["add", "-A"]);
+    g.commit("2026-01-03T00:00:00Z", "Edit b");
+
+    g.write("src/a/x.rs", "x\nx2\n");
+    g.git(&["add", "-A"]);
+    g.commit("2026-01-04T00:00:00Z", "Edit x");
+
+    g.write("README.md", "readme\nmore\n");
+    g.write("notes/todo.txt", "todo\n");
+}
+
 fn clean(path: &Path, home: &Path) {
     let g = init(path, home);
     g.write("a.txt", "a\n");
@@ -331,6 +363,15 @@ pub fn build_diff_repo(path: &Path) {
 
 pub fn diff_repo() -> FixtureRepo {
     temp_repo(diff)
+}
+
+pub fn build_sidebar_repo(path: &Path) {
+    let home = PathBuf::from(format!("{}.home", path.display()));
+    sidebar(path, &home);
+}
+
+pub fn sidebar_repo() -> FixtureRepo {
+    temp_repo(sidebar)
 }
 
 pub fn build_clean_repo(path: &Path) {

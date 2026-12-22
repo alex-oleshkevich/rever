@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -6,9 +7,10 @@ use serde::{Deserialize, Serialize};
 mod review;
 
 pub use review::{
-    Branch, Commit, FileDiff, FileKind, FileStatus, GitCheck, GitJob, GitOutput, JobId, Load,
-    Project, ProjectId, ProjectLoad, Repo, Review, ReviewId, Source, Target, active_settings,
-    default_target, starts_collapsed, target_choices,
+    Branch, Commit, FileDiff, FileKind, FileLoad, FileStatus, FileText, GitCheck, GitJob,
+    GitOutput, JobId, Listing, Load, OpenFile, Project, ProjectId, ProjectLoad, Repo, Review,
+    ReviewId, Source, Target, active_settings, commit_span, default_target, is_shown, is_viewed,
+    starts_collapsed, target_choices,
 };
 
 const DEFAULT_UI_FONT_SIZE: u16 = 14;
@@ -371,6 +373,7 @@ pub struct State {
     pub active_project_id: Option<ProjectId>,
     pub project_settings: Arc<ProjectSettings>,
     pub hide_whitespace: bool,
+    pub hide_viewed: bool,
     next_id: u64,
 }
 
@@ -403,6 +406,12 @@ pub enum UiMsg {
     EditSettingsFile,
     HideWhitespace(bool),
     ExpandFile(ReviewId, Arc<str>),
+    MarkViewed(ReviewId, Arc<str>, bool),
+    HideViewed(bool),
+    CheckCommit(ReviewId, Arc<str>, bool),
+    ListFiles(ReviewId),
+    OpenFile(ReviewId, Arc<str>),
+    CloseFile(ReviewId),
 }
 
 #[derive(Debug)]
@@ -414,6 +423,7 @@ pub enum Msg {
     Git(JobId, Result<GitOutput, String>),
     GitChecked(GitCheck),
     ActionFailed(String),
+    ReviewState(ReviewId, Arc<BTreeMap<Arc<str>, Arc<str>>>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -427,6 +437,8 @@ pub enum Effect {
     CheckGit,
     SaveProjectSettings(Arc<ProjectSettings>),
     OpenSettingsFile,
+    LoadReviewState(ReviewId, Arc<Path>, Target),
+    SaveReviewState(Arc<Path>, Target, Arc<BTreeMap<Arc<str>, Arc<str>>>),
 }
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
@@ -512,6 +524,22 @@ fn step(state: &mut State, msg: Msg) -> Vec<Effect> {
         Msg::Ui(UiMsg::ExpandFile(review_id, path)) => review::expand_file(state, review_id, path),
         Msg::Ui(UiMsg::CheckGit) => vec![Effect::CheckGit],
         Msg::Git(job_id, result) => review::git_done(state, job_id, result),
+        Msg::ReviewState(review_id, viewed) => {
+            review::review_state_loaded(state, review_id, viewed)
+        }
+        Msg::Ui(UiMsg::MarkViewed(review_id, path, on)) => {
+            review::mark_viewed(state, review_id, path, on)
+        }
+        Msg::Ui(UiMsg::HideViewed(on)) => {
+            state.hide_viewed = on;
+            Vec::new()
+        }
+        Msg::Ui(UiMsg::CheckCommit(review_id, sha, on)) => {
+            review::check_commit(state, review_id, sha, on)
+        }
+        Msg::Ui(UiMsg::ListFiles(review_id)) => review::list_files(state, review_id),
+        Msg::Ui(UiMsg::OpenFile(review_id, path)) => review::open_file(state, review_id, path),
+        Msg::Ui(UiMsg::CloseFile(review_id)) => review::close_file(state, review_id),
         Msg::GitChecked(check) => {
             state.git = check;
             Vec::new()

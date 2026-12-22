@@ -1,8 +1,13 @@
+pub mod changes;
 pub mod commands;
+pub mod explorer;
+pub mod file_view;
+pub mod history;
 pub mod keymap;
 pub mod logs;
 pub mod review_pane;
 pub mod settings;
+pub mod sidebar;
 pub mod spike;
 pub mod targets;
 pub mod workspace;

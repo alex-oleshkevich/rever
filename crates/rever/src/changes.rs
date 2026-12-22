@@ -1,0 +1,318 @@
+use std::{
+    collections::{BTreeSet, HashMap},
+    rc::Rc,
+    sync::Arc,
+};
+
+use gpui_kit::{
+    AppContext as _, Context, Entity, EventEmitter, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, TestSupportExt as _, Window,
+    base::TestTextExt as _,
+    component::{
+        Icon, IconName, Sizable as _, h_flex,
+        list::ListItem,
+        menu::PopupMenuItem,
+        tree::{Tree, TreeEvent, TreeItem, TreeState},
+    },
+    div,
+    prelude::FluentBuilder as _,
+    px,
+};
+use rever_core::{FileDiff, FileStatus, Review, UiMsg, is_shown, is_viewed};
+use rever_ui::{Palette, key_text, menu, option_row, path_tree};
+
+use crate::{
+    sidebar::{
+        INDENT_BASE, INDENT_STEP, MENU_ROW_HEIGHT, ROW_HEIGHT, SidebarEvent, copy_path_item,
+        file_color, menu_row,
+    },
+    workspace::MarkViewedAndNext,
+};
+
+const ROW_GAP: f32 = 6.;
+const MARK_LABEL_GAP: f32 = 4.;
+
+pub struct ChangesView {
+    tree: Entity<TreeState>,
+    review: Option<Arc<Review>>,
+    by_path: Rc<HashMap<Arc<str>, Arc<FileDiff>>>,
+    hide_viewed: bool,
+    as_tree: bool,
+    closed: BTreeSet<SharedString>,
+    active: Option<SharedString>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<SidebarEvent> for ChangesView {}
+
+impl ChangesView {
+    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+        let tree = cx.new(|cx| TreeState::new(cx));
+        let subscription = cx.subscribe(&tree, |this, _, event: &TreeEvent, _| match event {
+            TreeEvent::Collapsed(id) => {
+                this.closed.insert(id.clone());
+            }
+            TreeEvent::Expanded(id) => {
+                this.closed.remove(id);
+            }
+        });
+
+        Self {
+            tree,
+            review: None,
+            by_path: Rc::default(),
+            hide_viewed: false,
+            as_tree: true,
+            closed: BTreeSet::new(),
+            active: None,
+            _subscriptions: vec![subscription],
+        }
+    }
+
+    pub fn show(&mut self, review: &Arc<Review>, hide_viewed: bool, cx: &mut Context<Self>) {
+        let hide_changed = self.hide_viewed != hide_viewed;
+        if !hide_changed
+            && self
+                .review
+                .as_ref()
+                .is_some_and(|old| Arc::ptr_eq(old, review))
+        {
+            return;
+        }
+
+        let (files_changed, viewed_changed) = self.review.as_ref().map_or((true, true), |old| {
+            (
+                !Arc::ptr_eq(&old.files, &review.files),
+                !Arc::ptr_eq(&old.viewed, &review.viewed),
+            )
+        });
+        self.review = Some(review.clone());
+        self.hide_viewed = hide_viewed;
+        if files_changed {
+            self.by_path = Rc::new(
+                review
+                    .files
+                    .iter()
+                    .map(|file| (file.new_path.clone(), file.clone()))
+                    .collect(),
+            );
+        }
+        if files_changed || hide_changed || (viewed_changed && hide_viewed) {
+            self.rebuild(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn set_active(&mut self, path: Option<SharedString>, cx: &mut Context<Self>) {
+        self.active = path;
+        self.select_active(cx);
+    }
+
+    pub fn toggle_tree(&mut self, cx: &mut Context<Self>) {
+        self.as_tree = !self.as_tree;
+        self.rebuild(cx);
+        cx.notify();
+    }
+
+    fn rebuild(&mut self, cx: &mut Context<Self>) {
+        let Some(review) = &self.review else {
+            return;
+        };
+        let hide = self.hide_viewed;
+        let paths = review
+            .files
+            .iter()
+            .filter(|file| is_shown(review, file, hide))
+            .map(|file| file.new_path.clone())
+            .collect::<Vec<_>>();
+        let items = if self.as_tree {
+            path_tree(paths.iter().map(|path| &**path), true, |dir| {
+                !self.closed.contains(dir)
+            })
+        } else {
+            paths
+                .iter()
+                .map(|path| TreeItem::new(path.to_string(), path.to_string()))
+                .collect()
+        };
+
+        self.tree.update(cx, |tree, cx| tree.set_items(items, cx));
+        self.select_active(cx);
+    }
+
+    fn select_active(&mut self, cx: &mut Context<Self>) {
+        let active = self.active.clone();
+        self.tree.update(cx, |tree, cx| {
+            let index = active.as_ref().and_then(|active| tree.index_of(active));
+            tree.set_selected_index(index, cx);
+            if let Some(index) = index {
+                tree.scroll_to_item(index, ScrollStrategy::Nearest);
+            }
+        });
+    }
+}
+
+impl Render for ChangesView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = *cx.global::<Palette>();
+        let view = cx.entity().downgrade();
+        let as_tree = self.as_tree;
+        let by_path = self.by_path.clone();
+        let review = self.review.clone();
+        let row_view = view.clone();
+        let row_review = review.clone();
+        let menu_by_path = by_path.clone();
+
+        let tree = Tree::new(&self.tree, move |_, entry, selected, _, _| {
+            let item = entry.item();
+            let path = item.id.clone();
+            let label = item.label.clone();
+            let depth = if as_tree { entry.depth() } else { 0 };
+            let row = ListItem::new(SharedString::from(format!("change-{path}")))
+                .aria_selected(selected)
+                .h(px(ROW_HEIGHT))
+                .py_0()
+                .pl(px(INDENT_BASE + depth as f32 * INDENT_STEP))
+                .pr(px(INDENT_BASE))
+                .accessibility_label(path.clone());
+            let name = |color: Hsla| {
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(color)
+                    .child(label.clone())
+                    .test_text(label.clone())
+            };
+
+            if entry.is_folder() {
+                let chevron = if entry.is_expanded() {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                };
+                return row.child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap(px(ROW_GAP))
+                        .child(Icon::new(chevron).small().text_color(palette.faint))
+                        .child(
+                            Icon::new(IconName::Folder)
+                                .small()
+                                .text_color(palette.muted),
+                        )
+                        .child(name(palette.text)),
+                );
+            }
+
+            let file = by_path.get(&*path);
+            let viewed = file
+                .zip(row_review.as_ref())
+                .is_some_and(|(file, review)| is_viewed(review, file));
+            let color = if viewed {
+                palette.faint
+            } else {
+                file.map_or(palette.text, |file| file_color(file.status, &palette))
+            };
+            let renamed_from = file
+                .filter(|file| file.status == FileStatus::Renamed)
+                .map(|file| {
+                    let old = &*file.old_path;
+                    format!("← {}", old.rsplit_once('/').map_or(old, |(_, base)| base))
+                });
+            let jump_view = row_view.clone();
+            let jump_path: Arc<str> = Arc::from(&*path);
+
+            row.on_click(move |_, _, cx| {
+                jump_view
+                    .update(cx, |_, cx| cx.emit(SidebarEvent::Jump(jump_path.clone())))
+                    .ok();
+            })
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(px(ROW_GAP))
+                    .child(Icon::new(IconName::File).small().text_color(palette.muted))
+                    .child(name(color))
+                    .when_some(renamed_from, |row, old| {
+                        row.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .ml(px(MARK_LABEL_GAP))
+                                .text_color(palette.faint)
+                                .child(old),
+                        )
+                    })
+                    .when(viewed, |row| {
+                        row.child(div().flex_1()).child(
+                            div()
+                                .id(SharedString::from(format!("viewed-mark-{path}")))
+                                .child(Icon::new(IconName::Check).small().text_color(palette.add))
+                                .test_support(),
+                        )
+                    }),
+            )
+        })
+        .context_menu(move |_, entry, popup, _, _| {
+            let Some(review) = &review else {
+                return popup;
+            };
+            if entry.is_folder() {
+                return popup;
+            }
+            let path: Arc<str> = Arc::from(&*entry.item().id);
+            let viewed = menu_by_path
+                .get(&*path)
+                .is_some_and(|file| is_viewed(review, file));
+            let label = if viewed {
+                "Mark as not viewed"
+            } else {
+                "Mark as viewed"
+            };
+            let toggle_label = if as_tree {
+                "Show as list"
+            } else {
+                "Show as tree"
+            };
+
+            let review_id = review.review_id;
+            let mark_view = view.clone();
+            let mark_path = path.clone();
+            let mark = PopupMenuItem::element(move |_, cx| {
+                option_row(label, key_text(&MarkViewedAndNext, cx), cx).h(px(MENU_ROW_HEIGHT))
+            })
+            .accessibility_label(label)
+            .on_click(move |_, _, cx| {
+                mark_view
+                    .update(cx, |_, cx| {
+                        cx.emit(SidebarEvent::Send(UiMsg::MarkViewed(
+                            review_id,
+                            mark_path.clone(),
+                            !viewed,
+                        )))
+                    })
+                    .ok();
+            });
+            let toggle_view = view.clone();
+            let toggle = menu_row(toggle_label, move |cx| {
+                toggle_view.update(cx, |this, cx| this.toggle_tree(cx)).ok();
+            });
+
+            menu(popup)
+                .item(mark)
+                .item(copy_path_item(view.clone(), path))
+                .separator()
+                .item(toggle)
+        });
+
+        div()
+            .id("changes")
+            .key_context("Sidebar")
+            .size_full()
+            .child(tree)
+            .test_support()
+    }
+}

@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use rever_model::{
     Branch, Commit, Effect, FileDiff, FileKind, FileStatus, GitCheck, GitJob, GitOutput, JobId,
-    Load, Msg, Project, ProjectId, ProjectLoad, Repo, Review, ReviewId, Source, State, Target,
-    UiMsg, default_target, target_choices, update,
+    Listing, Load, Msg, Project, ProjectId, ProjectLoad, Repo, Review, ReviewId, Source, State,
+    Target, UiMsg, default_target, target_choices, update,
 };
 
 fn sample_repo(dirty: bool, head: Option<&str>, base: Option<&str>) -> Repo {
@@ -48,6 +48,7 @@ fn file() -> Arc<[Arc<FileDiff>]> {
         patch: "diff --git a/a.txt b/a.txt\n".into(),
         generated: false,
         full_context: true,
+        blob: "".into(),
     })])
 }
 
@@ -136,6 +137,7 @@ fn open_project_starts_a_job() {
 // AND only review 2 exists
 // AND review 2 is uncommitted changes, loading as job 3
 // AND git job 3 loads that review
+// AND the last effect loads the state file of review 2's history, the working tree
 #[test]
 fn ready_project_opens_default_target() {
     let mut state = opened("/r");
@@ -169,20 +171,27 @@ fn ready_project_opens_default_target() {
             files: Arc::from([]),
             commits: Arc::from([]),
             expanded: [].into(),
+            history: Target::WorkingTree,
+            viewed: Arc::default(),
+            listing: Listing::Idle,
+            open_file: None,
         }
     );
     assert_eq!(
         effects,
-        vec![Effect::Git(
-            JobId(3),
-            GitJob::LoadReview {
-                repo: Path::new("/r").into(),
-                target: Target::WorkingTree,
-                hide_whitespace: false,
-                collapse_generated: true,
-                expanded: [].into(),
-            }
-        )]
+        vec![
+            Effect::Git(
+                JobId(3),
+                GitJob::LoadReview {
+                    repo: Path::new("/r").into(),
+                    target: Target::WorkingTree,
+                    hide_whitespace: false,
+                    collapse_generated: true,
+                    expanded: [].into(),
+                }
+            ),
+            Effect::LoadReviewState(ReviewId(2), Path::new("/r").into(), Target::WorkingTree)
+        ]
     );
 }
 
@@ -221,6 +230,7 @@ fn review_result_fills_review() {
 // THEN job 3 is cancelled
 // AND git job 5 loads review 4 for that branch
 // AND review 4 is the only review, loading as job 5
+// AND the last effect loads the state file of review 4's history, the new target
 #[test]
 fn new_target_cancels_running_job() {
     let mut state = project_loaded();
@@ -239,12 +249,13 @@ fn new_target_cancels_running_job() {
                 JobId(5),
                 GitJob::LoadReview {
                     repo: Path::new("/r").into(),
-                    target,
+                    target: target.clone(),
                     hide_whitespace: false,
                     collapse_generated: true,
                     expanded: [].into(),
                 }
             ),
+            Effect::LoadReviewState(ReviewId(4), Path::new("/r").into(), target),
         ]
     );
     assert_eq!(

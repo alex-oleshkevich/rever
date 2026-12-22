@@ -1,3 +1,4 @@
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
@@ -308,6 +309,7 @@ pub fn status_bar(cx: &App) -> Div {
 
 pub fn empty_state(text: impl Into<SharedString>, cx: &App) -> Div {
     let palette = cx.global::<Palette>();
+    let text = text.into();
 
     v_flex()
         .size_full()
@@ -321,7 +323,8 @@ pub fn empty_state(text: impl Into<SharedString>, cx: &App) -> Div {
             div()
                 .max_w(px(EMPTY_MAX_WIDTH))
                 .text_color(palette.text)
-                .child(text.into()),
+                .child(text.clone())
+                .test_text(text),
         )
 }
 

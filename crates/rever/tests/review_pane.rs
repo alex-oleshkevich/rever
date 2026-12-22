@@ -13,8 +13,8 @@ use gpui_kit::{
 };
 use rever::review_pane::{ReviewPane, shown_mode};
 use rever_core::{
-    DiffView, FileDiff, FileKind, FileStatus, Load, ProjectId, Review, ReviewId, Settings, Target,
-    UiMsg,
+    DiffView, FileDiff, FileKind, FileStatus, Listing, Load, ProjectId, Review, ReviewId, Settings,
+    Target, UiMsg,
 };
 use rever_ui::Metrics;
 
@@ -34,6 +34,7 @@ const HEIGHT: f32 = 900.;
 const READY_ROUNDS: usize = 20;
 const FULL_CONTEXT: u16 = 999;
 const SENTINEL: &str = "sentinel";
+const ABOVE_CLICKED: usize = 6;
 
 struct Harness {
     window: AnyWindowHandle,
@@ -93,8 +94,9 @@ impl Harness {
 
     fn begin(&self, cx: &mut TestAppContext, review: &Review, settings: &Settings, hide: bool) {
         cx.update_window(self.window, |_, window, cx| {
-            self.pane
-                .update(cx, |pane, cx| pane.show(review, settings, hide, window, cx));
+            self.pane.update(cx, |pane, cx| {
+                pane.show(review, settings, hide, false, window, cx)
+            });
         })
         .unwrap();
     }
@@ -164,12 +166,6 @@ impl Harness {
         self.settle(cx);
     }
 
-    fn press(&self, cx: &mut TestAppContext, key: &str) {
-        cx.update_window(self.window, |_, window, cx| window.press(key, cx))
-            .unwrap();
-        self.settle(cx);
-    }
-
     fn seed_clipboard(&self, cx: &mut TestAppContext) {
         cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(SENTINEL.to_string())));
     }
@@ -194,15 +190,6 @@ impl Harness {
         let position = cx
             .update_window(self.window, |_, window, _| {
                 window.find_by_label(label).bounds().center()
-            })
-            .unwrap();
-        self.right_click_at(cx, position);
-    }
-
-    fn right_click_id(&self, cx: &mut TestAppContext, id: &'static str) {
-        let position = cx
-            .update_window(self.window, |_, window, _| {
-                window.find(id).bounds().center()
             })
             .unwrap();
         self.right_click_at(cx, position);
@@ -239,6 +226,7 @@ fn file(path: &str, patch: String, full_context: bool, generated: bool) -> FileD
         patch: patch.into(),
         generated,
         full_context,
+        blob: "".into(),
     }
 }
 
@@ -307,6 +295,10 @@ fn review(id: u64, files: Vec<FileDiff>) -> Review {
         files: files.into_iter().map(Arc::new).collect(),
         commits: Arc::from([]),
         expanded: Arc::from([]),
+        history: Target::WorkingTree,
+        viewed: Arc::default(),
+        listing: Listing::Idle,
+        open_file: None,
     }
 }
 
@@ -672,7 +664,7 @@ async fn right_click_copies_the_hovered_line(cx: &mut TestAppContext) {
         diff.update(cx, |diff, cx| {
             diff.set_selected_lines(None, cx);
             diff.scroll_to_line(
-                DiffLinePosition::new("lines.txt", DiffSide::Modified, 30),
+                DiffLinePosition::new("lines.txt", DiffSide::Modified, 30 - ABOVE_CLICKED),
                 cx,
             );
         })
@@ -692,7 +684,7 @@ async fn right_click_copies_the_hovered_line(cx: &mut TestAppContext) {
     cx.update(|cx| {
         diff.update(cx, |diff, cx| {
             diff.scroll_to_line(
-                DiffLinePosition::new("lines.txt", DiffSide::Modified, 11),
+                DiffLinePosition::new("lines.txt", DiffSide::Modified, 11 - ABOVE_CLICKED),
                 cx,
             );
             diff.set_selected_lines(
@@ -709,24 +701,20 @@ async fn right_click_copies_the_hovered_line(cx: &mut TestAppContext) {
 
     assert_eq!(harness.clipboard(cx), "line 10\nline 11\nline 12\n");
 
+    harness.show_hiding(cx, &review, &settings, true);
     cx.update(|cx| {
         diff.update(cx, |diff, cx| {
             diff.set_selected_lines(None, cx);
-            diff.scroll_to_file("lines.txt", cx);
+            diff.scroll_to_line(
+                DiffLinePosition::new("lines.txt", DiffSide::Modified, 30 - ABOVE_CLICKED),
+                cx,
+            );
         })
     });
-    harness.seed_clipboard(cx);
     harness.settle(cx);
     harness.settle(cx);
 
-    harness.right_click_id(cx, "file-header");
-    harness.click_label(cx, "Copy");
-
-    assert_eq!(harness.clipboard(cx), SENTINEL);
-
-    harness.press(cx, "escape");
-    harness.show_hiding(cx, &review, &settings, true);
-    harness.right_click_id(cx, "file-header");
+    harness.right_click_label(cx, "Select Modified line 30");
 
     assert!(harness.has_label(cx, "Show whitespace changes"));
 }

@@ -13,8 +13,8 @@ use std::{
 use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
 use rever_model::{
-    Branch, Commit, FileDiff, FileKind, FileStatus, GitCheck, GitJob, GitOutput, Repo, Target,
-    starts_collapsed,
+    Branch, Commit, FileDiff, FileKind, FileStatus, FileText, GitCheck, GitJob, GitOutput, Repo,
+    Target, starts_collapsed,
 };
 use tokio::{
     io::{self, AsyncRead, AsyncReadExt, AsyncWriteExt},
@@ -37,6 +37,8 @@ const ERROR_LIMIT: usize = 500;
 const STDERR_LIMIT: u64 = 65536;
 const SYMLINK_MODE: u32 = 0o120000;
 const SUBMODULE_MODE: u32 = 0o160000;
+const PREVIEW_LIMIT: u64 = 1_048_576;
+const BINARY_PROBE: usize = 8000;
 const LFS_POINTER: &str = "version https://git-lfs.github.com/spec/v1";
 const DIFF_OPTIONS: &[&str] = &[
     "--raw",
@@ -50,6 +52,7 @@ const DIFF_OPTIONS: &[&str] = &[
     "--submodule=short",
     "--src-prefix=a/",
     "--dst-prefix=b/",
+    "--full-index",
 ];
 const BASE_CANDIDATES: [&str; 4] = [
     "refs/remotes/origin/main",
@@ -151,6 +154,10 @@ impl Git {
                     };
                     cli.load_review(&repo, &target, &options).await
                 }
+                GitJob::ListFiles { repo, target } => cli.list_files(&repo, &target).await,
+                GitJob::ReadFile { repo, target, path } => {
+                    cli.read_file(&repo, &target, &path).await
+                }
             }
         }
     }
@@ -245,6 +252,7 @@ async fn symlink_diff(repo: &Path, path: &Path) -> Option<FileDiff> {
         .into(),
         generated: false,
         full_context: true,
+        blob: Arc::default(),
     })
 }
 
@@ -683,6 +691,65 @@ impl Cli {
         Ok(files)
     }
 
+    async fn list_files(&self, repo: &Path, target: &Target) -> Result<GitOutput, String> {
+        let args = match target {
+            Target::WorkingTree => argv(&[
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "--deduplicate",
+            ]),
+            _ => argv(&[
+                "ls-tree",
+                "-r",
+                "-z",
+                "--name-only",
+                "--full-tree",
+                tree_rev(target),
+            ]),
+        };
+        let stdout = self.run(repo, args, &[]).await?;
+
+        let paths: Vec<Arc<str>> = stdout
+            .split(|&byte| byte == 0)
+            .filter(|entry| !entry.is_empty() && !entry.ends_with(b"/"))
+            .map(|entry| String::from_utf8_lossy(entry).into())
+            .collect();
+        Ok(GitOutput::Paths(paths.into()))
+    }
+
+    async fn read_file(
+        &self,
+        repo: &Path,
+        target: &Target,
+        path: &str,
+    ) -> Result<GitOutput, String> {
+        let object = format!("{}:{path}", tree_rev(target));
+
+        let size = self
+            .run(repo, argv(&["cat-file", "-s", &object]), &[])
+            .await?;
+        let size: u64 = String::from_utf8_lossy(&size)
+            .trim()
+            .parse()
+            .map_err(|_| unexpected())?;
+        if size > PREVIEW_LIMIT {
+            return Ok(GitOutput::File(FileText::TooLarge));
+        }
+
+        let content = self
+            .run(repo, argv(&["cat-file", "blob", &object]), &[])
+            .await?;
+        if content.iter().take(BINARY_PROBE).any(|&byte| byte == 0) {
+            return Ok(GitOutput::File(FileText::Binary));
+        }
+        Ok(GitOutput::File(FileText::Text(
+            String::from_utf8_lossy(&content).into(),
+        )))
+    }
+
     async fn log(&self, repo: &Path, revisions: &str) -> Result<Vec<Commit>, String> {
         let max_count = format!("--max-count={HISTORY_LIMIT}");
         let stdout = self
@@ -727,6 +794,24 @@ struct Raw<'a> {
 
 fn unexpected() -> String {
     "git: unexpected diff output".into()
+}
+
+fn tree_rev(target: &Target) -> &str {
+    match target {
+        Target::WorkingTree => "HEAD",
+        Target::Branch { head, .. } => head,
+        Target::Commit { sha } => sha,
+        Target::Range { to, .. } => to,
+    }
+}
+
+fn blob(segment: &str) -> &str {
+    let header = segment.split("\n@@").next().unwrap_or(segment);
+    header
+        .lines()
+        .find_map(|line| line.strip_prefix("index "))
+        .and_then(|line| line.split_once(".."))
+        .map_or("", |(_, rest)| rest.split(' ').next().unwrap_or(""))
 }
 
 fn parse_diff(stdout: &[u8]) -> Result<Vec<FileDiff>, String> {
@@ -777,8 +862,10 @@ fn parse_diff(stdout: &[u8]) -> Result<Vec<FileDiff>, String> {
         let first = segments.next().ok_or_else(unexpected)?;
         let (mut kind, mut added, mut removed) = analyze(first);
         let mut text = first.to_string();
+        let mut last = first;
         if raw.status == 'T' {
             let second = segments.next().ok_or_else(unexpected)?;
+            last = second;
             let (_, second_added, second_removed) = analyze(second);
             added += second_added;
             removed += second_removed;
@@ -809,6 +896,7 @@ fn parse_diff(stdout: &[u8]) -> Result<Vec<FileDiff>, String> {
             patch: text.into(),
             generated: false,
             full_context: true,
+            blob: blob(last).into(),
         });
     }
 

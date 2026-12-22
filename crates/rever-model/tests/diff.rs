@@ -41,6 +41,7 @@ fn file(path: &str, added: u32, removed: u32) -> FileDiff {
         patch: "".into(),
         generated: false,
         full_context: true,
+        blob: "".into(),
     }
 }
 
@@ -468,6 +469,7 @@ fn expand_of_an_unknown_review_does_nothing() {
 // THEN the only effect is git job 6 loading that branch with no file expanded
 // AND review 5 is the only review
 // AND review 5 expands no file
+// AND the last effect loads the state file of the branch history
 #[test]
 fn a_new_target_starts_unexpanded() {
     let base = "refs/remotes/origin/main";
@@ -500,18 +502,28 @@ fn a_new_target_starts_unexpanded() {
 
     assert_eq!(
         effects,
-        vec![Effect::Git(
-            JobId(6),
-            load(
+        vec![
+            Effect::Git(
+                JobId(6),
+                load(
+                    Target::Branch {
+                        base: base.into(),
+                        head: "refs/heads/main".into(),
+                    },
+                    false,
+                    true,
+                    &[],
+                )
+            ),
+            Effect::LoadReviewState(
+                ReviewId(5),
+                Path::new("/r").into(),
                 Target::Branch {
                     base: base.into(),
                     head: "refs/heads/main".into(),
                 },
-                false,
-                true,
-                &[],
-            )
-        )]
+            ),
+        ]
     );
     assert_eq!(
         state.reviews.keys().copied().collect::<Vec<_>>(),

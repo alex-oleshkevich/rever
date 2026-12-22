@@ -25,11 +25,12 @@ use tokio::{
 use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
 
 pub use rever_model::{
-    Binding, Branch, Commit, Control, DiffView, FileDiff, FileKind, FileStatus, GitCheck, JobId,
-    Layout, Load, Notice, NoticeId, NoticeSource, Page, PanelLayout, Project, ProjectId,
-    ProjectLoad, ProjectSettings, REGISTRY, Repo, Review, ReviewId, Scope, Setting, SettingKey,
-    SettingSpec, Settings, Source, State, Target, Theme, UiMsg, WindowLayout, active_settings,
-    settings_pages, settings_rows, starts_collapsed, target_choices,
+    Binding, Branch, Commit, Control, DiffView, FileDiff, FileKind, FileLoad, FileStatus, FileText,
+    GitCheck, JobId, Layout, Listing, Load, Notice, NoticeId, NoticeSource, OpenFile, Page,
+    PanelLayout, Project, ProjectId, ProjectLoad, ProjectSettings, REGISTRY, Repo, Review,
+    ReviewId, Scope, Setting, SettingKey, SettingSpec, Settings, Source, State, Target, Theme,
+    UiMsg, WindowLayout, active_settings, commit_span, is_shown, is_viewed, settings_pages,
+    settings_rows, starts_collapsed, target_choices,
 };
 
 const HIGHLIGHT_NAMES: [&str; 10] = [
@@ -139,6 +140,7 @@ impl Core {
             layout_path,
             keymap_path,
             project_settings_path,
+            reviews_dir: config.state_dir.join("reviews"),
             search_path,
         };
         let thread = thread::Builder::new()

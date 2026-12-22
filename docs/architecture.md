@@ -19,7 +19,7 @@ The core is an Elm-style loop with no UI dependency. The UI and the assistant ta
            │      effect runner      git, ssh, http, store, agent, MCP
            │      (tokio tasks)  ── results come back as Msg
            ▼
-  watch<Arc<State>> ──► gpui: one ReviewModel entity ──► views
+  watch<Arc<State>> ──► gpui: Workspace pushes each changed review ──► views
 ```
 
 Rules:
@@ -82,7 +82,7 @@ pub enum UiMsg {
     OpenProject(Source), OpenReview(ProjectId, Target), CloseReview(ReviewId), Refresh(ReviewId),
     SaveDraft(ReviewId, DraftInput), DeleteDraft(ReviewId, DraftId), PostNow(ReviewId, DraftInput), DismissPost(ReviewId, PostId),
     Reply(ReviewId, ThreadId, String, Publish), Resolve(ReviewId, ThreadId, bool),
-    MarkViewed(ReviewId, RepoPath, bool), Submit(ReviewId, Verdict, String), Export(ReviewId, PathBuf),
+    MarkViewed(ReviewId, Arc<str>, bool), Submit(ReviewId, Verdict, String), Export(ReviewId, PathBuf),
     ComparePushes(ReviewId, PushIx, PushIx), ExpandFile(ReviewId, Arc<str>),
     StartChat(ReviewId, AgentId), Prompt(ChatId, String, PromptContext), CancelPrompt(ChatId), RefreshAgentOptions(AgentId),
     SetSetting(Scope, SettingKey, Value), ReloadSettings, DismissNotice(NoticeId), ClearCache,
@@ -111,7 +111,7 @@ pub struct Review {
     pub heads: Arc<[Push]>, pub base_sha: Sha, pub start_sha: Sha, pub head_sha: Sha, // start_sha differs from base only on GitLab
     pub overview: Option<Arc<Overview>>,               // description, general threads, outdated threads
     pub files: Arc<[Arc<FileDiff>]>,
-    pub threads: Arc<[Arc<Thread>]>, pub drafts: Arc<[Draft]>, pub viewed: Arc<HashMap<RepoPath, BlobSha>>,
+    pub threads: Arc<[Arc<Thread>]>, pub drafts: Arc<[Draft]>, pub viewed: Arc<BTreeMap<Arc<str>, Arc<str>>>,  // path to blob sha
     pub load: Load,                                    // loading, ready, failed(error), stale(new head)
     pub submit: SubmitState,                           // idle, sending, failed(error); disabled while offline
     pub pending_review_id: Option<String>,             // GitHub pending review being filled, for resume
@@ -195,9 +195,8 @@ Not used: `notification` (no toasts, D11), `dock`, the built-in syntax highlight
 ```mermaid
 flowchart TD
   C[Core: watch Arc&lt;State&gt;] --> W[Workspace]
-  W --> RM[ReviewModel entity]
-  RM -.observe.-> SB[Sidebar]
-  RM -.observe.-> RP[ReviewPane]
+  W -->|show| SB[Sidebar]
+  W -->|show| RP[ReviewPane]
   RP --> DS[DiffState entity]
   RP --> TV[ThreadView entities]
   RP --> CP[Composer entities]
@@ -207,7 +206,7 @@ flowchart TD
   SB -->|scroll_to_file| DS
 ```
 
-- `Workspace` holds the `Core` handle and one `cx.spawn` loop on `state()`. When a review's `Arc` changes it updates `ReviewModel`; views `cx.observe` that entity and never touch channels. `observe_window_activation` sends `Refresh` and `ReloadSettings`.
+- `Workspace` holds the `Core` handle and one `cx.spawn` loop on `state()`. When a review's `Arc` changes, its `sync` calls each view's `show` with it; a view returns early when nothing it draws changed, and never touches channels. `observe_window_activation` sends `Refresh` and `ReloadSettings`.
 - `ReviewPane` calls `DiffState::set_files` only when a target or head loads, because it replaces every file and resets scroll, selection and expanded context. On a new head it saves the scroll anchor first and restores it after. Threads, drafts, pending posts and collapse go through the calls that keep that state. E0 confirmed them: `set_mode`, `set_file_collapsed`, `set_all_files_collapsed`, `collapse_unchanged` and `expand_unchanged` keep scroll and selection, annotations are passed per render, and `set_context_lines` keeps scroll but clears expanded context.
 - Repaints are coalesced to one per frame; streamed agent tokens only re-render `AssistantPanel`.
 - `TerminalView` repaints when its tab's frame counter moves: it locks the grid only to copy the visible cells, batches same-style cells into one shaped run per row, and draws with the code font. Keys go out as `TerminalInput`; in its key context `Terminal` every key goes to the shell except Ctrl-Shift chords, ``Ctrl-` `` and `Ctrl-,` (on macOS every Cmd chord stays with the app, and the terminal keys are Control chords, since ``Cmd-` `` cycles windows).

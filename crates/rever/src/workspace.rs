@@ -19,8 +19,9 @@ use gpui_kit::{
     px, size,
 };
 use rever_core::{
-    Core, GitCheck, JobId, Layout, Load, PanelLayout, Project, ProjectLoad, Repo, Settings, Source,
-    State, Target, Theme, UiMsg, WindowLayout, active_settings, target_choices,
+    Core, GitCheck, JobId, Layout, Listing, Load, PanelLayout, Project, ProjectLoad, Repo,
+    Settings, Source, State, Target, Theme, UiMsg, WindowLayout, active_settings, is_shown,
+    target_choices,
 };
 use rever_ui::{
     EMPTY_MAX_WIDTH, Metrics, Palette, Panel, Panels, PanelsChanged, PickerPicked, PickerState,
@@ -31,10 +32,15 @@ use rever_ui::{
 use tracing::{debug, info, warn};
 
 use crate::{
+    changes::ChangesView,
     commands::{self, Overlay},
+    explorer::ExplorerView,
+    file_view::FileView,
+    history::HistoryView,
     keymap,
-    review_pane::{ReviewPane, SPLIT_MIN_WIDTH},
+    review_pane::{PaneEvent, ReviewPane, SPLIT_MIN_WIDTH},
     settings::{OpenSettings, SettingsView, settings_window_options},
+    sidebar::SidebarEvent,
     targets::{
         active_project, active_review, display_text, project_sections, target_items, target_label,
     },
@@ -43,6 +49,7 @@ use crate::{
 const MESSAGE_SECONDS: u64 = 4;
 const LOADING_DELAY_MS: u64 = 150;
 const OPEN_FOLDER_ROW: usize = 0;
+const EXPLORER_TAB: usize = 0;
 const CHANGES_TAB: usize = 1;
 const GEAR_MARGIN: f32 = 6.;
 const TOGGLE_WIDTH: f32 = 24.;
@@ -66,7 +73,12 @@ gpui_kit::actions!(
         ClosePalette,
         OpenFolder,
         ToggleDiffMode,
-        ToggleWhitespace
+        ToggleWhitespace,
+        MarkViewedAndNext,
+        ToggleViewedHidden,
+        GoToFile,
+        ToggleFileTree,
+        CloseFile
     ]
 );
 
@@ -183,6 +195,10 @@ pub struct Workspace {
     retry_focus: FocusHandle,
     settings_window: SettingsWindow,
     review_pane: Entity<ReviewPane>,
+    changes: Entity<ChangesView>,
+    explorer: Entity<ExplorerView>,
+    history: Entity<HistoryView>,
+    file_view: Entity<FileView>,
     split_hid_assistant: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -275,6 +291,43 @@ impl Workspace {
         subscriptions.push(cx.subscribe(&review_pane, |this, _, message: &UiMsg, _| {
             this.core.send(message.clone());
         }));
+        subscriptions.push(cx.subscribe(
+            &review_pane,
+            |this, _, event: &PaneEvent, cx| match event {
+                PaneEvent::Say(text) => this.say(*text, cx),
+                PaneEvent::Active(path) => {
+                    this.changes
+                        .update(cx, |changes, cx| changes.set_active(path.clone(), cx));
+                    this.explorer
+                        .update(cx, |explorer, cx| explorer.set_active(path.clone(), cx));
+                }
+            },
+        ));
+
+        let changes = cx.new(|cx| ChangesView::new(window, cx));
+        let explorer = cx.new(|cx| ExplorerView::new(window, cx));
+        let history = cx.new(HistoryView::new);
+        let file_view = cx.new(|cx| FileView::new(window, cx));
+        subscriptions.push(cx.subscribe_in(
+            &changes,
+            window,
+            |this, _, event: &SidebarEvent, window, cx| this.handle_sidebar(event, window, cx),
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &explorer,
+            window,
+            |this, _, event: &SidebarEvent, window, cx| this.handle_sidebar(event, window, cx),
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &history,
+            window,
+            |this, _, event: &SidebarEvent, window, cx| this.handle_sidebar(event, window, cx),
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &file_view,
+            window,
+            |this, _, event: &SidebarEvent, window, cx| this.handle_sidebar(event, window, cx),
+        ));
 
         let mut this = Self {
             core,
@@ -294,6 +347,10 @@ impl Workspace {
             retry_focus,
             settings_window: SettingsWindow::Closed,
             review_pane,
+            changes,
+            explorer,
+            history,
+            file_view,
             split_hid_assistant: false,
             _subscriptions: subscriptions,
         };
@@ -382,9 +439,88 @@ impl Workspace {
         if let Some(review) = shown {
             let settings = active_settings(&state);
             self.review_pane.update(cx, |pane, cx| {
-                pane.show(review, &settings, state.hide_whitespace, window, cx)
+                pane.show(
+                    review,
+                    &settings,
+                    state.hide_whitespace,
+                    state.hide_viewed,
+                    window,
+                    cx,
+                )
             });
         }
+
+        if let Some(review) = review {
+            let hide_viewed = state.hide_viewed;
+            self.changes
+                .update(cx, |changes, cx| changes.show(review, hide_viewed, cx));
+            self.explorer
+                .update(cx, |explorer, cx| explorer.show(review, cx));
+            self.history
+                .update(cx, |history, cx| history.show(review, cx));
+            if let Some(file) = &review.open_file {
+                self.file_view
+                    .update(cx, |view, cx| view.show(review.review_id, file, window, cx));
+            }
+        }
+        self.list_files_if_shown(false);
+    }
+
+    fn handle_sidebar(
+        &mut self,
+        event: &SidebarEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SidebarEvent::Send(message) => self.core.send(message.clone()),
+            SidebarEvent::Jump(path) => self.jump(path.clone(), window, cx),
+            SidebarEvent::Say(text) => self.say(*text, cx),
+        }
+    }
+
+    fn list_files_if_shown(&self, retry_failed: bool) {
+        if self.sidebar_tab != EXPLORER_TAB {
+            return;
+        }
+        let Some(review) = active_review(&self.state) else {
+            return;
+        };
+        let list = match review.listing {
+            Listing::Idle => true,
+            Listing::Failed(_) => retry_failed,
+            _ => false,
+        };
+        if list {
+            self.core.send(UiMsg::ListFiles(review.review_id));
+        }
+    }
+
+    pub fn review_pane(&self) -> &Entity<ReviewPane> {
+        &self.review_pane
+    }
+
+    fn jump(&mut self, path: Arc<str>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(review) = active_review(&self.state)
+            && review.open_file.is_some()
+        {
+            self.core.send(UiMsg::CloseFile(review.review_id));
+        }
+        self.review_pane.update(cx, |pane, cx| pane.jump(&path, cx));
+        let diff = self.review_pane.read(cx).diff().read(cx).focus_handle(cx);
+        diff.focus(window, cx);
+    }
+
+    fn go_to_paths(&self) -> Vec<Arc<str>> {
+        let Some(review) = active_review(&self.state) else {
+            return Vec::new();
+        };
+        review
+            .files
+            .iter()
+            .filter(|file| is_shown(review, file, self.state.hide_viewed))
+            .map(|file| file.new_path.clone())
+            .collect()
     }
 
     fn open_folder(&mut self, cx: &mut Context<Self>) {
@@ -570,6 +706,7 @@ impl Workspace {
                     UiMsg::OpenReview(review.project_id, review.target.clone()),
                     cx,
                 ),
+                _ if review.open_file.is_some() => self.file_view.clone().into_any_element(),
                 _ if !review.files.is_empty() => self
                     .review_pane
                     .clone()
@@ -819,6 +956,7 @@ impl Render for Workspace {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.sidebar_tab = index;
+                    this.list_files_if_shown(true);
                     cx.notify();
                 }))
             })
@@ -826,7 +964,11 @@ impl Render for Workspace {
         let left = v_flex()
             .size_full()
             .child(panel_head(cx).children(tabs))
-            .child(div().flex_1());
+            .child(div().flex_1().min_h_0().child(match self.sidebar_tab {
+                EXPLORER_TAB => self.explorer.clone().into_any_element(),
+                CHANGES_TAB => self.changes.clone().into_any_element(),
+                _ => self.history.clone().into_any_element(),
+            }));
 
         let center = self.center(cx);
 
@@ -887,9 +1029,17 @@ impl Render for Workspace {
                     this.core.send(UiMsg::HideWhitespace(false));
                 }))
         });
+        let viewed_note = self.state.hide_viewed.then(|| {
+            text_button("viewed-hidden", "Viewed files hidden", cx)
+                .tooltip("Show viewed files")
+                .on_click(cx.listener(|this, _, _, _| {
+                    this.core.send(UiMsg::HideViewed(false));
+                }))
+        });
         let pane = self.review_pane.read(cx);
         let diff_mode = self.has_diff().then(|| pane.mode());
         let whitespace_row = active_review(&self.state).map(|_| self.state.hide_whitespace);
+        let viewed_row = active_review(&self.state).map(|_| self.state.hide_viewed);
         let sidebar = self.panel_toggle(
             "toggle-sidebar",
             IconName::PanelLeft,
@@ -944,6 +1094,35 @@ impl Render for Workspace {
                 this.core
                     .send(UiMsg::HideWhitespace(!this.state.hide_whitespace));
             }))
+            .on_action(cx.listener(|this, _: &MarkViewedAndNext, _, cx| {
+                if this.has_diff() {
+                    this.review_pane
+                        .update(cx, |pane, cx| pane.mark_viewed_and_next(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleViewedHidden, _, _| {
+                if active_review(&this.state).is_some() {
+                    this.core.send(UiMsg::HideViewed(!this.state.hide_viewed));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFileTree, _, cx| {
+                this.changes
+                    .update(cx, |changes, cx| changes.toggle_tree(cx));
+            }))
+            .on_action(cx.listener(|this, _: &CloseFile, window, cx| {
+                match active_review(&this.state).filter(|review| review.open_file.is_some()) {
+                    Some(review) => {
+                        this.core.send(UiMsg::CloseFile(review.review_id));
+                        this.restore_focus(window, cx);
+                    }
+                    None => cx.propagate(),
+                }
+            }))
+            .on_action(cx.listener(|this, _: &GoToFile, window, cx| {
+                if this.has_diff() {
+                    this.open(Overlay::Files, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
                 this.open(Overlay::Commands, window, cx)
             }))
@@ -996,6 +1175,7 @@ impl Render for Workspace {
                             )
                             .child(div().flex_1())
                             .when_some(whitespace_note, |bar, note| bar.child(note))
+                            .when_some(viewed_note, |bar, note| bar.child(note))
                             .child(terminal)
                             .child(assistant),
                     )
@@ -1005,19 +1185,39 @@ impl Render for Workspace {
                 let this = cx.entity().downgrade();
                 let overlay_id = overlay.state().entity_id();
                 let dismiss = this.clone();
-                let command = commands::view(overlay, diff_mode, whitespace_row, window, cx)
-                    .on_confirm(move |_, window, cx| {
-                        this.update(cx, |this, cx| {
-                            let current = this
-                                .overlay
-                                .as_ref()
-                                .map(|overlay| overlay.state().entity_id());
-                            if current == Some(overlay_id) {
-                                this.close(window, cx);
-                            }
-                        })
-                        .ok();
-                    });
+                let files = match overlay {
+                    Overlay::Files(_) => self.go_to_paths(),
+                    _ => Vec::new(),
+                };
+                let command = commands::view(
+                    overlay,
+                    diff_mode,
+                    whitespace_row,
+                    viewed_row,
+                    &files,
+                    window,
+                    cx,
+                )
+                .on_confirm(move |index, window, cx| {
+                    this.update(cx, |this, cx| {
+                        let current = this
+                            .overlay
+                            .as_ref()
+                            .map(|overlay| overlay.state().entity_id());
+                        if current != Some(overlay_id) {
+                            return;
+                        }
+                        let path = match this.overlay {
+                            Some(Overlay::Files(_)) => this.go_to_paths().get(index.row).cloned(),
+                            _ => None,
+                        };
+                        this.close(window, cx);
+                        if let Some(path) = path {
+                            this.jump(path, window, cx);
+                        }
+                    })
+                    .ok();
+                });
 
                 root.child(palette_layer(
                     command,

@@ -74,7 +74,7 @@ Status: design approved for planning. Reviewed by Gemini 4 Neon twice on 2026-12
    - Non-MR targets have only drafts, which go to Export review.
 9. **Viewed marks**
    - Kept per file and cleared when that file's blob changes.
-   - Marking a file viewed collapses it. "Hide viewed files" in the palette removes viewed files from the list and the diff; the status bar says so while it's on.
+   - Marking a file viewed collapses it. "Hide viewed files" in the palette removes viewed files from the Changes list and Go to file and keeps them collapsed in the diff; the status bar says so while it's on.
 10. **Changes since my last review, and between pushes**
     - A diff from the last head you reviewed to the current head. In History, the new commits carry a dot, and "Select new since last review" picks them.
     - History lists every push (head) rever has seen above the commits. Checking two pushes compares them, hiding changes that only come from a rebase onto a newer base (right-click to show them). This is what keeps force-pushes from agents reviewable. Pushes made while rever was closed may be gone from the forge, so the list is best effort.
@@ -177,7 +177,6 @@ Each has one line and one action, nothing else. `rever <folder>` opens that fold
 | First launch, no projects | "Open a project" with Open folder… and Add ssh remote… |
 | No uncommitted changes | "No uncommitted changes" with Pick a branch |
 | An MR with no changed files | "No changed files" |
-| Every file hidden as viewed | "Every file is viewed" with Show viewed files |
 
 ### Keymap (Ctrl on Linux and Windows, Cmd on macOS)
 
@@ -262,12 +261,12 @@ flowchart LR
   MCP[MCP tool call] -->|McpRequest| U
   U -->|Effect| R[effect runner]
   R -->|git, ssh, http, store results| U
-  U -->|watch Arc&lt;State&gt;| RM[ReviewModel entity]
-  RM --> UI
+  U -->|watch Arc&lt;State&gt;| W[Workspace sync]
+  W -->|show changed review| UI
 ```
 
 - `update` is the only code that changes domain state, and it does no I/O. Results come back as messages.
-- The GUI keeps one `ReviewModel` entity per review, updated from the `watch` receiver; views observe it.
+- The GUI's `Workspace` reads the `watch` receiver and pushes each changed review to its views; a view skips work when nothing it draws changed.
 - Syntax colors are computed by the diff view on gpui's background executor through the core's `highlight` function and cached per hunk; they never pass through `update`.
 - Agent tokens are coalesced in the agent task, at most one message per frame, before they reach `update`.
 - Terminal bytes are the one stream that bypasses `update`: the tab list, titles and exits are `State`, keystrokes are messages, but output is parsed into a grid the GUI reads directly and repaints from at most once per frame (docs/architecture.md, A8).
