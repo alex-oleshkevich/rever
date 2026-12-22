@@ -19,9 +19,9 @@ use gpui_kit::{
     px, size,
 };
 use rever_core::{
-    Core, GitCheck, JobId, Layout, Listing, Load, PanelLayout, Project, ProjectLoad, Repo,
-    Settings, Source, State, Target, Theme, UiMsg, WindowLayout, active_settings, is_shown,
-    target_choices,
+    Core, GitCheck, JobId, Layout, Listing, Load, PanelLayout, Project, ProjectLoad, Repo, Review,
+    Setting, Settings, Source, State, Target, Theme, UiMsg, WindowLayout, active_settings,
+    is_shown, target_choices,
 };
 use rever_ui::{
     EMPTY_MAX_WIDTH, Metrics, Palette, Panel, Panels, PanelsChanged, PickerPicked, PickerState,
@@ -33,16 +33,17 @@ use tracing::{debug, info, warn};
 
 use crate::{
     changes::ChangesView,
-    commands::{self, Overlay},
+    commands::{self, Overlay, key_tooltip},
     explorer::ExplorerView,
     file_view::FileView,
     history::HistoryView,
     keymap,
     review_pane::{PaneEvent, ReviewPane, SPLIT_MIN_WIDTH},
     settings::{OpenSettings, SettingsView, settings_window_options},
-    sidebar::SidebarEvent,
+    sidebar::{SidebarEvent, selected_file},
     targets::{
         active_project, active_review, display_text, project_sections, target_items, target_label,
+        title_target,
     },
 };
 
@@ -54,12 +55,14 @@ const CHANGES_TAB: usize = 1;
 const GEAR_MARGIN: f32 = 6.;
 const TOGGLE_WIDTH: f32 = 24.;
 const TOGGLE_HEIGHT: f32 = 22.;
+const NEW_CHAT_HEIGHT: f32 = 24.;
+const STATUS_BUTTON_HEIGHT: f32 = 20.;
 const MESSAGE_PADDING: f32 = 6.;
 const NOTICE_GAP: f32 = 2.;
 const BUTTON_GAP: f32 = 4.;
 const EMPTY_BUTTON_MARGIN: f32 = 4.;
 const TERMINAL_HEAD_GAP: f32 = 2.;
-const BOTTOM_MAX_SHARE: f32 = 0.75;
+const DIFF_MIN_HEIGHT: f32 = 200.;
 
 gpui_kit::actions!(
     rever,
@@ -68,6 +71,7 @@ gpui_kit::actions!(
         ToggleAssistant,
         ToggleTerminal,
         ToggleZen,
+        ToggleTheme,
         OpenCommandPalette,
         ShowKeyboardShortcuts,
         ClosePalette,
@@ -187,10 +191,11 @@ pub struct Workspace {
     message_task: Option<Task<()>>,
     window_layout: WindowLayout,
     overlay: Option<Overlay>,
+    before_overlay: Option<FocusHandle>,
     project_picker: Entity<PickerState>,
     target_picker: Entity<PickerState>,
     target_choices: Vec<Target>,
-    loading_note: Option<JobId>,
+    loading_note: bool,
     loading_task: Option<Task<()>>,
     retry_focus: FocusHandle,
     settings_window: SettingsWindow,
@@ -287,6 +292,16 @@ impl Workspace {
         let focus = cx.focus_handle();
         let retry_focus = cx.focus_handle();
         focus.focus(window, cx);
+        // a click on chrome focuses the root, where the diff's and the editor's keys are dead
+        subscriptions.push(cx.on_focus(&focus, window, |this, window, cx| {
+            this.restore_focus(window, cx)
+        }));
+        // the focused element is no longer drawn, so gpui sends keys to nobody
+        subscriptions.push(cx.on_focus_lost(window, |this, window, cx| {
+            this.restore_focus(window, cx);
+            // gpui doesn't redraw after a focus change made here
+            window.defer(cx, |window, _| window.refresh());
+        }));
         let review_pane = cx.new(|cx| ReviewPane::new(focus.clone(), window, cx));
         subscriptions.push(cx.subscribe(&review_pane, |this, _, message: &UiMsg, _| {
             this.core.send(message.clone());
@@ -339,10 +354,11 @@ impl Workspace {
             message_task: None,
             window_layout: layout_from_bounds(window.window_bounds()),
             overlay: None,
+            before_overlay: None,
             project_picker,
             target_picker,
             target_choices: Vec::new(),
-            loading_note: None,
+            loading_note: false,
             loading_task: None,
             retry_focus,
             settings_window: SettingsWindow::Closed,
@@ -385,29 +401,26 @@ impl Workspace {
             self.target_choices =
                 match (active_project(&state).map(|project| &project.load), review) {
                     (Some(ProjectLoad::Ready(repo)), Some(review)) => {
-                        target_choices(repo, &review.target)
+                        target_choices(repo, &review.history)
                     }
                     _ => Vec::new(),
                 };
         }
 
         let job = running_job(&state);
-        if job != running_job(old) {
-            self.loading_note = None;
-            self.loading_task = job.map(|job_id| {
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(LOADING_DELAY_MS))
-                        .await;
-                    this.update(cx, |this, cx| {
-                        if running_job(&this.state) == Some(job_id) {
-                            this.loading_note = Some(job_id);
-                            cx.notify();
-                        }
-                    })
-                    .ok();
+        // a finished job leaves the note: the pane still parses the diff
+        if job.is_some() && job != running_job(old) {
+            self.loading_note = false;
+            self.loading_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(LOADING_DELAY_MS))
+                    .await;
+                this.update(cx, |this, cx| {
+                    this.loading_note = true;
+                    cx.notify();
                 })
-            });
+                .ok();
+            }));
         }
 
         let opened_name = opened_project(&state).and_then(|(project, repo)| {
@@ -433,7 +446,14 @@ impl Workspace {
 
         let shown = review.filter(|review| review.load == Load::Ready || !review.files.is_empty());
         let diff = self.review_pane.read(cx).diff().read(cx).focus_handle(cx);
-        if diff_shown(old) && !diff_shown(&state) && diff.contains_focused(window, cx) {
+        let editor = self.file_view.read(cx).editor_focus(cx);
+        let diff_gone = diff_shown(old) && !diff_shown(&state) && diff.contains_focused(window, cx);
+        // the close button or a file without text leaves focus on the root, not in the editor
+        let file_gone = file_shown(old)
+            && !file_shown(&state)
+            && (self.focus.is_focused(window)
+                || editor.is_some_and(|editor| editor.contains_focused(window, cx)));
+        if diff_gone || file_gone {
             self.restore_focus(window, cx);
         }
         if let Some(review) = shown {
@@ -566,10 +586,27 @@ impl Workspace {
         diff_shown(&self.state)
     }
 
+    // a plain file opened from Explorer lies over the diff
+    fn diff_on_screen(&self) -> bool {
+        self.has_diff() && !file_shown(&self.state)
+    }
+
     fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.git != GitCheck::Ready {
             self.retry_focus.focus(window, cx);
-        } else if self.has_diff() {
+        } else if file_shown(&self.state) {
+            self.file_view
+                .read(cx)
+                .editor_focus(cx)
+                .unwrap_or_else(|| self.focus.clone())
+                .focus(window, cx);
+        } else {
+            self.focus_review(window, cx);
+        }
+    }
+
+    fn focus_review(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_diff() {
             let diff = self.review_pane.read(cx).diff().clone();
             diff.read(cx).focus_handle(cx).focus(window, cx);
         } else {
@@ -582,6 +619,9 @@ impl Workspace {
             self.restore_focus(window, cx);
         } else {
             self.close(window, cx);
+            if let Some(focus) = self.before_overlay.take() {
+                focus.focus(window, cx);
+            }
         }
     }
 
@@ -639,8 +679,11 @@ impl Workspace {
         .detach();
     }
 
-    fn loading_text(&self) -> Option<String> {
-        self.loading_note?;
+    fn loading_text(&self, cx: &App) -> Option<String> {
+        let parsing = self.diff_on_screen() && !self.review_pane.read(cx).is_ready();
+        if !self.loading_note || (running_job(&self.state).is_none() && !parsing) {
+            return None;
+        }
         let project = active_project(&self.state)?;
         let what = match &project.load {
             ProjectLoad::Loading { .. } => display_text(&project.name).to_string(),
@@ -656,6 +699,7 @@ impl Workspace {
         retry: UiMsg,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let detail = display_text(&error);
         let retry = text_button("retry-load", "Retry", cx)
             .on_click(cx.listener(move |this, _, _, _| this.core.send(retry.clone())));
 
@@ -670,7 +714,10 @@ impl Workspace {
                     .header(
                         EmptyHeader::new()
                             .title(EmptyTitle::new().child(title))
-                            .description(EmptyDescription::new().child(error_detail(error, cx))),
+                            .description(
+                                EmptyDescription::new()
+                                    .child(error_detail(detail.clone(), cx).test_text(detail)),
+                            ),
                     )
                     .content(EmptyContent::new().child(retry)),
             )
@@ -727,6 +774,7 @@ impl Workspace {
         } else {
             "No changed files"
         };
+        let offers_another = self.target_choices.iter().any(|choice| choice != target);
         let pick_branch = text_button("pick-branch", "Pick a branch", cx).on_click(cx.listener(
             |this, _, window, cx| {
                 this.target_picker
@@ -747,7 +795,9 @@ impl Workspace {
                             .title(EmptyTitle::new().child(div().child(title).test_text(title))),
                     )
                     .when(
-                        *target == Target::WorkingTree && !self.state.hide_whitespace,
+                        *target == Target::WorkingTree
+                            && offers_another
+                            && !self.state.hide_whitespace,
                         |empty| empty.content(EmptyContent::new().child(pick_branch)),
                     ),
             )
@@ -755,7 +805,7 @@ impl Workspace {
     }
 
     fn toggle_diff_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.has_diff() {
+        if !self.diff_on_screen() {
             return;
         }
         let pane = self.review_pane.read(cx);
@@ -823,6 +873,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.overlay.is_none() {
+            self.before_overlay = window.focused(cx);
+        }
         self.close_pickers(window, cx);
         let state = cx.new(|cx| CommandState::new(window, cx));
         state.focus_handle(cx).focus(window, cx);
@@ -879,7 +932,7 @@ impl Workspace {
         icon_button(id, icon, open, cx)
             .w(px(TOGGLE_WIDTH))
             .h(px(TOGGLE_HEIGHT))
-            .tooltip_with_action(label, action, Some("Workspace"))
+            .tooltip(key_tooltip(label, action, cx))
             .accessibility_label(format!("Toggle {}", label.to_lowercase()))
             .on_click(cx.listener(move |this, _, window, cx| this.toggle(side, window, cx)))
     }
@@ -890,12 +943,14 @@ impl Render for Workspace {
         let palette = *cx.global::<Palette>();
         let zen = self.workbench.read(cx).zen();
         let metrics = cx.global::<Metrics>();
-        let bottom_max = (window.viewport_size().height - metrics.title_bar - metrics.status_bar)
-            * BOTTOM_MAX_SHARE;
+        let bottom_max = window.viewport_size().height
+            - metrics.title_bar
+            - metrics.status_bar
+            - px(DIFF_MIN_HEIGHT);
 
         let gear = icon_button("open-settings", IconName::Settings, false, cx)
             .ml(px(GEAR_MARGIN))
-            .tooltip_with_action("Settings", &OpenSettings, Some("Workspace"))
+            .tooltip(key_tooltip("Settings", &OpenSettings, cx))
             .accessibility_label("Settings")
             .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)));
         let project = active_project(&self.state);
@@ -920,10 +975,10 @@ impl Render for Workspace {
             .map(|review| {
                 picker_popover(
                     "target-popover",
-                    picker("target-picker", target_label(&review.target), cx),
+                    picker("target-picker", target_label(title_target(review)), cx),
                     &self.target_picker,
                     if self.target_picker.read(cx).is_open() {
-                        vec![target_items(&self.target_choices, &review.target)]
+                        vec![target_items(&self.target_choices, title_target(review))]
                     } else {
                         Vec::new()
                     },
@@ -932,7 +987,10 @@ impl Render for Workspace {
             });
         let title = title_bar(cx).child(
             h_flex()
-                .size_full()
+                .h_full()
+                // from zero width, so that long titles shrink instead of widening the bar
+                .w_0()
+                .flex_1()
                 .items_center()
                 .gap(px(BUTTON_GAP))
                 .child(project_picker)
@@ -964,11 +1022,16 @@ impl Render for Workspace {
         let left = v_flex()
             .size_full()
             .child(panel_head(cx).children(tabs))
-            .child(div().flex_1().min_h_0().child(match self.sidebar_tab {
-                EXPLORER_TAB => self.explorer.clone().into_any_element(),
-                CHANGES_TAB => self.changes.clone().into_any_element(),
-                _ => self.history.clone().into_any_element(),
-            }));
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .children(active_review(&self.state).map(|_| match self.sidebar_tab {
+                        EXPLORER_TAB => self.explorer.clone().into_any_element(),
+                        CHANGES_TAB => self.changes.clone().into_any_element(),
+                        _ => self.history.clone().into_any_element(),
+                    })),
+            );
 
         let center = self.center(cx);
 
@@ -985,7 +1048,8 @@ impl Render for Workspace {
         let new_chat = self.unavailable(
             icon_button("new-chat", IconName::Plus, false, cx)
                 .tooltip("New conversation")
-                .accessibility_label("New conversation"),
+                .accessibility_label("New conversation")
+                .h(px(NEW_CHAT_HEIGHT)),
             cx,
         );
         let right = v_flex()
@@ -1014,16 +1078,18 @@ impl Render for Workspace {
                 }))
             })
             .collect::<Vec<_>>();
-        let note = self.loading_text().map(|text| status_note(text, cx));
+        let note = self.loading_text(cx).map(|text| status_note(text, cx));
         let blocker = self.blocker(cx);
         let workbench_visible = blocker.is_none();
         let split_note = self.split_hid_assistant.then(|| {
             text_button("split-note", "Assistant panel hidden for split", cx)
+                .h(px(STATUS_BUTTON_HEIGHT))
                 .tooltip("Show the assistant panel")
                 .on_click(cx.listener(|this, _, window, cx| this.toggle(Side::Right, window, cx)))
         });
         let whitespace_note = self.state.hide_whitespace.then(|| {
             text_button("whitespace-hidden", "Whitespace hidden", cx)
+                .h(px(STATUS_BUTTON_HEIGHT))
                 .tooltip("Show whitespace changes")
                 .on_click(cx.listener(|this, _, _, _| {
                     this.core.send(UiMsg::HideWhitespace(false));
@@ -1031,13 +1097,26 @@ impl Render for Workspace {
         });
         let viewed_note = self.state.hide_viewed.then(|| {
             text_button("viewed-hidden", "Viewed files hidden", cx)
+                .h(px(STATUS_BUTTON_HEIGHT))
                 .tooltip("Show viewed files")
                 .on_click(cx.listener(|this, _, _, _| {
                     this.core.send(UiMsg::HideViewed(false));
                 }))
         });
+        let commits_note = active_review(&self.state)
+            .filter(|review| *title_target(review) != review.target)
+            .map(|review| {
+                let (project_id, history) = (review.project_id, review.history.clone());
+                text_button("commits-hidden", "Some commits hidden", cx)
+                    .h(px(STATUS_BUTTON_HEIGHT))
+                    .tooltip("Show all commits")
+                    .on_click(cx.listener(move |this, _, _, _| {
+                        this.core
+                            .send(UiMsg::OpenReview(project_id, history.clone()));
+                    }))
+            });
         let pane = self.review_pane.read(cx);
-        let diff_mode = self.has_diff().then(|| pane.mode());
+        let diff_mode = self.diff_on_screen().then(|| pane.mode());
         let whitespace_row = active_review(&self.state).map(|_| self.state.hide_whitespace);
         let viewed_row = active_review(&self.state).map(|_| self.state.hide_viewed);
         let sidebar = self.panel_toggle(
@@ -1080,10 +1159,16 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleTerminal, window, cx| {
                 this.toggle(Side::Bottom, window, cx)
             }))
-            .on_action(cx.listener(|this, _: &ToggleZen, window, cx| {
+            .on_action(cx.listener(|this, _: &ToggleZen, _, cx| {
                 this.workbench
                     .update(cx, |workbench, cx| workbench.toggle_zen(cx));
-                this.restore_focus(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTheme, _, _| {
+                let theme = match this.state.settings.theme {
+                    Theme::Dark => Theme::Light,
+                    Theme::Light => Theme::Dark,
+                };
+                this.core.send(UiMsg::SetSetting(Setting::Theme(theme)));
             }))
             .on_action(
                 cx.listener(|this, _: &ToggleDiffMode, window, cx| {
@@ -1094,10 +1179,12 @@ impl Render for Workspace {
                 this.core
                     .send(UiMsg::HideWhitespace(!this.state.hide_whitespace));
             }))
-            .on_action(cx.listener(|this, _: &MarkViewedAndNext, _, cx| {
-                if this.has_diff() {
+            .on_action(cx.listener(|this, _: &MarkViewedAndNext, window, cx| {
+                if this.diff_on_screen() {
+                    let highlighted = selected_file(&this.changes.read(cx).tree, window, cx)
+                        .or_else(|| selected_file(&this.explorer.read(cx).tree, window, cx));
                     this.review_pane
-                        .update(cx, |pane, cx| pane.mark_viewed_and_next(cx));
+                        .update(cx, |pane, cx| pane.mark_viewed_and_next(highlighted, cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleViewedHidden, _, _| {
@@ -1113,7 +1200,16 @@ impl Render for Workspace {
                 match active_review(&this.state).filter(|review| review.open_file.is_some()) {
                     Some(review) => {
                         this.core.send(UiMsg::CloseFile(review.review_id));
-                        this.restore_focus(window, cx);
+                        let workbench = this.workbench.read(cx);
+                        if this.sidebar_tab == EXPLORER_TAB
+                            && workbench.panels().left.open
+                            && !workbench.zen()
+                        {
+                            let tree = this.explorer.read(cx).tree.read(cx).focus_handle(cx);
+                            tree.focus(window, cx);
+                        } else {
+                            this.focus_review(window, cx);
+                        }
                     }
                     None => cx.propagate(),
                 }
@@ -1121,6 +1217,10 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &GoToFile, window, cx| {
                 if this.has_diff() {
                     this.open(Overlay::Files, window, cx);
+                } else if drawn_review(&this.state)
+                    .is_some_and(|review| review.load == Load::Ready && review.files.is_empty())
+                {
+                    this.say("No changed files", cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
@@ -1176,6 +1276,7 @@ impl Render for Workspace {
                             .child(div().flex_1())
                             .when_some(whitespace_note, |bar, note| bar.child(note))
                             .when_some(viewed_note, |bar, note| bar.child(note))
+                            .when_some(commits_note, |bar, note| bar.child(note))
                             .child(terminal)
                             .child(assistant),
                     )
@@ -1237,7 +1338,16 @@ impl Drop for Workspace {
     }
 }
 
+// the review `center` draws: a failed project or review shows its error instead
+fn drawn_review(state: &State) -> Option<&Arc<Review>> {
+    active_project(state).filter(|project| !matches!(project.load, ProjectLoad::Failed(_)))?;
+    active_review(state).filter(|review| !matches!(review.load, Load::Failed(_)))
+}
+
 fn diff_shown(state: &State) -> bool {
-    active_review(state)
-        .is_some_and(|review| !matches!(review.load, Load::Failed(_)) && !review.files.is_empty())
+    drawn_review(state).is_some_and(|review| !review.files.is_empty())
+}
+
+fn file_shown(state: &State) -> bool {
+    drawn_review(state).is_some_and(|review| review.open_file.is_some())
 }

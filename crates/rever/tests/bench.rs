@@ -35,11 +35,11 @@ const VIEWED_FILES: usize = 100;
 const TYPED_LINES: usize = 20;
 const LOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const METRICS: Metrics = Metrics {
-    title_bar: px(38.),
-    status_bar: px(28.),
-    panel_head: px(36.),
-    control: px(26.),
-    window_control_width: px(44.),
+    title_bar: px(34.),
+    status_bar: px(30.),
+    panel_head: px(32.),
+    control: px(28.),
+    window_control_width: px(46.),
     window_min: size(px(800.), px(500.)),
     window_initial: size(px(1280.), px(800.)),
 };
@@ -552,7 +552,7 @@ async fn viewed_suite(cx: &mut TestAppContext) {
             viewed.insert(path, blob);
             let review = review_with(&files, Arc::new(viewed.clone()));
             marks.push(timed(cx, handle, |window, cx| {
-                pane.update(cx, |p, cx| p.mark_viewed_and_next(cx));
+                pane.update(cx, |p, cx| p.mark_viewed_and_next(None, cx));
                 pane.update(cx, |p, cx| {
                     p.show(&review, &settings, false, hide, window, cx)
                 });

@@ -1,18 +1,19 @@
 use gpui_kit::component::oklch;
 use gpui_kit::component::theme::{ActiveTheme, ThemeMode};
-use gpui_kit::{TestAppContext, WindowDecorations, px, size};
-use rever_ui::{Metrics, Palette, apply_theme, window_options};
+use gpui_kit::{App, Hsla, TestAppContext, WindowDecorations, px, size};
+use rever_ui::{Metrics, Palette, apply_theme, first_installed, window_options};
 
 const UI_FONT_SIZE: f32 = 14.;
 const CODE_FONT_SIZE: f32 = 13.;
 const LARGE_UI_FONT_SIZE: f32 = 16.;
+const ALPHA_TOLERANCE: f32 = 0.001;
 
 const METRICS: Metrics = Metrics {
-    title_bar: px(38.),
-    status_bar: px(28.),
-    panel_head: px(36.),
-    control: px(26.),
-    window_control_width: px(44.),
+    title_bar: px(34.),
+    status_bar: px(30.),
+    panel_head: px(32.),
+    control: px(28.),
+    window_control_width: px(46.),
     window_min: size(px(800.), px(500.)),
     window_initial: size(px(1280.), px(800.)),
 };
@@ -208,4 +209,135 @@ fn diff_colors_follow_the_palette(cx: &mut TestAppContext) {
         assert_eq!(cx.theme().success, Palette::light().add);
         assert_eq!(cx.theme().danger, Palette::light().error);
     });
+}
+
+// AC 1
+// GIVEN the dark palette and the light palette
+// THEN dark raised is oklch(0.25, 0.009, 255.)
+// AND light raised is oklch(0.995, 0.002, 255.)
+#[test]
+fn raised_is_the_popover_step() {
+    assert_eq!(Palette::dark().raised, oklch(0.25, 0.009, 255.));
+    assert_eq!(Palette::light().raised, oklch(0.995, 0.002, 255.));
+}
+
+// AC 2
+// GIVEN the dark palette and the light palette
+// THEN accent_soft in sRGB, each channel times 255 and rounded, is (39, 49, 61) in dark
+// AND (212, 227, 241) in light
+#[test]
+fn accent_soft_is_the_accent_mixed_into_the_editor() {
+    assert_eq!(srgb_channels(Palette::dark().accent_soft), [39., 49., 61.]);
+    assert_eq!(
+        srgb_channels(Palette::light().accent_soft),
+        [212., 227., 241.]
+    );
+}
+
+// AC 3
+// GIVEN the dark palette and the light palette
+// THEN dark shadow is oklch(0., 0., 0.) with alpha 0.45
+// AND light shadow is rgb(20, 30, 50) with alpha 0.18
+#[test]
+fn shadows_follow_the_palette() {
+    assert_eq!(Palette::dark().shadow, oklch(0., 0., 0.).alpha(0.45));
+
+    let light = Palette::light().shadow.to_rgb();
+    assert_eq!(srgb_channels(Palette::light().shadow), [20., 30., 50.]);
+    assert!((light.a - 0.18).abs() <= ALPHA_TOLERANCE);
+}
+
+// AC 4
+// GIVEN apply_theme ran with the dark palette, then with the light palette
+// THEN cx.theme() popover is the palette raised, list_active the palette accent_soft
+// AND window_border the palette line_strong, sidebar the palette panel and title_bar the palette chrome
+#[gpui_kit::test]
+fn the_theme_takes_its_surfaces_from_the_palette(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+
+    cx.update(|cx| {
+        apply_theme(
+            ThemeMode::Dark,
+            Palette::dark(),
+            px(UI_FONT_SIZE),
+            px(CODE_FONT_SIZE),
+            cx,
+        );
+        assert_surfaces(cx, Palette::dark());
+
+        apply_theme(
+            ThemeMode::Light,
+            Palette::light(),
+            px(UI_FONT_SIZE),
+            px(CODE_FONT_SIZE),
+            cx,
+        );
+        assert_surfaces(cx, Palette::light());
+    });
+}
+
+// AC 19
+// GIVEN the candidates "A" and "B"
+// WHEN first_installed runs with "B" and "A" installed
+// THEN the result is Some("A")
+// AND with no candidate installed the result is None
+#[test]
+fn first_installed_takes_the_first_candidate_in_the_list() {
+    let installed = ["B".to_string(), "A".to_string()];
+
+    assert_eq!(
+        first_installed(&["A", "B"], &installed).as_deref(),
+        Some("A")
+    );
+    assert!(first_installed(&["A", "B"], &["C".to_string()]).is_none());
+}
+
+// AC 126
+// GIVEN gpui_kit is initialized
+// WHEN apply_theme is called with the dark palette, then with the light palette
+// THEN highlight_theme.style.editor_background is the palette editor in each mode
+#[gpui_kit::test]
+fn highlight_background_is_the_editor_color(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+
+    cx.update(|cx| {
+        apply_theme(
+            ThemeMode::Dark,
+            Palette::dark(),
+            px(UI_FONT_SIZE),
+            px(CODE_FONT_SIZE),
+            cx,
+        );
+
+        assert_eq!(
+            cx.theme().highlight_theme.style.editor_background,
+            Some(Palette::dark().editor)
+        );
+
+        apply_theme(
+            ThemeMode::Light,
+            Palette::light(),
+            px(UI_FONT_SIZE),
+            px(CODE_FONT_SIZE),
+            cx,
+        );
+
+        assert_eq!(
+            cx.theme().highlight_theme.style.editor_background,
+            Some(Palette::light().editor)
+        );
+    });
+}
+
+fn srgb_channels(color: Hsla) -> [f32; 3] {
+    let rgb = color.to_rgb();
+    [rgb.r, rgb.g, rgb.b].map(|channel| (channel * 255.).round())
+}
+
+fn assert_surfaces(cx: &App, palette: Palette) {
+    assert_eq!(cx.theme().popover, palette.raised);
+    assert_eq!(cx.theme().list_active, palette.accent_soft);
+    assert_eq!(cx.theme().window_border, palette.line_strong);
+    assert_eq!(cx.theme().sidebar, palette.panel);
+    assert_eq!(cx.theme().title_bar, palette.chrome);
 }

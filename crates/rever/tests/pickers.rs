@@ -2,8 +2,10 @@
 
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
-use gpui_kit::test::{TestQueryExt, TestWindowExt};
+use gpui_kit::base::test_support::texts;
+use gpui_kit::test::{TestAppContextExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, px, size};
 use rever::workspace::{Workspace, apply_settings, bind_keys};
 use rever_core::{Core, CoreConfig, Load, ProjectLoad, Settings, Source, UiMsg};
@@ -11,12 +13,15 @@ use rever_testkit::repo_with_changes;
 use rever_ui::Metrics;
 use tempfile::TempDir;
 
+const UI_TIMEOUT: Duration = Duration::from_secs(5);
+const NOTHING: &str = "zzzz";
+
 const METRICS: Metrics = Metrics {
-    title_bar: px(38.),
-    status_bar: px(28.),
-    panel_head: px(36.),
-    control: px(26.),
-    window_control_width: px(44.),
+    title_bar: px(34.),
+    status_bar: px(30.),
+    panel_head: px(32.),
+    control: px(28.),
+    window_control_width: px(46.),
     window_min: size(px(800.), px(500.)),
     window_initial: size(px(1280.), px(800.)),
 };
@@ -123,6 +128,36 @@ fn has_label(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) -> b
     .unwrap()
 }
 
+fn has_placeholder(cx: &mut TestAppContext, window: AnyWindowHandle, placeholder: &str) -> bool {
+    cx.update_window(window, |_, window, _| {
+        window
+            .elements()
+            .iter()
+            .any(|element| element.placeholder() == Some(placeholder))
+    })
+    .unwrap()
+}
+
+fn has_footer(cx: &mut TestAppContext, window: AnyWindowHandle) -> bool {
+    cx.update_window(window, |_, window, _| {
+        window.try_find("palette-footer").is_some()
+    })
+    .unwrap()
+}
+
+fn footer_shows(cx: &mut TestAppContext, window: AnyWindowHandle, action: &str) -> bool {
+    cx.update_window(window, |_, window, _| {
+        let Some(footer) = window.try_find("palette-footer") else {
+            return false;
+        };
+        let area = footer.bounds();
+        texts(window).iter().any(|shown| {
+            shown.visible() && shown.text() == action && area.contains(&shown.bounds().center())
+        })
+    })
+    .unwrap()
+}
+
 fn has_picker_row(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) -> bool {
     cx.update_window(window, |_, window, _| {
         window
@@ -155,6 +190,37 @@ async fn escape_closes_the_project_picker(cx: &mut TestAppContext) {
     press(cx, window, "secondary-b");
 
     state.wait_for(|s| !s.layout.sidebar.open).await.unwrap();
+}
+
+// AC 9
+// GIVEN a rever window with a project whose review is loaded
+// WHEN secondary-shift-p is pressed
+// THEN the input placeholder "Search commands" exists
+// AND the footer shows "Run"
+// WHEN escape is pressed, then secondary-p
+// THEN the input placeholder "Search files" exists
+// AND the footer shows "Open"
+// WHEN escape is pressed, then ? is pressed
+// THEN the input placeholder "Search shortcuts" exists
+// AND there is no footer
+#[gpui_kit::test]
+async fn palettes_name_their_search_and_action(cx: &mut TestAppContext) {
+    let fixture = repo_with_changes();
+    let (_root, window, _state) = harness_in(cx, Some(fixture.path()), Core::state).await;
+
+    press(cx, window, "secondary-shift-p");
+    assert!(has_placeholder(cx, window, "Search commands"));
+    assert!(footer_shows(cx, window, "Run"));
+    press(cx, window, "escape");
+
+    press(cx, window, "secondary-p");
+    assert!(has_placeholder(cx, window, "Search files"));
+    assert!(footer_shows(cx, window, "Open"));
+    press(cx, window, "escape");
+
+    press(cx, window, "?");
+    assert!(has_placeholder(cx, window, "Search shortcuts"));
+    assert!(!has_footer(cx, window));
 }
 
 // GIVEN a rever window on a real PATH
@@ -237,4 +303,104 @@ async fn palette_closes_an_open_picker(cx: &mut TestAppContext) {
     press(cx, window, "secondary-b");
 
     state.wait_for(|s| !s.layout.sidebar.open).await.unwrap();
+}
+
+fn shows(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) -> bool {
+    cx.update_window(window, |_, window, _| {
+        texts(window)
+            .iter()
+            .any(|shown| shown.visible() && shown.text() == text)
+    })
+    .unwrap()
+}
+
+fn assert_no_matches_only_without_matches(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    assert!(!shows(cx, window, "No matches"));
+
+    input(cx, window, NOTHING);
+    assert!(shows(cx, window, "No matches"));
+
+    for _ in NOTHING.chars() {
+        press(cx, window, "backspace");
+    }
+    assert!(!shows(cx, window, "No matches"));
+}
+
+// AC 164 (the command palette)
+// GIVEN the command palette is open
+// WHEN "zzzz" is typed, which matches nothing
+// THEN the list reads "No matches"
+// AND with matches, before and after, that text is gone
+#[gpui_kit::test]
+async fn the_command_palette_says_no_matches(cx: &mut TestAppContext) {
+    let (_root, window, _state) = harness(cx, Core::state).await;
+    press(cx, window, "secondary-shift-p");
+    assert!(has_row(cx, window, "Toggle zen mode"));
+
+    assert_no_matches_only_without_matches(cx, window);
+}
+
+// AC 164 (Go to file)
+// GIVEN Go to file is open on a project with files
+// WHEN "zzzz" is typed, which matches nothing
+// THEN the list reads "No matches"
+// AND with matches, before and after, that text is gone
+#[gpui_kit::test]
+async fn go_to_file_says_no_matches(cx: &mut TestAppContext) {
+    let fixture = repo_with_changes();
+    let (_root, window, _state) = harness_in(cx, Some(fixture.path()), Core::state).await;
+    press(cx, window, "secondary-p");
+    cx.wait_for(window, UI_TIMEOUT, |window, _| {
+        !window
+            .within("palette")
+            .find_all_by_role(Role::ListBoxOption)
+            .is_empty()
+    })
+    .await;
+    settle(cx, window);
+
+    assert_no_matches_only_without_matches(cx, window);
+}
+
+// AC 164 (the shortcut list)
+// GIVEN the shortcut list is open
+// WHEN "zzzz" is typed, which matches nothing
+// THEN the list reads "No matches"
+// AND with matches, before and after, that text is gone
+#[gpui_kit::test]
+async fn the_shortcut_list_says_no_matches(cx: &mut TestAppContext) {
+    let (_root, window, _state) = harness(cx, Core::state).await;
+    press(cx, window, "?");
+    assert!(is_open(cx, window));
+
+    assert_no_matches_only_without_matches(cx, window);
+}
+
+// AC 164 (the project picker)
+// GIVEN the project picker is open
+// WHEN "zzzz" is typed, which matches nothing
+// THEN the list reads "No matches"
+// AND with matches, before and after, that text is gone
+#[gpui_kit::test]
+async fn the_project_picker_says_no_matches(cx: &mut TestAppContext) {
+    let (_root, window, _state) = harness(cx, Core::state).await;
+    click(cx, window, "project-picker");
+    assert!(has_picker_row(cx, window, "Open folder…"));
+
+    assert_no_matches_only_without_matches(cx, window);
+}
+
+// AC 164 (the target picker)
+// GIVEN the target picker is open
+// WHEN "zzzz" is typed, which matches nothing
+// THEN the list reads "No matches"
+// AND with matches, before and after, that text is gone
+#[gpui_kit::test]
+async fn the_target_picker_says_no_matches(cx: &mut TestAppContext) {
+    let fixture = repo_with_changes();
+    let (_root, window, _state) = harness_in(cx, Some(fixture.path()), Core::state).await;
+    click(cx, window, "target-picker");
+    assert!(has_picker_row(cx, window, "Uncommitted changes"));
+
+    assert_no_matches_only_without_matches(cx, window);
 }

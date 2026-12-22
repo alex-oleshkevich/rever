@@ -1,5 +1,26 @@
+use std::sync::Arc;
+
 use gpui_kit::component::{Theme, ThemeMode, oklch};
-use gpui_kit::{App, Global, Hsla, Pixels};
+use gpui_kit::{App, Global, Hsla, Pixels, Rgba, SharedString};
+
+const ACCENT_SOFT_WEIGHT: f32 = 0.16;
+const UI_FONTS: [&str; 7] = [
+    "Adwaita Sans",
+    "Cantarell",
+    "Inter",
+    "Noto Sans",
+    "Ubuntu",
+    "DejaVu Sans",
+    "Liberation Sans",
+];
+const CODE_FONTS: [&str; 6] = [
+    "Adwaita Mono",
+    "JetBrains Mono",
+    "DejaVu Sans Mono",
+    "Noto Sans Mono",
+    "Ubuntu Mono",
+    "Liberation Mono",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
@@ -7,6 +28,7 @@ pub struct Palette {
     pub panel: Hsla,
     pub chrome: Hsla,
     pub editor: Hsla,
+    pub raised: Hsla,
     pub hover: Hsla,
     pub active: Hsla,
     pub line: Hsla,
@@ -15,6 +37,7 @@ pub struct Palette {
     pub muted: Hsla,
     pub faint: Hsla,
     pub accent: Hsla,
+    pub accent_soft: Hsla,
     pub on_accent: Hsla,
     pub selection: Hsla,
     pub add: Hsla,
@@ -27,11 +50,15 @@ pub struct Palette {
 
 impl Palette {
     pub fn dark() -> Self {
+        let editor = oklch(0.205, 0.008, 255.);
+        let accent = oklch(0.77, 0.1, 255.);
+
         Self {
             bg: oklch(0.205, 0.008, 255.),
             panel: oklch(0.232, 0.008, 255.),
             chrome: oklch(0.265, 0.008, 255.),
-            editor: oklch(0.205, 0.008, 255.),
+            editor,
+            raised: oklch(0.25, 0.009, 255.),
             hover: oklch(0.29, 0.01, 255.),
             active: oklch(0.33, 0.012, 255.),
             line: oklch(0.33, 0.01, 255.),
@@ -39,7 +66,8 @@ impl Palette {
             text: oklch(0.92, 0.006, 255.),
             muted: oklch(0.77, 0.01, 255.),
             faint: oklch(0.7, 0.01, 255.),
-            accent: oklch(0.77, 0.1, 255.),
+            accent,
+            accent_soft: mix_srgb(accent, editor, ACCENT_SOFT_WEIGHT),
             on_accent: oklch(0.2, 0.02, 255.),
             selection: oklch(0.68, 0.11, 255.).alpha(0.13),
             add: oklch(0.79, 0.11, 155.),
@@ -47,16 +75,20 @@ impl Palette {
             error: oklch(0.78, 0.11, 20.),
             close_hover: oklch(0.54, 0.2, 27.),
             on_close_hover: oklch(0.99, 0.002, 27.),
-            shadow: oklch(0., 0., 0.).alpha(0.4),
+            shadow: oklch(0., 0., 0.).alpha(0.45),
         }
     }
 
     pub fn light() -> Self {
+        let editor = oklch(0.995, 0.002, 255.);
+        let accent = oklch(0.46, 0.15, 255.);
+
         Self {
             bg: oklch(0.96, 0.004, 255.),
             panel: oklch(0.965, 0.003, 255.),
             chrome: oklch(0.93, 0.003, 255.),
-            editor: oklch(0.995, 0.002, 255.),
+            editor,
+            raised: oklch(0.995, 0.002, 255.),
             hover: oklch(0.915, 0.006, 255.),
             active: oklch(0.885, 0.012, 255.),
             line: oklch(0.87, 0.006, 255.),
@@ -64,7 +96,8 @@ impl Palette {
             text: oklch(0.23, 0.01, 255.),
             muted: oklch(0.44, 0.01, 255.),
             faint: oklch(0.48, 0.01, 255.),
-            accent: oklch(0.46, 0.15, 255.),
+            accent,
+            accent_soft: mix_srgb(accent, editor, ACCENT_SOFT_WEIGHT),
             on_accent: oklch(0.99, 0.002, 255.),
             selection: oklch(0.52, 0.14, 255.).alpha(0.1),
             add: oklch(0.43, 0.11, 155.),
@@ -72,12 +105,57 @@ impl Palette {
             error: oklch(0.46, 0.16, 20.),
             close_hover: oklch(0.54, 0.2, 27.),
             on_close_hover: oklch(0.99, 0.002, 27.),
-            shadow: oklch(0.3, 0.02, 255.).alpha(0.16),
+            shadow: Hsla::from(Rgba {
+                r: 20. / 255.,
+                g: 30. / 255.,
+                b: 50. / 255.,
+                a: 0.18,
+            }),
         }
     }
 }
 
 impl Global for Palette {}
+
+#[derive(Clone)]
+struct SystemFonts {
+    ui: Option<SharedString>,
+    code: Option<SharedString>,
+}
+
+impl Global for SystemFonts {}
+
+fn mix_srgb(color: Hsla, base: Hsla, weight: f32) -> Hsla {
+    let (color, base) = (color.to_rgb(), base.to_rgb());
+    let channel = |color: f32, base: f32| color * weight + base * (1. - weight);
+
+    Hsla::from(Rgba {
+        r: channel(color.r, base.r),
+        g: channel(color.g, base.g),
+        b: channel(color.b, base.b),
+        a: channel(color.a, base.a),
+    })
+}
+
+pub fn first_installed(candidates: &[&str], installed: &[String]) -> Option<SharedString> {
+    candidates
+        .iter()
+        .find(|&&name| installed.iter().any(|family| family == name))
+        .map(|&name| SharedString::from(name.to_owned()))
+}
+
+pub(crate) fn find_system_fonts(cx: &mut App) {
+    // elsewhere the kit's default font is the system one
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+
+    let installed = cx.text_system().all_font_names();
+    cx.set_global(SystemFonts {
+        ui: first_installed(&UI_FONTS, &installed),
+        code: first_installed(&CODE_FONTS, &installed),
+    });
+}
 
 fn fill<const N: usize>(fields: [&mut Hsla; N], color: Hsla) {
     for field in fields {
@@ -93,6 +171,7 @@ pub fn apply_theme(
     cx: &mut App,
 ) {
     Theme::change(mode, None, cx);
+    let fonts = cx.try_global::<SystemFonts>().cloned();
 
     Theme::update(cx, |theme| {
         let colors = &mut theme.colors;
@@ -125,23 +204,20 @@ pub fn apply_theme(
             palette.hover,
         );
         fill(
-            [
-                &mut colors.secondary_active,
-                &mut colors.list_active,
-                &mut colors.tab_bar_segmented,
-            ],
+            [&mut colors.secondary_active, &mut colors.tab_bar_segmented],
             palette.active,
         );
+        colors.list_active = palette.accent_soft;
         fill(
             [
                 &mut colors.border,
                 &mut colors.title_bar_border,
                 &mut colors.status_bar_border,
                 &mut colors.sidebar_border,
-                &mut colors.window_border,
             ],
             palette.line,
         );
+        colors.window_border = palette.line_strong;
         colors.input = palette.line_strong;
         fill(
             [
@@ -168,10 +244,10 @@ pub fn apply_theme(
                 &mut colors.tab_bar,
                 &mut colors.tab,
                 &mut colors.list,
-                &mut colors.popover,
             ],
             palette.panel,
         );
+        colors.popover = palette.raised;
         fill(
             [
                 &mut colors.danger,
@@ -185,9 +261,21 @@ pub fn apply_theme(
         colors.success = palette.add;
         colors.selection = palette.selection;
         colors.danger_foreground = palette.on_close_hover;
+        // without it the kit's Editor falls back to the input field color
+        Arc::make_mut(&mut theme.highlight_theme)
+            .style
+            .editor_background = Some(palette.editor);
 
         theme.font_size = ui_font_size;
         theme.mono_font_size = code_font_size;
+        if let Some(fonts) = fonts {
+            if let Some(ui) = fonts.ui {
+                theme.font_family = ui;
+            }
+            if let Some(code) = fonts.code {
+                theme.mono_font_family = code;
+            }
+        }
     });
 
     cx.set_global(palette);

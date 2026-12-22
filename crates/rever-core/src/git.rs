@@ -33,6 +33,7 @@ const FULL_CONTEXT_LINES: u32 = 1_000_000_000;
 const UNTRACKED_PARALLEL: usize = 8;
 const UNTRACKED_LIMIT: usize = 500;
 const HISTORY_LIMIT: usize = 1000;
+const SUBJECT_LIMIT: usize = 500;
 const ERROR_LIMIT: usize = 500;
 const STDERR_LIMIT: u64 = 65536;
 const SYMLINK_MODE: u32 = 0o120000;
@@ -778,7 +779,11 @@ impl Cli {
             .iter()
             .map(|pair| Commit {
                 sha: pair[0].into(),
-                subject: pair[1].into(),
+                subject: pair[1]
+                    .chars()
+                    .take(SUBJECT_LIMIT)
+                    .collect::<String>()
+                    .into(),
             })
             .collect())
     }

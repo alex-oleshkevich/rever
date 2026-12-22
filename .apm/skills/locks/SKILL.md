@@ -51,7 +51,8 @@ Ok(Fetched::Done)
 - **Work that must finish survives a cancel.** If dropping the caller midway would lose state (a
   draft half-written to its state file, a comment posted but not recorded), run the critical section
   in its own `tokio::spawn` and await the handle.
-- **No `std::sync::Mutex` across an `.await`.** No polling for a lock.
+- **No `std::sync::Mutex` across an `.await`.** No polling for a lock, except `Core::start`: it retries `rever.lock` for 1 s,
+  while a rever that was just closed still shuts down.
 
 ## Tests
 

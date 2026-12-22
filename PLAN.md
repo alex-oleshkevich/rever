@@ -157,7 +157,7 @@ The app looks and behaves like a native desktop app, Zed-style. Design rules are
 | Diff view | Overview, then the files. File headers are sticky and collapsible, with a viewed toggle. Hovering a line inside a hunk shows a + in the gutter that opens the composer for that line, or for the selection if the line is in it. Threads, drafts and the composer are inline blocks under their lines |
 | Terminal panel | Under the diff view: a tab bar (tabs, + for a new tab, × on hover) above the selected tab's terminal |
 | Assistant panel | Transcript, then the composer: context chips from selected lines, the input, and a bar with the agent, model and effort pickers (one picker per session option the agent advertises) and Send, which turns into Stop while the agent answers |
-| Status bar | Panel toggles. Text appears only for exceptional state: offline, errors, background work, results of an action, and lasting filters (whitespace hidden, viewed files hidden), each clickable to undo |
+| Status bar | Panel toggles. Text appears only for exceptional state: offline, errors, background work, results of an action, and lasting filters (whitespace hidden, viewed files hidden, some commits hidden), each clickable to undo |
 
 - All panels collapse and resize. Panel sizes and collapsed state, and the window's size, position and maximized state, are saved (`layout.json` in the state directory); zen mode is not.
 - **Right-click a line:** Comment, Suggest change, Ask assistant, Copy, Open in editor, Hide whitespace changes.
@@ -181,6 +181,8 @@ Each has one line and one action, nothing else. `rever <folder>` opens that fold
 ### Keymap (Ctrl on Linux and Windows, Cmd on macOS)
 
 Every key can be rebound in `keymap.toml` next to `settings.toml`, read again when a window regains focus (`docs/architecture.md` §4 Keys). The terminal keys stay on Control on macOS, where ``Cmd-` `` cycles an app's windows. Submit review has no key: publishing every draft takes the button or the palette, so a slipped `Ctrl-Shift-Enter` can only ever post one comment.
+
+The Diff keys that are a single letter or bracket work while a file tree has the focus too; the trees themselves use only the arrows and `Enter`.
 
 | Key | Context | Action |
 |---|---|---|

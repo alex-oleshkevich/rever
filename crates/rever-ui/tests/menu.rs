@@ -6,7 +6,7 @@ use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::test::{TestEventExt, TestQueryExt, TestSupportExt, TestWindowExt};
 use gpui_kit::{
     AppContext, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding,
-    MouseButton, ParentElement, Render, Styled, TestAppContext, Window, div, px, size,
+    MouseButton, ParentElement, Render, Role, Styled, TestAppContext, Window, div, px, size,
 };
 use rever_ui::{Palette, apply_theme, menu, menu_entry};
 
@@ -16,6 +16,8 @@ const WINDOW_SIZE: f32 = 400.;
 const HOST_SIZE: f32 = 200.;
 const UI_FONT_SIZE: f32 = 14.;
 const CODE_FONT_SIZE: f32 = 13.;
+const ROW_HEIGHT: f32 = 26.;
+const MENU_MIN_WIDTH: f32 = 200.;
 
 struct Host {
     focus: FocusHandle,
@@ -42,17 +44,7 @@ impl Render for Host {
     }
 }
 
-// GIVEN gpui_kit and the dark theme are initialized
-// AND "ctrl-d" is bound to DoIt
-// AND a focused 200 by 200 div "host" handles DoIt and has a context menu holding menu_entry "Do it" for DoIt
-// WHEN "host" is right-clicked
-// THEN the label "Do it" exists
-// AND a visible text "Ctrl-D" is drawn
-// WHEN the mouse goes down and up at the centre of "Do it"
-// THEN DoIt was handled once
-// AND the label "Do it" no longer exists
-#[gpui_kit::test]
-fn menu_entry_runs_its_action(cx: &mut TestAppContext) {
+fn open_menu(cx: &mut TestAppContext) -> (gpui_kit::WindowHandle<Host>, Rc<Cell<usize>>) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         apply_theme(
@@ -81,6 +73,22 @@ fn menu_entry_runs_its_action(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.run_until_parked();
+    (window, done)
+}
+
+// GIVEN gpui_kit and the dark theme are initialized
+// AND "ctrl-d" is bound to DoIt
+// AND a focused 200 by 200 div "host" handles DoIt and has a context menu holding menu_entry "Do it" for DoIt
+// WHEN "host" is right-clicked
+// THEN the label "Do it" exists
+// AND a visible text "Ctrl-D" is drawn
+// WHEN the mouse goes down and up at the centre of "Do it"
+// THEN DoIt was handled once
+// AND the label "Do it" no longer exists
+#[gpui_kit::test]
+fn menu_entry_runs_its_action(cx: &mut TestAppContext) {
+    let (window, done) = open_menu(cx);
+
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
 
@@ -103,6 +111,25 @@ fn menu_entry_runs_its_action(cx: &mut TestAppContext) {
         window.render_frame(cx);
 
         assert!(window.try_find_by_label("Do it").is_none());
+    })
+    .unwrap();
+}
+
+// AC 10
+// GIVEN the context menu of "host" opened
+// THEN the row "Do it" is 26 px high
+// AND the menu is at least 200 px wide
+#[gpui_kit::test]
+fn context_menu_rows_are_26_px_high(cx: &mut TestAppContext) {
+    let (window, _) = open_menu(cx);
+
+    cx.update_window(window.into(), |_, window, _| {
+        let row = window.find_by_label("Do it").bounds();
+        let menus = window.find_all_by_role(Role::Menu);
+
+        assert_eq!(f32::from(row.size.height), ROW_HEIGHT);
+        assert_eq!(menus.len(), 1);
+        assert!(f32::from(menus[0].bounds().size.width) >= MENU_MIN_WIDTH);
     })
     .unwrap();
 }

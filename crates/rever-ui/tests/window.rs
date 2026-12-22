@@ -2,11 +2,11 @@ use gpui_kit::{Bounds, TestAppContext, WindowBounds, point, px, size};
 use rever_ui::{Metrics, restored_bounds};
 
 const METRICS: Metrics = Metrics {
-    title_bar: px(38.),
-    status_bar: px(28.),
-    panel_head: px(36.),
-    control: px(26.),
-    window_control_width: px(44.),
+    title_bar: px(34.),
+    status_bar: px(30.),
+    panel_head: px(32.),
+    control: px(28.),
+    window_control_width: px(46.),
     window_min: size(px(800.), px(500.)),
     window_initial: size(px(1280.), px(800.)),
 };

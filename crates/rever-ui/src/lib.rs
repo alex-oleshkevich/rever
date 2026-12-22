@@ -19,10 +19,12 @@ pub use chrome::{
     title_separator, window_controls,
 };
 pub use keys::key_text;
-pub use menu::{menu, menu_entry};
-pub use palette::{disabled_option_row, option_row, palette, palette_layer, shortcut_row};
+pub use menu::{MENU_ROW_HEIGHT, menu, menu_entry};
+pub use palette::{
+    disabled_option_row, file_row, option_row, palette, palette_footer, palette_layer, shortcut_row,
+};
 pub use picker::{PickerItem, PickerPicked, PickerState, picker_popover};
-pub use theme::{Palette, apply_theme};
+pub use theme::{Palette, apply_theme, first_installed};
 pub use tree::path_tree;
 pub use workbench::{Panel, Panels, PanelsChanged, Side, WorkbenchState, workbench};
 
@@ -41,6 +43,7 @@ impl Global for Metrics {}
 
 pub fn init(metrics: Metrics, cx: &mut App) {
     cx.set_global(metrics);
+    theme::find_system_fonts(cx);
 }
 
 pub fn window_options(app_id: &str, title: &str, cx: &App) -> WindowOptions {

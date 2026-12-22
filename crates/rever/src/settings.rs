@@ -231,11 +231,11 @@ impl SettingsView {
         };
 
         let item = item.id(SharedString::from(format!("setting-{key:?}")));
-        if overridden {
-            item.description("Set for this project")
+        item.description(if overridden {
+            "Set for this project"
         } else {
-            item
-        }
+            spec.description
+        })
     }
 }
 

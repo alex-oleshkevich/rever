@@ -109,21 +109,21 @@ Correct colors, never in the way. Needs: E6.
 
 Find your way around the change and the repository. Needs: E6.
 
-- 📋 Changes: changed files as a tree or a list
-- 📋 Explorer: the whole repository from `git ls-files` or `git ls-tree`, changed files colored, unchanged files open in a read-only plain file view
-- 📋 History: commits, checking commits sets the range
-- 📋 Active file follows the scroll position
-- 📋 Go to file (`Ctrl-P`)
-- 📋 Right-click a file: Mark viewed, Copy path, Tree/list; right-click a commit: Select all
+- ✅ Changes: changed files as a tree or a list
+- ✅ Explorer: the whole repository from `git ls-files` or `git ls-tree`, changed files colored, unchanged files open in a read-only plain file view
+- ✅ History: commits, checking commits sets the range
+- ✅ Active file follows the scroll position
+- ✅ Go to file (`Ctrl-P`)
+- ✅ Right-click a file: Mark viewed, Copy path, Tree/list; right-click a commit: Select all
 
 ## E9. Viewed marks (S)
 
 Track what you've read. Needs: E8.
 
-- 📋 Viewed toggle in the file header and the sidebar, cleared when the file's blob changes; saved in the review's state file (the first state file, written atomically)
-- 📋 Marking a file viewed collapses it
-- 📋 `v` marks viewed and jumps to the next unviewed file
-- 📋 Hide viewed files, shown in the status bar while on; "Every file is viewed" when it hides them all
+- ✅ Viewed toggle in the file header and the sidebar, cleared when the file's blob changes; saved in the review's state file (the first state file, written atomically)
+- ✅ Marking a file viewed collapses it
+- ✅ `v` marks viewed and jumps to the next unviewed file
+- ✅ Hide viewed files: they leave Changes and Go to file and stay in the diff as collapsed headers; shown in the status bar while on
 
 ## E10. Navigation and open in editor (S)
 

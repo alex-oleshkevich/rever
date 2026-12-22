@@ -431,6 +431,7 @@ fn the_branch_history_survives_every_transition() {
 // AND its history stays the working tree, so no state file is loaded
 // WHEN the user unchecks abc123 on review 4
 // THEN nothing happens: the last checked commit stays checked
+// Superseded 2026-12-22 (second live test): AC 148, unchecking abc123 opens Target::WorkingTree again
 #[test]
 fn a_commit_of_the_working_tree_keeps_the_working_tree_history() {
     let mut state = review_loaded();
@@ -458,10 +459,20 @@ fn a_commit_of_the_working_tree_keeps_the_working_tree_history() {
     );
     assert_eq!(review.history, Target::WorkingTree);
 
+    update(
+        &mut state,
+        Msg::Git(
+            JobId(5),
+            Ok(GitOutput::Review {
+                files: file(),
+                commits: Some(commits()),
+            }),
+        ),
+    );
     let unchecked = ui(
         &mut state,
         UiMsg::CheckCommit(ReviewId(4), "abc123".into(), false),
     );
 
-    assert!(unchecked.is_empty());
+    assert_eq!(unchecked, vec![load_at(JobId(7), Target::WorkingTree)]);
 }

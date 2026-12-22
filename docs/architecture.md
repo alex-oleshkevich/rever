@@ -167,7 +167,7 @@ Logs: `tracing-subscriber` with `tracing-appender`, daily files in the state dir
 │            ├────────────────────────────────────┤                  │
 │            │ TerminalPanel: TabBar, TerminalView│                  │
 ├────────────┴────────────────────────────────────┴──────────────────┤
-│ StatusBar   notices · filters (whitespace hidden, viewed hidden)    │
+│ StatusBar   notices · filters (whitespace, viewed, commits hidden) │
 └─────────────────────────────────────────────────────────────────────┘
  overlays: Picker · Palette · Submit popover · menus     own window: Settings
 ```
@@ -206,8 +206,8 @@ flowchart TD
   SB -->|scroll_to_file| DS
 ```
 
-- `Workspace` holds the `Core` handle and one `cx.spawn` loop on `state()`. When a review's `Arc` changes, its `sync` calls each view's `show` with it; a view returns early when nothing it draws changed, and never touches channels. `observe_window_activation` sends `Refresh` and `ReloadSettings`.
-- `ReviewPane` calls `DiffState::set_files` only when a target or head loads, because it replaces every file and resets scroll, selection and expanded context. On a new head it saves the scroll anchor first and restores it after. Threads, drafts, pending posts and collapse go through the calls that keep that state. E0 confirmed them: `set_mode`, `set_file_collapsed`, `set_all_files_collapsed`, `collapse_unchanged` and `expand_unchanged` keep scroll and selection, annotations are passed per render, and `set_context_lines` keeps scroll but clears expanded context.
+- `Workspace` holds the `Core` handle and one `cx.spawn` loop on `state()`. When a review's `Arc` changes, its `sync` calls each view's `show` with it; a view returns early when nothing it draws changed, and never touches channels. `observe_window_activation` sends `ReloadSettings` and `ReloadKeymap`.
+- `ReviewPane` calls `DiffState::set_files` only when a target or head loads, because it replaces every file and resets scroll, selection and expanded context. On a reload it builds a new `DiffState` with the same collapsed files and puts the file or line at the top back: a painted state's `scroll_to_line` lands one pinned header lower. Threads, drafts, pending posts and collapse go through the calls that keep that state. E0 confirmed them: `set_mode`, `set_file_collapsed`, `set_all_files_collapsed`, `collapse_unchanged` and `expand_unchanged` keep scroll and selection, annotations are passed per render, and `set_context_lines` keeps scroll but clears expanded context.
 - Repaints are coalesced to one per frame; streamed agent tokens only re-render `AssistantPanel`.
 - `TerminalView` repaints when its tab's frame counter moves: it locks the grid only to copy the visible cells, batches same-style cells into one shaped run per row, and draws with the code font. Keys go out as `TerminalInput`; in its key context `Terminal` every key goes to the shell except Ctrl-Shift chords, ``Ctrl-` `` and `Ctrl-,` (on macOS every Cmd chord stays with the app, and the terminal keys are Control chords, since ``Cmd-` `` cycles windows).
 - The Overview is the first entry of the diff list when `Diff` has a leading slot that scrolls with it. E0 checks; without one, the Overview is its own view, opened from the Changes sidebar.

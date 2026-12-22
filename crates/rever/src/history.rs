@@ -2,14 +2,21 @@ use std::sync::Arc;
 
 use gpui_kit::{
     Context, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, TestSupportExt as _, UniformListScrollHandle, Window,
-    component::{ActiveTheme as _, checkbox::Checkbox, h_flex, menu::ContextMenuExt as _},
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    UniformListScrollHandle, Window,
+    base::TestTextExt as _,
+    component::{
+        ActiveTheme as _, Disableable as _, checkbox::Checkbox, h_flex, menu::ContextMenuExt as _,
+    },
     div, px, uniform_list,
 };
 use rever_core::{Review, Target, UiMsg, commit_span};
 use rever_ui::{Palette, menu};
 
-use crate::sidebar::{COMMIT_ROW_HEIGHT, INDENT_BASE, SidebarEvent, menu_row};
+use crate::{
+    sidebar::{COMMIT_ROW_HEIGHT, INDENT_BASE, SidebarEvent, menu_row},
+    targets::{display_text, text_tooltip},
+};
 
 const SHA_LENGTH: usize = 7;
 const SHA_TEXT_SIZE: f32 = 12.;
@@ -69,6 +76,9 @@ impl Render for HistoryView {
                     let history = review.history.clone();
                     let branch = matches!(history, Target::Branch { .. });
                     let short = sha.chars().take(SHA_LENGTH).collect::<String>();
+                    let subject = display_text(&commit.subject);
+
+                    let only_checked = branch && span == Some((index, index));
 
                     h_flex()
                         .id(SharedString::from(format!("commit-{sha}")))
@@ -80,7 +90,8 @@ impl Render for HistoryView {
                         .child(
                             Checkbox::new(SharedString::from(format!("check-{sha}")))
                                 .checked(checked)
-                                .accessibility_label(commit.subject.to_string())
+                                .disabled(only_checked)
+                                .accessibility_label(subject.clone())
                                 .on_change(move |checked, _, cx| {
                                     let message =
                                         UiMsg::CheckCommit(review_id, check_sha.clone(), *checked);
@@ -95,7 +106,8 @@ impl Render for HistoryView {
                                 .min_w_0()
                                 .truncate()
                                 .text_color(palette.text)
-                                .child(commit.subject.to_string()),
+                                .child(subject.clone())
+                                .test_text(subject.clone()),
                         )
                         .child(
                             div()
@@ -105,6 +117,7 @@ impl Render for HistoryView {
                                 .text_color(palette.faint)
                                 .child(short),
                         )
+                        .tooltip(text_tooltip(subject))
                         .test_support()
                         .context_menu(move |popup, _, _| {
                             if !branch {

@@ -1,6 +1,6 @@
 use std::{cell::RefCell, rc::Rc};
 
-use gpui_kit::base::test_support;
+use gpui_kit::base::{TestTextExt as _, test_support};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
@@ -13,11 +13,11 @@ use rever_ui::{
 };
 
 const METRICS: Metrics = Metrics {
-    title_bar: px(38.),
-    status_bar: px(28.),
-    panel_head: px(36.),
-    control: px(26.),
-    window_control_width: px(44.),
+    title_bar: px(34.),
+    status_bar: px(30.),
+    panel_head: px(32.),
+    control: px(28.),
+    window_control_width: px(46.),
     window_min: size(px(800.), px(500.)),
     window_initial: size(px(1280.), px(800.)),
 };
@@ -26,6 +26,9 @@ const WINDOW_HEIGHT: f32 = 800.;
 const UI_FONT_SIZE: f32 = 14.;
 const CODE_FONT_SIZE: f32 = 13.;
 const CHECK_WIDTH: f32 = 20.;
+const POPOVER_MIN_WIDTH: f32 = 220.;
+const POPOVER_MAX_WIDTH: f32 = 640.;
+const POPOVER_PADDING: f32 = 12.;
 const TOLERANCE: f32 = 1.;
 const LABELS: [&str; 4] = ["alpha", "beta", "gamma", "delta"];
 
@@ -278,5 +281,124 @@ fn current_row_with_detail_shows_the_check(cx: &mut TestAppContext) {
     assert!(
         (shift - CHECK_WIDTH).abs() <= TOLERANCE,
         "detail moved {shift} px"
+    );
+}
+
+struct Plain(&'static str);
+
+impl Render for Plain {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().flex().child(
+            div()
+                .flex_none()
+                .text_size(px(UI_FONT_SIZE))
+                .child(self.0)
+                .test_text(self.0),
+        )
+    }
+}
+
+fn shaped_width(cx: &mut TestAppContext, text: &'static str) -> f32 {
+    let window = cx.open_window(size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)), move |_, _| {
+        Plain(text)
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        test_support::texts(window)
+            .iter()
+            .find(|snapshot| snapshot.text() == text)
+            .map(|snapshot| f32::from(snapshot.bounds().size.width))
+            .expect("the label is shaped")
+    })
+    .unwrap()
+}
+
+fn popover_width(cx: &mut TestAppContext, window: WindowHandle<Host>) -> f32 {
+    cx.update_window(window.into(), |_, window, _| {
+        // The popover's own padding (p_3) surrounds the command list and is not observable.
+        f32::from(window.find("command").bounds().size.width) + 2. * POPOVER_PADDING
+    })
+    .unwrap()
+}
+
+fn row_insets(cx: &mut TestAppContext, window: WindowHandle<Host>, label: &str) -> f32 {
+    cx.update_window(window.into(), |_, window, _| {
+        let command = window.find("command").bounds();
+        let row = window.find_by_label(label).bounds();
+        f32::from((row.left() - command.left()) + (command.right() - row.right()))
+    })
+    .unwrap()
+}
+
+fn reopen_with(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Host>,
+    picker: &Entity<PickerState>,
+    sections: Vec<Vec<PickerItem>>,
+) {
+    set_open(cx, window, picker, false);
+    window
+        .update(cx, |host, _, _| host.sections = sections)
+        .unwrap();
+    set_open(cx, window, picker, true);
+}
+
+// AC 129
+// GIVEN a picker with only short labels
+// WHEN it is opened
+// THEN the popover is 220 px wide
+// GIVEN the picker closed, then one 24-character label with a detail
+// WHEN it is opened
+// THEN the popover is more than 220 px and less than 480 px
+// AND the popover is at least the label's shaped width at the UI size plus the observed insets
+// GIVEN the picker closed, then one 200-character label
+// WHEN it is opened
+// THEN the popover is 480 px wide
+// Superseded 2026-12-22 (second live test): the cap is 640 px, not 480 px (AC 146)
+#[gpui_kit::test]
+fn popover_width_follows_the_longest_label(cx: &mut TestAppContext) {
+    let (window, picker, _) = open(cx);
+    set_open(cx, window, &picker, true);
+    let short = popover_width(cx, window);
+    assert!((short - POPOVER_MIN_WIDTH).abs() <= TOLERANCE, "{short} px");
+
+    let medium_label = "abcdefghijklmnopqrstuvwx";
+    reopen_with(
+        cx,
+        window,
+        &picker,
+        vec![vec![PickerItem {
+            label: medium_label.into(),
+            detail: Some("detail".into()),
+            current: false,
+        }]],
+    );
+    let medium = popover_width(cx, window);
+    let shaped = shaped_width(cx, medium_label);
+    let insets = row_insets(cx, window, medium_label);
+    assert!(
+        medium > POPOVER_MIN_WIDTH && medium < POPOVER_MAX_WIDTH,
+        "{medium} px"
+    );
+    assert!(
+        medium >= shaped + insets + 2. * POPOVER_PADDING,
+        "{medium} px is narrower than the label ({shaped} px) and its insets ({insets} px)"
+    );
+
+    let very_long = "x".repeat(200);
+    reopen_with(
+        cx,
+        window,
+        &picker,
+        vec![vec![PickerItem {
+            label: very_long.as_str().into(),
+            detail: None,
+            current: false,
+        }]],
+    );
+    let capped = popover_width(cx, window);
+    assert!(
+        (capped - POPOVER_MAX_WIDTH).abs() <= TOLERANCE,
+        "{capped} px"
     );
 }

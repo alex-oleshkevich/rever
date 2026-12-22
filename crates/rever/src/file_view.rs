@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, TestSupportExt as _, Window,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
+    TestSupportExt as _, Window,
     base::TestTextExt as _,
     component::{
         IconName,
@@ -12,9 +13,11 @@ use gpui_kit::{
     div, px,
 };
 use rever_core::{FileLoad, FileText, OpenFile, ReviewId, UiMsg};
-use rever_ui::{Palette, empty_state, error_detail, icon_button, key_text, panel_head};
+use rever_ui::{Palette, empty_state, error_detail, icon_button, panel_head};
 
-use crate::{sidebar::SidebarEvent, workspace::CloseFile};
+use crate::{
+    commands::key_tooltip, sidebar::SidebarEvent, targets::display_text, workspace::CloseFile,
+};
 
 const HEAD_HEIGHT: f32 = 34.;
 const HEAD_GAP: f32 = 8.;
@@ -42,6 +45,11 @@ impl FileView {
             review_id: None,
             file: None,
         }
+    }
+
+    pub fn editor_focus(&self, cx: &App) -> Option<FocusHandle> {
+        self.file.as_ref().and_then(text)?;
+        Some(self.editor.read(cx).focus_handle(cx))
     }
 
     pub fn show(
@@ -79,13 +87,9 @@ impl Render for FileView {
             return root.test_support();
         };
 
-        let path = file.path.to_string();
+        let path = display_text(&file.path);
         let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
-        let key = key_text(&CloseFile, cx);
-        let tooltip = match key {
-            Some(key) => format!("Close  {key}"),
-            None => "Close".to_string(),
-        };
+        let tooltip = key_tooltip("Close", &CloseFile, cx);
         let view = cx.entity().downgrade();
         let close = icon_button("close-file", IconName::Close, false, cx)
             .tooltip(tooltip)
@@ -136,6 +140,7 @@ impl Render for FileView {
             }
             FileLoad::Failed(error) => {
                 let title = format!("Couldn't read {name}");
+                let detail = display_text(error);
                 v_flex()
                     .flex_1()
                     .gap(px(FAILED_GAP))
@@ -147,7 +152,7 @@ impl Render for FileView {
                             .child(title.clone())
                             .test_text(title),
                     )
-                    .child(error_detail(error.to_string(), cx).test_text(error.to_string()))
+                    .child(error_detail(detail.clone(), cx).test_text(detail))
                     .into_any_element()
             }
         };

@@ -8,10 +8,11 @@ use gpui_kit::component::diff::{
 };
 use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, ClipboardItem, Entity, Focusable as _, MouseButton, Pixels,
-    Point, TestAppContext, WindowBounds, WindowOptions, px, size,
+    AnyWindowHandle, AppContext as _, ClipboardItem, Entity, Focusable as _, InputEvent as _,
+    MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, WindowBounds,
+    WindowOptions, point, px, size,
 };
-use rever::review_pane::{ReviewPane, shown_mode};
+use rever::review_pane::{PaneEvent, ReviewPane, shown_mode};
 use rever_core::{
     DiffView, FileDiff, FileKind, FileStatus, Listing, Load, ProjectId, Review, ReviewId, Settings,
     Target, UiMsg,
@@ -19,11 +20,11 @@ use rever_core::{
 use rever_ui::Metrics;
 
 const METRICS: Metrics = Metrics {
-    title_bar: px(38.),
-    status_bar: px(28.),
-    panel_head: px(36.),
-    control: px(26.),
-    window_control_width: px(44.),
+    title_bar: px(34.),
+    status_bar: px(30.),
+    panel_head: px(32.),
+    control: px(28.),
+    window_control_width: px(46.),
     window_min: size(px(800.), px(500.)),
     window_initial: size(px(1280.), px(800.)),
 };
@@ -35,6 +36,13 @@ const READY_ROUNDS: usize = 20;
 const FULL_CONTEXT: u16 = 999;
 const SENTINEL: &str = "sentinel";
 const ABOVE_CLICKED: usize = 6;
+const WHEEL_STEP: f32 = 10.;
+const WHEEL_CAP: usize = 200;
+const HALF_PANE: f32 = 500.;
+const LONG_NAME_STEM: usize = 87;
+const SHORT_NAME_STEM: usize = 40;
+const FOLDER_PARTS: usize = 12;
+const TOLERANCE: f32 = 1.;
 
 struct Harness {
     window: AnyWindowHandle,
@@ -195,6 +203,15 @@ impl Harness {
         self.right_click_at(cx, position);
     }
 
+    fn hover_label(&self, cx: &mut TestAppContext, label: &str) {
+        cx.update_window(self.window, |_, window, cx| {
+            let center = window.find_by_label(label).bounds().center();
+            window.pointer_move(center, None, cx);
+        })
+        .unwrap();
+        self.settle(cx);
+    }
+
     fn has_label(&self, cx: &mut TestAppContext, label: &str) -> bool {
         cx.update_window(self.window, |_, window, _| {
             window.try_find_by_label(label).is_some()
@@ -206,6 +223,64 @@ impl Harness {
         cx.simulate_window_resize(self.window, size(px(width), px(HEIGHT)));
         self.settle(cx);
         self.settle(cx);
+    }
+
+    // at the x of the fold chevrons: there a header opens the diff's menu, not its own
+    fn chevron_column(&self, cx: &mut TestAppContext, y: Pixels) -> Point<Pixels> {
+        cx.update_window(self.window, |_, window, _| {
+            let chevron = window.find_by_label("Collapse lines.txt").bounds();
+            point(chevron.center().x, y)
+        })
+        .unwrap()
+    }
+
+    fn rest_at(&self, cx: &mut TestAppContext, position: Point<Pixels>) {
+        cx.update_window(self.window, |_, window, cx| {
+            window.pointer_move(position, None, cx);
+        })
+        .unwrap();
+        self.settle(cx);
+    }
+
+    fn label_under(
+        &self,
+        cx: &mut TestAppContext,
+        position: Point<Pixels>,
+        matches: impl Fn(&str) -> bool,
+    ) -> bool {
+        cx.update_window(self.window, |_, window, _| {
+            window.elements().iter().any(|element| {
+                let bounds = element.bounds();
+                element.label().is_some_and(&matches)
+                    && bounds.top() <= position.y
+                    && position.y < bounds.bottom()
+            })
+        })
+        .unwrap()
+    }
+
+    fn on_code_line(&self, cx: &mut TestAppContext, position: Point<Pixels>) -> bool {
+        self.label_under(cx, position, |label| {
+            label.starts_with("Select ") && label.contains(" line ")
+        })
+    }
+
+    // no pointer move: the pointer is where it last rested
+    fn right_click_in_place(
+        &self,
+        cx: &mut TestAppContext,
+        position: Point<Pixels>,
+    ) -> (String, String) {
+        cx.update_window(self.window, |_, window, cx| {
+            window.pointer_down(position, MouseButton::Right, cx);
+            window.pointer_up(position, MouseButton::Right, cx);
+        })
+        .unwrap();
+        self.settle(cx);
+        let diff = self.diff(cx);
+        let selected = cx.update(|cx| diff.update(cx, |diff, cx| diff.selected_text(cx)));
+        self.click_label(cx, "Copy");
+        (selected, self.clipboard(cx))
     }
 
     fn events(&self) -> Vec<UiMsg> {
@@ -752,4 +827,366 @@ async fn unparsable_patch_is_left_out(cx: &mut TestAppContext) {
     let paths = harness.paths(cx);
     assert!(paths.contains(&"src/a.rs".to_string()));
     assert!(!paths.contains(&"bad.txt".to_string()));
+}
+
+// AC 137
+// GIVEN lines.txt shown with nothing selected
+// WHEN the pointer moves from line 5 to line 6 below it, and line 6 is right-clicked
+// THEN "Copy" is enabled and copies "line 6\n"
+// WHEN the selection is cleared, the pointer moves from line 9 to line 8 above it, and line 8 is right-clicked
+// THEN "Copy" copies "line 8\n"
+// WHEN the selection is cleared, the pointer moves from line 1 to the header, and it is right-clicked there
+// THEN "Copy" is disabled: a click on it leaves the clipboard alone
+#[gpui_kit::test]
+async fn copy_takes_the_line_the_pointer_moved_to(cx: &mut TestAppContext) {
+    let harness = open(cx, WIDE).await;
+    let settings = Settings {
+        context_lines: 99,
+        ..Settings::default()
+    };
+    harness.show(
+        cx,
+        &review(1, vec![long_file("lines.txt", 60, 30)]),
+        &settings,
+    );
+    let diff = harness.diff(cx);
+    let copied = |cx: &mut TestAppContext, from: &str, to: &str| {
+        cx.update(|cx| diff.update(cx, |diff, cx| diff.set_selected_lines(None, cx)));
+        harness.settle(cx);
+        harness.seed_clipboard(cx);
+        harness.hover_label(cx, from);
+        harness.hover_label(cx, to);
+        harness.right_click_label(cx, to);
+        harness.click_label(cx, "Copy");
+        harness.clipboard(cx)
+    };
+
+    let down = copied(cx, "Select Modified line 5", "Select Modified line 6");
+    let up = copied(cx, "Select Modified line 9", "Select Modified line 8");
+    let header = copied(cx, "Select Modified line 1", "Collapse lines.txt");
+
+    assert_eq!(
+        [down.as_str(), up.as_str(), header.as_str()],
+        ["line 6\n", "line 8\n", SENTINEL]
+    );
+}
+
+// AC 153
+// GIVEN the pane shows review 1 with "src/a.rs", its diff focused
+// WHEN review 2 with "Cargo.lock" is shown, and a frame is drawn before its patch is parsed
+// THEN neither file's header is drawn
+// AND once parsed "Cargo.lock" is drawn and its diff has the focus
+#[gpui_kit::test]
+async fn a_new_review_hides_the_old_diff_at_once(cx: &mut TestAppContext) {
+    let harness = open(cx, WIDE).await;
+    let shown = |cx: &mut TestAppContext, path: &str| {
+        cx.update_window(harness.window, |_, window, _| {
+            window.try_find(format!("viewed-{path}")).is_some()
+        })
+        .unwrap()
+    };
+    let focused = |cx: &mut TestAppContext| {
+        let diff = harness.diff(cx);
+        cx.update_window(harness.window, |_, window, cx| {
+            diff.read(cx).focus_handle(cx).is_focused(window)
+        })
+        .unwrap()
+    };
+    let settings = Settings::default();
+    harness.show(cx, &review(1, vec![a()]), &settings);
+    let before = (shown(cx, "src/a.rs"), focused(cx));
+
+    harness.begin(cx, &review(2, vec![l()]), &settings, false);
+    cx.update_window(harness.window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    let between = (shown(cx, "src/a.rs"), shown(cx, "Cargo.lock"));
+    harness.wait_ready(cx);
+
+    assert_eq!(before, (true, true));
+    assert_eq!(between, (false, false));
+    assert!(shown(cx, "Cargo.lock"));
+    assert!(focused(cx));
+}
+
+async fn two_long_files(cx: &mut TestAppContext) -> Harness {
+    let harness = open(cx, WIDE).await;
+    let settings = Settings {
+        context_lines: 99,
+        ..Settings::default()
+    };
+    let files = vec![
+        long_file("lines.txt", 60, 30),
+        long_file("next.txt", 60, 30),
+    ];
+    harness.show(cx, &review(1, files), &settings);
+    harness.seed_clipboard(cx);
+    harness
+}
+
+// AC 155 (the wheel)
+// GIVEN lines.txt and next.txt shown, the pointer resting on a code line of lines.txt
+// WHEN the wheel brings the header of next.txt under it, the pointer not moved
+// AND it is right-clicked there
+// THEN nothing gets selected
+// AND "Copy" is disabled: a click on it leaves the clipboard alone
+#[gpui_kit::test]
+async fn a_line_wheeled_away_from_the_pointer_is_not_copied(cx: &mut TestAppContext) {
+    let harness = two_long_files(cx).await;
+    let middle = cx
+        .update_window(harness.window, |_, window, _| {
+            window.find("review-body").bounds().center().y
+        })
+        .unwrap();
+    let at = harness.chevron_column(cx, middle);
+    harness.rest_at(cx, at);
+    assert!(harness.on_code_line(cx, at));
+
+    let header = |label: &str| label == "Collapse next.txt";
+    for _ in 0..WHEEL_CAP {
+        if harness.label_under(cx, at, header) {
+            break;
+        }
+        cx.update_window(harness.window, |_, window, cx| {
+            let wheel = ScrollEvent {
+                position: at,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-WHEEL_STEP))),
+                ..Default::default()
+            };
+            window.dispatch_event(wheel.to_platform_input(), cx);
+        })
+        .unwrap();
+        harness.settle(cx);
+    }
+    assert!(harness.label_under(cx, at, header));
+
+    let (selected, copied) = harness.right_click_in_place(cx, at);
+
+    assert_eq!([selected.as_str(), copied.as_str()], ["", SENTINEL]);
+}
+
+// AC 155 (pagedown)
+// GIVEN lines.txt and next.txt shown, the pointer resting on a code line of lines.txt
+// WHEN pagedown brings the header of next.txt under it, the pointer not moved
+// AND it is right-clicked there
+// THEN nothing gets selected
+// AND "Copy" is disabled: a click on it leaves the clipboard alone
+#[gpui_kit::test]
+async fn a_line_paged_away_from_the_pointer_is_not_copied(cx: &mut TestAppContext) {
+    let harness = two_long_files(cx).await;
+    let page_down = |cx: &mut TestAppContext| {
+        cx.update_window(harness.window, |_, window, cx| window.press("pagedown", cx))
+            .unwrap();
+        harness.settle(cx);
+        harness.settle(cx);
+    };
+    // a first pagedown finds where the header lands, then the diff goes back to the top
+    page_down(cx);
+    let landing = cx
+        .update_window(harness.window, |_, window, _| {
+            window
+                .find_by_label("Collapse next.txt")
+                .bounds()
+                .center()
+                .y
+        })
+        .unwrap();
+    let diff = harness.diff(cx);
+    cx.update(|cx| diff.update(cx, |diff, cx| diff.scroll_to_file("lines.txt", cx)));
+    harness.settle(cx);
+    harness.settle(cx);
+    let at = harness.chevron_column(cx, landing);
+    harness.rest_at(cx, at);
+    assert!(harness.on_code_line(cx, at));
+
+    page_down(cx);
+    assert!(harness.label_under(cx, at, |label| label == "Collapse next.txt"));
+
+    let (selected, copied) = harness.right_click_in_place(cx, at);
+
+    assert_eq!([selected.as_str(), copied.as_str()], ["", SENTINEL]);
+}
+
+// where the pointer rests on line 20 of lines.txt, the short diff that follows has only empty space
+async fn right_click_after_a_shorter_diff(cx: &mut TestAppContext, id: u64) -> (String, String) {
+    let harness = two_long_files(cx).await;
+    let at = cx
+        .update_window(harness.window, |_, window, _| {
+            let elements = window.elements();
+            let line = elements.iter().find(|element| {
+                element.label().is_some_and(|label| {
+                    label.starts_with("Select ") && label.ends_with(" line 20")
+                })
+            });
+            line.unwrap().bounds().center()
+        })
+        .unwrap();
+    harness.rest_at(cx, at);
+    let patch = "diff --git a/lines.txt b/lines.txt\nindex 1111111..3333333 100644\n--- a/lines.txt\n+++ b/lines.txt\n@@ -18,5 +18,5 @@\n line 18\n line 19\n-line 20\n+LINE 20\n line 21\n line 22\n";
+    let short = file("lines.txt", patch.to_string(), true, false);
+
+    harness.show(cx, &review(id, vec![short]), &Settings::default());
+
+    assert!(harness.has_label(cx, "Collapse lines.txt"));
+    assert!(!harness.on_code_line(cx, at));
+    harness.right_click_in_place(cx, at)
+}
+
+// AC 165 (another review)
+// GIVEN the pointer resting on line 20 of lines.txt
+// WHEN another review whose lines.txt is short is shown, and the empty space under the pointer is right-clicked
+// THEN nothing gets selected
+// AND "Copy" is disabled: a click on it leaves the clipboard alone
+#[gpui_kit::test]
+async fn another_review_forgets_the_hovered_line(cx: &mut TestAppContext) {
+    let (selected, copied) = right_click_after_a_shorter_diff(cx, 2).await;
+
+    assert_eq!([selected.as_str(), copied.as_str()], ["", SENTINEL]);
+}
+
+// AC 165 (a reload)
+// GIVEN the pointer resting on line 20 of lines.txt
+// WHEN the same review is reloaded with a short lines.txt, and the empty space under the pointer is right-clicked
+// THEN nothing gets selected
+// AND "Copy" is disabled: a click on it leaves the clipboard alone
+#[gpui_kit::test]
+async fn a_reload_forgets_the_hovered_line(cx: &mut TestAppContext) {
+    let (selected, copied) = right_click_after_a_shorter_diff(cx, 1).await;
+
+    assert_eq!([selected.as_str(), copied.as_str()], ["", SENTINEL]);
+}
+
+// AC 156
+// GIVEN review 1 shown with "src/a.rs" active
+// WHEN review 2 is opened and, before its patch is parsed, v is pressed twice
+// THEN nothing is marked, in either review
+// Added 2026-12-22 (break-it run): review 2 holds "src/a.rs" too, and the pane says nothing while it parses
+#[gpui_kit::test]
+async fn v_marks_nothing_while_a_new_review_is_parsed(cx: &mut TestAppContext) {
+    let harness = open(cx, WIDE).await;
+    let settings = Settings::default();
+    harness.show(cx, &review(1, vec![a()]), &settings);
+    let active = cx.read(|cx| harness.pane.read(cx).active_file().cloned());
+    assert_eq!(active.as_deref(), Some("src/a.rs"));
+
+    let said = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|cx| {
+        let said = said.clone();
+        cx.subscribe(&harness.pane, move |_, event: &PaneEvent, _| {
+            if let PaneEvent::Say(text) = event {
+                said.borrow_mut().push(*text);
+            }
+        })
+        .detach();
+    });
+
+    harness.begin(cx, &review(2, vec![a(), l()]), &settings, false);
+    assert!(!harness.is_ready(cx));
+    for _ in 0..2 {
+        cx.update(|cx| {
+            harness
+                .pane
+                .update(cx, |pane, cx| pane.mark_viewed_and_next(None, cx))
+        });
+    }
+    harness.wait_ready(cx);
+
+    assert_eq!(harness.events(), Vec::<UiMsg>::new());
+    assert_eq!(*said.borrow(), Vec::<&str>::new());
+}
+
+fn drawn_text(harness: &Harness, cx: &mut TestAppContext, text: &str) -> gpui_kit::Bounds<Pixels> {
+    cx.update_window(harness.window, |_, window, _| {
+        texts(window)
+            .iter()
+            .find(|shown| shown.visible() && shown.text() == text)
+            .map(|shown| shown.bounds())
+            .unwrap_or_else(|| panic!("{text:?} is not drawn"))
+    })
+    .unwrap()
+}
+
+fn drawn_bounds(harness: &Harness, cx: &mut TestAppContext, id: &str) -> gpui_kit::Bounds<Pixels> {
+    let id = id.to_string();
+    cx.update_window(harness.window, |_, window, _| window.find(id).bounds())
+        .unwrap()
+}
+
+// AC 161 (the name)
+// GIVEN a changed file with a 90-character name in the folder "src", and "src/a.rs"
+// WHEN the diff pane is 500 px wide
+// THEN the long name is cut: narrower than in a wide pane, and it ends left of the viewed toggle
+// AND the toggle lies inside the pane, as wide as in the header of "src/a.rs"
+#[gpui_kit::test]
+async fn a_long_name_in_a_header_is_cut_before_the_viewed_toggle(cx: &mut TestAppContext) {
+    let harness = open(cx, WIDE).await;
+    let name = format!("{}.rs", "n".repeat(LONG_NAME_STEM));
+    assert_eq!(name.len(), 90);
+    let path = format!("src/{name}");
+    let long = file(
+        &path,
+        small_patch(&path, " one\n-two\n+TWO\n three\n"),
+        true,
+        false,
+    );
+    harness.show(cx, &review(1, vec![a(), long]), &Settings::default());
+    let whole = drawn_text(&harness, cx, &name).size.width;
+
+    harness.resize(cx, HALF_PANE);
+
+    let pane = drawn_bounds(&harness, cx, "review-pane");
+    let drawn = drawn_text(&harness, cx, &name);
+    let toggle = drawn_bounds(&harness, cx, &format!("viewed-{path}"));
+    let short = drawn_bounds(&harness, cx, "viewed-src/a.rs");
+    assert!(pane.size.width <= px(HALF_PANE), "{pane:?}");
+    assert!(
+        toggle.left() >= pane.left() && toggle.right() <= pane.right(),
+        "{toggle:?} {pane:?}"
+    );
+    assert!(
+        (f32::from(toggle.size.width) - f32::from(short.size.width)).abs() <= TOLERANCE,
+        "{toggle:?} {short:?}"
+    );
+    assert!(drawn.right() <= toggle.left(), "{drawn:?} {toggle:?}");
+    assert!(drawn.size.width < whole, "{drawn:?} {whole:?}");
+}
+
+// AC 161 (the folder first)
+// GIVEN a changed file whose 43-character name fits a 500 px pane alone, in a long folder
+// WHEN the diff pane is 500 px wide
+// THEN the name is whole: as wide as in a wide pane
+// AND only the folder is cut, and it ends left of the viewed toggle
+#[gpui_kit::test]
+async fn a_header_cuts_the_folder_before_the_name(cx: &mut TestAppContext) {
+    let harness = open(cx, WIDE).await;
+    let name = format!("{}.rs", "n".repeat(SHORT_NAME_STEM));
+    let folder = ["folder"; FOLDER_PARTS].join("/");
+    let path = format!("{folder}/{name}");
+    let deep = file(
+        &path,
+        small_patch(&path, " one\n-two\n+TWO\n three\n"),
+        true,
+        false,
+    );
+    harness.show(cx, &review(1, vec![deep]), &Settings::default());
+    let whole_name = drawn_text(&harness, cx, &name).size.width;
+    let whole_folder = drawn_text(&harness, cx, &folder).size.width;
+
+    harness.resize(cx, HALF_PANE);
+
+    let drawn_name = drawn_text(&harness, cx, &name);
+    let drawn_folder = drawn_text(&harness, cx, &folder);
+    let toggle = drawn_bounds(&harness, cx, &format!("viewed-{path}"));
+    assert!(
+        (f32::from(drawn_name.size.width) - f32::from(whole_name)).abs() <= TOLERANCE,
+        "{drawn_name:?} {whole_name:?}"
+    );
+    assert!(
+        drawn_folder.size.width < whole_folder,
+        "{drawn_folder:?} {whole_folder:?}"
+    );
+    assert!(
+        drawn_folder.right() <= toggle.left(),
+        "{drawn_folder:?} {toggle:?}"
+    );
+    assert!(toggle.right() <= px(HALF_PANE), "{toggle:?}");
 }

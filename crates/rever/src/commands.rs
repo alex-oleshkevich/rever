@@ -3,13 +3,14 @@ use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandSt
 use gpui_kit::component::diff::DiffMode;
 use std::sync::Arc;
 
-use gpui_kit::{Action, App, Entity, SharedString, Window};
-use rever_ui::{key_text, option_row, palette, shortcut_row};
+use gpui_kit::{Action, App, Entity, Window};
+use rever_ui::{file_row, key_text, option_row, palette, palette_footer, shortcut_row};
 
 use crate::settings::OpenSettings;
+use crate::targets::display_text;
 use crate::workspace::{
     GoToFile, MarkViewedAndNext, OpenCommandPalette, OpenFolder, ShowKeyboardShortcuts,
-    ToggleAssistant, ToggleDiffMode, ToggleFileTree, ToggleSidebar, ToggleTerminal,
+    ToggleAssistant, ToggleDiffMode, ToggleFileTree, ToggleSidebar, ToggleTerminal, ToggleTheme,
     ToggleViewedHidden, ToggleWhitespace, ToggleZen,
 };
 
@@ -70,7 +71,7 @@ pub fn view(
             let file_tree = whitespace
                 .map(|_| command_item("Show files as tree or list", Box::new(ToggleFileTree)));
 
-            command.items(
+            let command = command.placeholder("Search commands").items(
                 [
                     command_item("Toggle files panel", Box::new(ToggleSidebar)),
                     command_item("Toggle assistant panel", Box::new(ToggleAssistant)),
@@ -89,15 +90,26 @@ pub fn view(
                 .chain(file_tree)
                 .chain([
                     command_item("Open folder…", Box::new(OpenFolder)),
+                    command_item("Toggle theme", Box::new(ToggleTheme)),
                     command_item("Open settings", Box::new(OpenSettings)),
                 ]),
-            )
+            );
+            palette_footer(command, "Run")
         }
-        Overlay::Files(_) => command.items(
-            files
-                .iter()
-                .map(|path| CommandItem::new().label(SharedString::from(path.to_string()))),
-        ),
+        Overlay::Files(_) => {
+            let command = command
+                .placeholder("Search files")
+                .items(files.iter().map(|path| {
+                    let (folder, name) = match path.rsplit_once('/') {
+                        Some((folder, name)) => (Some(display_text(folder)), display_text(name)),
+                        None => (None, display_text(path)),
+                    };
+                    CommandItem::new()
+                        .label(display_text(path))
+                        .child(move |_, cx| file_row(name.clone(), folder.clone(), cx))
+                }));
+            palette_footer(command, "Open")
+        }
         Overlay::Shortcuts(_) => {
             let rows: [(&'static str, Box<dyn Action>); 7] = [
                 ("Command palette", Box::new(OpenCommandPalette)),
@@ -120,9 +132,12 @@ pub fn view(
             ]
             .into_iter()
             .filter(|(_, items)| !items.is_empty())
-            .fold(command, |command, (label, items)| {
-                command.group(CommandGroup::new().label(label).items(items))
-            });
+            .fold(
+                command.placeholder("Search shortcuts"),
+                |command, (label, items)| {
+                    command.group(CommandGroup::new().label(label).items(items))
+                },
+            );
 
             command.group(
                 CommandGroup::new()
@@ -130,6 +145,13 @@ pub fn view(
                     .items(shortcut_items(rows, cx)),
             )
         }
+    }
+}
+
+pub fn key_tooltip(label: &str, action: &dyn Action, cx: &App) -> String {
+    match key_text(action, cx) {
+        Some(key) => format!("{label}  {key}"),
+        None => label.to_string(),
     }
 }
 

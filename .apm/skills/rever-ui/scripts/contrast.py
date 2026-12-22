@@ -51,7 +51,8 @@ def ratio(a, b):
 
 def surfaces(t):
     ed = t["editor"]
-    chrome = {k: t[k] for k in ("bg", "panel", "editor", "hover", "active", "block")}
+    chrome = {k: t[k] for k in ("bg", "panel", "chrome", "editor", "raised", "hover", "active", "block")}
+    chrome["accent-soft"] = over(t["accent"][:3] + (0.16,), ed)
     chrome["sel/panel"] = over(t["sel"], t["panel"])
     chrome["draft-bg/block"] = over(t["draft-bg"], t["block"])
     lines = {k + "/editor": over(t[k], ed) for k in ("add-bg", "del-bg", "draft-bg", "sel", "cur")}
@@ -61,7 +62,7 @@ def surfaces(t):
     for k in ("add-word", "del-word"):
         words[k + "/editor"] = over(t[k], ed)
         words["sel/%s/editor" % k] = over(t["sel"], over(t[k], ed))
-    fields = {k: t[k] for k in ("bg", "panel", "editor", "hover", "block")}
+    fields = {k: t[k] for k in ("bg", "panel", "chrome", "editor", "raised", "hover", "block")}
     fields["draft-bg/block"] = chrome["draft-bg/block"]
     return {
         4.5: [(CODE, {"editor": ed, **lines, **words}), (CHROME_TEXT, {**chrome, **lines})],

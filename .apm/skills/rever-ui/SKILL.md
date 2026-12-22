@@ -38,7 +38,7 @@ Removing a label never removes a feature; the feature moves to its desktop place
 |---|---|
 | Actions on a line, file, commit or push | right-click menu (the lists are in `PLAN.md` §3) |
 | Every other command | the command palette; icon buttons name themselves in a tooltip |
-| Something that happened, a lasting filter (whitespace hidden, viewed hidden) | status-bar text, clickable to undo, gone when the state ends |
+| Something that happened, a lasting filter (whitespace, viewed files or commits hidden) | status-bar text, clickable to undo, gone when the state ends |
 | A choice tied to a button (Submit, pickers) | a popover anchored to it, no backdrop |
 | Configuration | the separate, non-modal settings window |
 
@@ -65,9 +65,11 @@ python3 -I .claude/skills/rever-ui/scripts/contrast.py mockups/index.html
 
 ## Measures
 
-Sizes come from the mockup's CSS, on the 4 px scale. Decided with the user: UI text 14 px, code
-13 px on 22 px rows; the "more air" pass raised chrome rows one step (tree 26, menus, palette and
-history 30); settings rows stay 44 px although a reviewer asked for 32.
+Sizes come from the mockup's CSS. The user took rest-client's Zed density (2026-12-22), which
+replaced the earlier "more air" pass: title bar 34 px, panel heads 32, status bar 30, buttons 28,
+tree and menu rows 26, palette rows 33 with a footer naming the Enter action. UI text is
+14 px, code 13 px on 22 px rows, commit rows 30. A color or size change goes to both rever and
+rest-client. Where a gpui-kit component fixes a size, the kit's size wins (the palette input).
 
 ## Behavior decided so far
 

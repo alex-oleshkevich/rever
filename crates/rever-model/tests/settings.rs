@@ -143,6 +143,56 @@ fn registry_rows() {
     }
 }
 
+// AC 17
+// GIVEN the settings registry, row by row
+// THEN each row's description is its text
+#[test]
+fn registry_descriptions() {
+    let descriptions: Vec<_> = REGISTRY
+        .iter()
+        .map(|row| (row.key, row.description))
+        .collect();
+
+    assert_eq!(
+        descriptions,
+        vec![
+            (SettingKey::Theme, "Dark or light colors for the whole app."),
+            (
+                SettingKey::UiFontSize,
+                "Text size for menus, tabs and panels."
+            ),
+            (
+                SettingKey::CodeFontSize,
+                "Text size for code in the diff and the file view."
+            ),
+            (
+                SettingKey::StatusBar,
+                "Shows the bar at the bottom of the window."
+            ),
+            (
+                SettingKey::DiffView,
+                "Shows changes in one column or side by side."
+            ),
+            (
+                SettingKey::HideWhitespace,
+                "Leaves out changes that only touch whitespace."
+            ),
+            (
+                SettingKey::ContextLines,
+                "Unchanged lines shown around each change."
+            ),
+            (
+                SettingKey::CollapseGenerated,
+                "Files marked generated in .gitattributes start collapsed."
+            ),
+            (
+                SettingKey::SingleKeyShortcuts,
+                "Single keys such as v, u and ? run commands."
+            ),
+        ]
+    );
+}
+
 // GIVEN Settings::default()
 // THEN every registry row's key reads back as that row's key
 #[test]

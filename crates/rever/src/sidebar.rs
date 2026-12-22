@@ -1,21 +1,40 @@
 use std::sync::Arc;
 
 use gpui_kit::{
-    ClipboardItem, EventEmitter, Hsla, Styled as _, WeakEntity, component::menu::PopupMenuItem, px,
+    App, ClipboardItem, Div, Entity, EventEmitter, Focusable as _, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, Styled as _, TestSupportExt as _, WeakEntity,
+    Window,
+    component::{Icon, h_flex, menu::PopupMenuItem, tree::TreeState},
+    div, px,
 };
 use rever_core::{FileStatus, UiMsg};
-use rever_ui::{Palette, option_row};
+use rever_ui::{MENU_ROW_HEIGHT, Palette, option_row};
+
+use crate::targets::display_text;
 
 pub const ROW_HEIGHT: f32 = 26.;
 pub const COMMIT_ROW_HEIGHT: f32 = 30.;
 pub const INDENT_BASE: f32 = 12.;
-pub const INDENT_STEP: f32 = 14.;
-pub const MENU_ROW_HEIGHT: f32 = 30.;
+const INDENT_STEP: f32 = 14.;
+pub const TREE_ICON_SIZE: f32 = 14.;
+const TREE_PADDING: f32 = 5.;
+const TREE_GAP: f32 = 7.;
+const GUIDE_WIDTH: f32 = 1.;
 
 pub enum SidebarEvent {
     Send(UiMsg),
     Jump(Arc<str>),
     Say(&'static str),
+}
+
+pub fn selected_file(tree: &Entity<TreeState>, window: &Window, cx: &App) -> Option<Arc<str>> {
+    let tree = tree.read(cx);
+    // a row's context menu sends `Confirm` through the view too
+    if !tree.focus_handle(cx).is_focused(window) {
+        return None;
+    }
+    let entry = tree.selected_entry()?;
+    (!entry.is_folder()).then(|| Arc::from(&*entry.item().id))
 }
 
 pub fn file_color(status: FileStatus, palette: &Palette) -> Hsla {
@@ -26,10 +45,47 @@ pub fn file_color(status: FileStatus, palette: &Palette) -> Hsla {
     }
 }
 
-pub fn menu_row(
-    label: &'static str,
-    on_click: impl Fn(&mut gpui_kit::App) + 'static,
-) -> PopupMenuItem {
+pub fn tree_row(path: &str, depth: usize, palette: &Palette) -> Div {
+    h_flex()
+        .relative()
+        .w_full()
+        .h(px(ROW_HEIGHT))
+        .pl(px(TREE_PADDING + depth as f32 * INDENT_STEP))
+        .pr(px(INDENT_BASE))
+        .gap(px(TREE_GAP))
+        .children((0..depth).map(|level| {
+            div()
+                .id(SharedString::from(format!("guide-{path}-{level}")))
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(INDENT_BASE + level as f32 * INDENT_STEP))
+                .w(px(GUIDE_WIDTH))
+                .bg(palette.line)
+                .test_support()
+        }))
+}
+
+pub fn folder_icon(path: &str, open: bool, palette: &Palette) -> impl IntoElement + use<> {
+    let icon = if open {
+        "icons/folder-open.svg"
+    } else {
+        "icons/folder-closed.svg"
+    };
+
+    div()
+        .id(SharedString::from(format!("folder-icon-{path}")))
+        .flex_none()
+        .child(
+            Icon::default()
+                .path(icon)
+                .size(px(TREE_ICON_SIZE))
+                .text_color(palette.faint),
+        )
+        .test_support()
+}
+
+pub fn menu_row(label: &'static str, on_click: impl Fn(&mut App) + 'static) -> PopupMenuItem {
     PopupMenuItem::element(move |_, cx| option_row(label, None, cx).h(px(MENU_ROW_HEIGHT)))
         .accessibility_label(label)
         .on_click(move |_, _, cx| on_click(cx))
@@ -40,7 +96,7 @@ pub fn copy_path_item<V: EventEmitter<SidebarEvent>>(
     path: Arc<str>,
 ) -> PopupMenuItem {
     menu_row("Copy path", move |cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string(path.to_string()));
+        cx.write_to_clipboard(ClipboardItem::new_string(display_text(&path).to_string()));
         view.update(cx, |_, cx| cx.emit(SidebarEvent::Say("Path copied")))
             .ok();
     })

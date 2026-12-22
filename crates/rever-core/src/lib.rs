@@ -13,6 +13,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
     thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 
 use crate::{git::Git, runtime::Paths};
@@ -38,6 +39,8 @@ const HIGHLIGHT_NAMES: [&str; 10] = [
     "operator", "variable",
 ];
 const WORKER_THREADS: usize = 2;
+const LOCK_WAIT: Duration = Duration::from_secs(1);
+const LOCK_RETRY: Duration = Duration::from_millis(20);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -106,10 +109,16 @@ impl Core {
             .write(true)
             .truncate(false)
             .open(&lock_path)?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Err(StartError::AlreadyRunning(lock_path)),
-            Err(TryLockError::Error(error)) => return Err(StartError::Io(error)),
+        let deadline = Instant::now() + LOCK_WAIT;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    thread::sleep(LOCK_RETRY);
+                }
+                Err(TryLockError::WouldBlock) => return Err(StartError::AlreadyRunning(lock_path)),
+                Err(TryLockError::Error(error)) => return Err(StartError::Io(error)),
+            }
         }
 
         let settings_path = config.config_dir.join("settings.toml");

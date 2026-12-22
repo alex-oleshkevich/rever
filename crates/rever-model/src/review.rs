@@ -658,19 +658,23 @@ pub(crate) fn check_commit(
     };
 
     let (lo, hi) = commit_span(review).unwrap_or((index, index));
-    let span = if on {
-        (lo.min(index), hi.max(index))
-    } else if lo == hi || index < lo || index > hi {
-        return Vec::new();
-    } else if index == lo {
-        (lo + 1, hi)
-    } else if index == hi {
-        (lo, hi - 1)
+    // uncommitted changes have nothing checked as their normal state; a branch keeps its last commit
+    let target = if !on && (lo, hi) == (index, index) && review.history == Target::WorkingTree {
+        Target::WorkingTree
     } else {
-        (lo, index - 1)
+        let span = if on {
+            (lo.min(index), hi.max(index))
+        } else if lo == hi || index < lo || index > hi {
+            return Vec::new();
+        } else if index == lo {
+            (lo + 1, hi)
+        } else if index == hi {
+            (lo, hi - 1)
+        } else {
+            (lo, index - 1)
+        };
+        span_target(review, span)
     };
-
-    let target = span_target(review, span);
     if target == review.target {
         return Vec::new();
     }

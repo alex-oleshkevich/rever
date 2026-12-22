@@ -2,19 +2,22 @@
 
 use std::fs;
 
+use gpui_kit::base::test_support::texts;
 use gpui_kit::test::{TestQueryExt, TestWindowExt};
-use gpui_kit::{AnyWindowHandle, AppContext as _, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Role, TestAppContext, VisualTestContext, px, size,
+};
 use rever::workspace::{Workspace, apply_settings, bind_keys};
-use rever_core::{Core, CoreConfig, Settings};
+use rever_core::{Core, CoreConfig, Settings, Theme};
 use rever_ui::Metrics;
 use tempfile::TempDir;
 
 const METRICS: Metrics = Metrics {
-    title_bar: px(38.),
-    status_bar: px(28.),
-    panel_head: px(36.),
-    control: px(26.),
-    window_control_width: px(44.),
+    title_bar: px(34.),
+    status_bar: px(30.),
+    panel_head: px(32.),
+    control: px(28.),
+    window_control_width: px(46.),
     window_min: size(px(800.), px(500.)),
     window_initial: size(px(1280.), px(800.)),
 };
@@ -121,6 +124,30 @@ fn assert_rows(cx: &mut TestAppContext, window: AnyWindowHandle, labels: &[&str]
     for label in labels {
         assert!(has_row(cx, window, label), "missing row {label:?}");
     }
+}
+
+fn palette_rows(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
+    cx.update_window(window, |_, window, _| {
+        window
+            .within("palette")
+            .find_all_by_role(Role::ListBoxOption)
+            .into_iter()
+            .filter_map(|row| row.label().map(str::to_string))
+            .collect()
+    })
+    .unwrap()
+}
+
+fn texts_in_row(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) -> Vec<String> {
+    cx.update_window(window, |_, window, _| {
+        let row = window.within("palette").find_by_label(label).bounds();
+        texts(window)
+            .iter()
+            .filter(|shown| shown.visible() && row.contains(&shown.bounds().center()))
+            .map(|shown| shown.text().to_string())
+            .collect()
+    })
+    .unwrap()
 }
 
 // GIVEN a rever window on empty settings and keymap files
@@ -415,4 +442,48 @@ async fn shortcut_list_has_settings(cx: &mut TestAppContext) {
 
     assert!(is_open(cx, window));
     assert!(has_row(cx, window, "Settings"));
+}
+
+// AC 16
+// GIVEN a rever window on empty settings and keymap files, in the dark theme
+// WHEN secondary-shift-p is pressed
+// THEN the palette holds "Toggle theme" with "Open folder…" before it and "Open settings" after it
+// AND the row "Toggle theme" shows no key text
+// WHEN "theme" is typed and enter is pressed
+// THEN settings.theme is Light within 10 s
+// WHEN secondary-shift-p, "theme" and enter are pressed again
+// THEN settings.theme is Dark within 10 s
+#[gpui_kit::test]
+async fn toggle_theme_row_flips_the_theme(cx: &mut TestAppContext) {
+    let (_root, window, mut state) = harness(cx, None, None, Core::state).await;
+
+    press(cx, window, "secondary-shift-p");
+
+    let rows = palette_rows(cx, window);
+    let at = rows
+        .iter()
+        .position(|row| row.as_str() == "Toggle theme")
+        .unwrap();
+    assert_eq!(rows[at - 1], "Open folder…");
+    assert_eq!(rows[at + 1], "Open settings");
+    assert!(
+        texts_in_row(cx, window, "Toggle theme")
+            .iter()
+            .all(|text| text.as_str() == "Toggle theme")
+    );
+
+    input(cx, window, "theme");
+    press(cx, window, "enter");
+    state
+        .wait_for(|s| s.settings.theme == Theme::Light)
+        .await
+        .unwrap();
+
+    press(cx, window, "secondary-shift-p");
+    input(cx, window, "theme");
+    press(cx, window, "enter");
+    state
+        .wait_for(|s| s.settings.theme == Theme::Dark)
+        .await
+        .unwrap();
 }

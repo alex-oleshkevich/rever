@@ -7,7 +7,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Axis, Context, Div, Entity, EventEmitter, IntoElement,
-    ParentElement as _, Pixels, Styled as _, Subscription, Window, div, px,
+    ParentElement as _, Pixels, Styled as _, Subscription, Window, canvas, div, px,
 };
 
 use crate::theme::Palette;
@@ -54,6 +54,7 @@ pub struct WorkbenchState {
     rows: Entity<ResizableState>,
     refitted: Cell<Option<[f32; 2]>>,
     width: Cell<f32>,
+    bottom_max: Cell<f32>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -85,6 +86,7 @@ impl WorkbenchState {
             rows,
             refitted: Cell::new(None),
             width: Cell::new(0.),
+            bottom_max: Cell::new(f32::MAX),
             _subscriptions: subscriptions,
         }
     }
@@ -104,7 +106,9 @@ impl WorkbenchState {
             Side::Right => (&mut self.panels.right, &self.columns, RIGHT_INDEX),
         };
         panel.open = !panel.open;
-        self.zen = false;
+        if std::mem::take(&mut self.zen) {
+            self.bottom_max.set(0.);
+        }
 
         if panel.open {
             let (size, resizable) = (panel.size, resizable.clone());
@@ -125,6 +129,10 @@ impl WorkbenchState {
 
     pub fn toggle_zen(&mut self, cx: &mut Context<Self>) {
         self.zen = !self.zen;
+        // zen skips the refit, so the next draw counts the limit as grown
+        if !self.zen {
+            self.bottom_max.set(0.);
+        }
         cx.notify();
     }
 
@@ -152,6 +160,10 @@ impl WorkbenchState {
         self.squeezed(cx).unwrap_or_else(|| self.chosen())
     }
 
+    fn fitted_bottom(&self) -> f32 {
+        f32::from(self.panels.bottom.size).min(self.bottom_max.get())
+    }
+
     fn read_sizes(&mut self, cx: &mut Context<Self>) {
         if self.zen {
             return;
@@ -171,8 +183,8 @@ impl WorkbenchState {
                 panel.size = *size;
             }
         }
-        if panels.bottom.open
-            && let Some(size) = bottom
+        if let Some(size) = bottom.filter(|_| panels.bottom.open)
+            && (f32::from(size) - self.fitted_bottom()).abs() > SIZE_TOLERANCE
         {
             panels.bottom.size = size;
         }
@@ -188,37 +200,48 @@ impl WorkbenchState {
     // Runs deferred, after a resize event's read_sizes. A fresh state re-measures each side at its fitted width,
     // so a later widening grows it back.
     fn refit(&mut self, cx: &mut Context<Self>) {
-        let columns = self.columns.read(cx);
-        let fitted = self.fitted(cx);
-        if self.zen
-            || columns.is_resizing()
-            || columns.container_size() <= px(0.)
-            || self.refitted.get() == Some(fitted)
-        {
+        if self.zen {
             return;
         }
 
-        let short = [
+        let fitted = self.fitted(cx);
+        let columns = self.columns.read(cx);
+        let sides = [
             (self.panels.left, LEFT_INDEX, fitted[0]),
             (self.panels.right, RIGHT_INDEX, fitted[1]),
-        ]
-        .into_iter()
-        .any(|(panel, index, fitted)| {
+        ];
+        if self.refitted.get() != Some(fitted) && is_short(columns, &sides) {
+            self.width.set(f32::from(columns.container_size()));
+            self.refitted.set(Some(fitted));
+            reset(&self.columns, cx);
+        }
+    }
+
+    fn refit_bottom(&mut self, cx: &mut Context<Self>) {
+        let bottom = [(self.panels.bottom, BOTTOM_INDEX, self.fitted_bottom())];
+        if !self.zen && is_short(self.rows.read(cx), &bottom) {
+            reset(&self.rows, cx);
+        }
+    }
+}
+
+fn is_short(group: &ResizableState, panels: &[(Panel, usize, f32)]) -> bool {
+    !group.is_resizing()
+        && group.container_size() > px(0.)
+        && panels.iter().any(|&(panel, index, fitted)| {
             panel.open
-                && columns
+                && group
                     .sizes()
                     .get(index)
                     .is_some_and(|size| f32::from(*size) < fitted - SIZE_TOLERANCE)
-        });
-        if short {
-            self.width.set(f32::from(columns.container_size()));
-            self.refitted.set(Some(fitted));
-            self.columns.update(cx, |state, cx| {
-                *state = ResizableState::default();
-                cx.notify();
-            });
-        }
-    }
+        })
+}
+
+fn reset(group: &Entity<ResizableState>, cx: &mut App) {
+    group.update(cx, |state, cx| {
+        *state = ResizableState::default();
+        cx.notify();
+    });
 }
 
 fn squeeze(width: f32, chosen: [f32; 2]) -> Option<[f32; 2]> {
@@ -285,6 +308,7 @@ pub fn workbench(
     bottom_max: Pixels,
     cx: &App,
 ) -> ResizablePanelGroup {
+    let weak = state.downgrade();
     let state = state.read(cx);
     let panels = state.panels;
     let zen = state.zen;
@@ -293,6 +317,18 @@ pub fn workbench(
     if measured > 0. {
         state.width.set(measured);
     }
+    let limit = f32::from(bottom_max);
+    // the kit drops a notify raised while drawing, so a grown limit would reach no observer
+    let regrow = (limit > state.bottom_max.replace(limit)).then(|| {
+        canvas(
+            move |_, window, cx| {
+                window.defer(cx, move |_, cx| {
+                    weak.update(cx, |this, cx| this.refit_bottom(cx)).ok();
+                });
+            },
+            |_, _, _, _| {},
+        )
+    });
     let squeezed = state.squeezed(cx);
     let side_range =
         |index: usize| px(SIDE_MIN)..px(squeezed.map_or(SIDE_MAX, |sizes| sizes[index]));
@@ -300,7 +336,7 @@ pub fn workbench(
     let rows = v_resizable("workbench-rows")
         .with_handle_appearance(divider())
         .with_state(&state.rows)
-        .child(resizable_panel().child(clipped(center)))
+        .child(resizable_panel().child(clipped(center).children(regrow)))
         .child(
             resizable_panel()
                 .size(panels.bottom.size)

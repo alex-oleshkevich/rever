@@ -8,9 +8,9 @@ use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, TestSupportExt as _, Window,
-    base::TestTextExt as _,
+    base::{TestTextExt as _, actions::Confirm},
     component::{
-        Icon, IconName, Sizable as _, h_flex,
+        Icon, IconName, h_flex,
         list::ListItem,
         menu::PopupMenuItem,
         tree::{Tree, TreeEvent, TreeItem, TreeState},
@@ -20,24 +20,26 @@ use gpui_kit::{
     px,
 };
 use rever_core::{FileDiff, FileStatus, Review, UiMsg, is_shown, is_viewed};
-use rever_ui::{Palette, key_text, menu, option_row, path_tree};
+use rever_ui::{MENU_ROW_HEIGHT, Palette, key_text, menu, option_row, path_tree};
 
 use crate::{
+    explorer::tree_note,
     sidebar::{
-        INDENT_BASE, INDENT_STEP, MENU_ROW_HEIGHT, ROW_HEIGHT, SidebarEvent, copy_path_item,
-        file_color, menu_row,
+        ROW_HEIGHT, SidebarEvent, TREE_ICON_SIZE, copy_path_item, file_color, folder_icon,
+        menu_row, selected_file, tree_row,
     },
+    targets::{display_text, text_tooltip},
     workspace::MarkViewedAndNext,
 };
 
-const ROW_GAP: f32 = 6.;
 const MARK_LABEL_GAP: f32 = 4.;
 
 pub struct ChangesView {
-    tree: Entity<TreeState>,
+    pub(crate) tree: Entity<TreeState>,
     review: Option<Arc<Review>>,
     by_path: Rc<HashMap<Arc<str>, Arc<FileDiff>>>,
     hide_viewed: bool,
+    all_viewed: bool,
     as_tree: bool,
     closed: BTreeSet<SharedString>,
     active: Option<SharedString>,
@@ -63,6 +65,7 @@ impl ChangesView {
             review: None,
             by_path: Rc::default(),
             hide_viewed: false,
+            all_viewed: false,
             as_tree: true,
             closed: BTreeSet::new(),
             active: None,
@@ -126,6 +129,7 @@ impl ChangesView {
             .filter(|file| is_shown(review, file, hide))
             .map(|file| file.new_path.clone())
             .collect::<Vec<_>>();
+        self.all_viewed = paths.is_empty() && !review.files.is_empty();
         let items = if self.as_tree {
             path_tree(paths.iter().map(|path| &**path), true, |dir| {
                 !self.closed.contains(dir)
@@ -167,15 +171,19 @@ impl Render for ChangesView {
         let tree = Tree::new(&self.tree, move |_, entry, selected, _, _| {
             let item = entry.item();
             let path = item.id.clone();
-            let label = item.label.clone();
+            let (folder, label) = match path.rsplit_once('/') {
+                Some((folder, name)) if !as_tree => {
+                    (Some(display_text(folder)), display_text(name))
+                }
+                _ => (None, display_text(&item.label)),
+            };
             let depth = if as_tree { entry.depth() } else { 0 };
             let row = ListItem::new(SharedString::from(format!("change-{path}")))
                 .aria_selected(selected)
                 .h(px(ROW_HEIGHT))
                 .py_0()
-                .pl(px(INDENT_BASE + depth as f32 * INDENT_STEP))
-                .pr(px(INDENT_BASE))
-                .accessibility_label(path.clone());
+                .px_0()
+                .accessibility_label(display_text(&path));
             let name = |color: Hsla| {
                 div()
                     .min_w_0()
@@ -186,22 +194,9 @@ impl Render for ChangesView {
             };
 
             if entry.is_folder() {
-                let chevron = if entry.is_expanded() {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                };
                 return row.child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .gap(px(ROW_GAP))
-                        .child(Icon::new(chevron).small().text_color(palette.faint))
-                        .child(
-                            Icon::new(IconName::Folder)
-                                .small()
-                                .text_color(palette.muted),
-                        )
+                    tree_row(&path, depth, &palette)
+                        .child(folder_icon(&path, entry.is_expanded(), &palette))
                         .child(name(palette.text)),
                 );
             }
@@ -219,7 +214,8 @@ impl Render for ChangesView {
                 .filter(|file| file.status == FileStatus::Renamed)
                 .map(|file| {
                     let old = &*file.old_path;
-                    format!("← {}", old.rsplit_once('/').map_or(old, |(_, base)| base))
+                    let base = old.rsplit_once('/').map_or(old, |(_, base)| base);
+                    display_text(&format!("← {base}"))
                 });
             let jump_view = row_view.clone();
             let jump_path: Arc<str> = Arc::from(&*path);
@@ -230,27 +226,55 @@ impl Render for ChangesView {
                     .ok();
             })
             .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .gap(px(ROW_GAP))
-                    .child(Icon::new(IconName::File).small().text_color(palette.muted))
+                tree_row(&path, depth, &palette)
+                    .id("file-tip")
+                    .tooltip(text_tooltip(display_text(&path)))
+                    .child(
+                        Icon::new(IconName::File)
+                            .size(px(TREE_ICON_SIZE))
+                            .text_color(palette.faint),
+                    )
                     .child(name(color))
-                    .when_some(renamed_from, |row, old| {
+                    .when(folder.is_some() || renamed_from.is_some(), |row| {
+                        // basis 0: these get only the space the name leaves
                         row.child(
-                            div()
+                            h_flex()
+                                .flex_1()
                                 .min_w_0()
-                                .truncate()
-                                .ml(px(MARK_LABEL_GAP))
-                                .text_color(palette.faint)
-                                .child(old),
+                                .when_some(folder, |rest, folder| {
+                                    rest.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_color(palette.faint)
+                                            .child(folder.clone())
+                                            .test_text(folder),
+                                    )
+                                })
+                                .when_some(renamed_from, |rest, old| {
+                                    rest.child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .ml(px(MARK_LABEL_GAP))
+                                            .text_color(palette.faint)
+                                            .child(old),
+                                    )
+                                }),
                         )
                     })
                     .when(viewed, |row| {
-                        row.child(div().flex_1()).child(
+                        row.child(
                             div()
                                 .id(SharedString::from(format!("viewed-mark-{path}")))
-                                .child(Icon::new(IconName::Check).small().text_color(palette.add))
+                                .flex_none()
+                                .ml_auto()
+                                .child(
+                                    Icon::new(IconName::Check)
+                                        .size(px(TREE_ICON_SIZE))
+                                        .text_color(palette.faint),
+                                )
                                 .test_support(),
                         )
                     }),
@@ -312,7 +336,16 @@ impl Render for ChangesView {
             .id("changes")
             .key_context("Sidebar")
             .size_full()
+            .relative()
+            .capture_action(cx.listener(|this, _: &Confirm, window, cx| {
+                if let Some(path) = selected_file(&this.tree, window, cx) {
+                    cx.emit(SidebarEvent::Jump(path));
+                }
+            }))
             .child(tree)
+            .when(self.all_viewed, |root| {
+                root.child(tree_note("Every file is viewed", &palette))
+            })
             .test_support()
     }
 }

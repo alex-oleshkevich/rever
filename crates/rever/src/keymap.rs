@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use gpui_kit::{App, Global, KeyBinding, KeyBindingContextPredicate};
+use gpui_kit::{App, Global, KeyBinding, KeyBindingContextPredicate, base::actions::Confirm};
 use rever_core::Binding;
 use tracing::{info, warn};
 
@@ -18,9 +18,9 @@ const DEFAULT_KEYMAP: [(&str, &str, &str); 13] = [
     ("Command", "escape", "rever::ClosePalette"),
     ("Workspace", "secondary-,", "rever::OpenSettings"),
     ("Settings", "escape", "rever::CloseSettings"),
-    ("Diff", "u", "rever::ToggleDiffMode"),
+    ("Diff || Tree", "u", "rever::ToggleDiffMode"),
     ("Workspace", "secondary-p", "rever::GoToFile"),
-    ("Diff", "v", "rever::MarkViewedAndNext"),
+    ("Diff || Tree", "v", "rever::MarkViewedAndNext"),
     ("Workspace", "escape", "rever::CloseFile"),
 ];
 
@@ -30,7 +30,18 @@ impl Global for ComponentBindings {}
 
 pub fn init(cx: &mut App) {
     if !cx.has_global::<ComponentBindings>() {
-        let bindings = cx.key_bindings().borrow().bindings().cloned().collect();
+        let mut bindings = cx
+            .key_bindings()
+            .borrow()
+            .bindings()
+            .cloned()
+            .collect::<Vec<_>>();
+        // the kit's tree handles `Confirm` but binds no key to it
+        bindings.push(KeyBinding::new(
+            "enter",
+            Confirm { secondary: false },
+            Some("Tree"),
+        ));
         cx.set_global(ComponentBindings(bindings));
     }
 }

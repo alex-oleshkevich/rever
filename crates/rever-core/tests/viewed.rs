@@ -1,6 +1,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    process::Command,
     sync::Arc,
     time::Duration,
 };
@@ -16,6 +17,7 @@ use tokio::time::{sleep, timeout};
 
 const WAIT_SECS: u64 = 10;
 const SETTLE_MS: u64 = 200;
+const LONG_SUBJECT_CHARS: usize = 2_000;
 const SIDEBAR_README_BLOB: &str = "bceaad7eb74d81add1c32af46f82014e8659c5ea";
 
 fn config(root: &Path) -> CoreConfig {
@@ -178,6 +180,40 @@ async fn branch_files_carry_blobs_and_commit_subjects() {
         .map(|commit| &*commit.subject)
         .collect();
     assert_eq!(subjects, ["Edit x", "Edit b", "Add c"]);
+    core.shutdown();
+}
+
+// AC 114
+// GIVEN sidebar_repo() with a commit whose subject has 2,000 characters
+// WHEN the core opens it and git log is parsed
+// THEN that commit's subject has chars().count() == 500
+#[tokio::test]
+async fn a_long_commit_subject_is_cut_to_500_characters() {
+    let fixture = sidebar_repo();
+    let no_config = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(fixture.path())
+        .args(["commit", "--allow-empty", "-q", "-m"])
+        .arg("\u{e9}".repeat(LONG_SUBJECT_CHARS))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", no_config)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let root = TempDir::new().unwrap();
+    let core = Core::start(config(root.path())).unwrap();
+    open(&core, fixture.path()).await;
+
+    let review = review_where(&core, |review| !review.commits.is_empty()).await;
+
+    let subject = review
+        .commits
+        .iter()
+        .map(|commit| &commit.subject)
+        .find(|subject| subject.starts_with('\u{e9}'))
+        .unwrap();
+    assert_eq!(subject.chars().count(), 500);
     core.shutdown();
 }
 

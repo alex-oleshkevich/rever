@@ -4,8 +4,8 @@ use gpui_kit::{Action, SharedString, Styled as _, px};
 use crate::keys::key_text;
 use crate::palette::option_row;
 
-const MENU_MIN_WIDTH: f32 = 220.;
-const MENU_ROW_HEIGHT: f32 = 30.;
+const MENU_MIN_WIDTH: f32 = 200.;
+pub const MENU_ROW_HEIGHT: f32 = 26.;
 
 pub fn menu(menu: PopupMenu) -> PopupMenu {
     menu.min_w(px(MENU_MIN_WIDTH))

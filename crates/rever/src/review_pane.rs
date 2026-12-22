@@ -7,9 +7,10 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    SharedString, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window,
+    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, EventEmitter,
+    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, TestSupportExt as _, WeakEntity, Window,
     base::TestTextExt as _,
     canvas,
     component::{
@@ -32,16 +33,24 @@ use rever_core::{
     DiffView, FileDiff, Review, ReviewId, Settings, UiMsg, is_viewed, starts_collapsed,
 };
 use rever_ui::{
-    Palette, disabled_option_row, icon_button, key_text, menu, menu_entry, option_row, panel_head,
+    MENU_ROW_HEIGHT, Palette, disabled_option_row, icon_button, key_text, menu, menu_entry,
+    option_row, panel_head,
 };
 use tracing::{info, warn};
 
-use crate::workspace::{MarkViewedAndNext, ToggleDiffMode, ToggleWhitespace};
+use crate::{
+    commands::key_tooltip,
+    targets::display_text,
+    workspace::{MarkViewedAndNext, ToggleDiffMode, ToggleWhitespace},
+};
 
 pub const SPLIT_MIN_WIDTH: f32 = 760.;
 const HEADER_GAP: f32 = 8.;
-const COPY_ROW_HEIGHT: f32 = 30.;
 const COUNT_TEXT_SIZE: f32 = 12.;
+const TOOLBAR_LEFT: f32 = 16.;
+const LINE_WIDTH: f32 = 1.;
+// gpui's own limit for a press that became a drag
+const DRAG_THRESHOLD: f64 = 2.;
 
 pub struct ReviewPane {
     diff: Entity<DiffState>,
@@ -54,17 +63,24 @@ pub struct ReviewPane {
     hide_whitespace: bool,
     width: Rc<Cell<Pixels>>,
     hovered: Option<DiffLinePosition>,
+    entered: bool,
     ready: bool,
     viewed: Arc<BTreeSet<Arc<str>>>,
     viewed_map: Arc<BTreeMap<Arc<str>, Arc<str>>>,
     hide_viewed: bool,
     active: Option<SharedString>,
-    top: Option<SharedString>,
+    top: Option<Top>,
+    seen: Rc<Cell<Option<Top>>>,
     jumped: bool,
-    track_pending: bool,
     workspace_focus: FocusHandle,
     _parse: Option<Task<()>>,
     _diff_subscriptions: Vec<Subscription>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Top {
+    path: SharedString,
+    pinned: bool,
 }
 
 pub enum PaneEvent {
@@ -98,14 +114,15 @@ impl ReviewPane {
             hide_whitespace: false,
             width: Rc::new(Cell::new(px(0.))),
             hovered: None,
+            entered: false,
             ready: false,
             viewed: Arc::default(),
             viewed_map: Arc::default(),
             hide_viewed: false,
             active: None,
             top: None,
+            seen: Rc::default(),
             jumped: false,
-            track_pending: false,
             workspace_focus,
             _parse: None,
             _diff_subscriptions: Vec::new(),
@@ -147,7 +164,6 @@ impl ReviewPane {
 
         if !new_files {
             if viewed_changed || hide_changed {
-                self.recount();
                 cx.notify();
                 if self.ready {
                     self.collapse_viewed(&old_viewed, hide_turned_on, collapse_generated, cx);
@@ -159,9 +175,17 @@ impl ReviewPane {
         let fresh = new_review || !self.ready;
         self.review_id = Some(review.review_id);
         self.files = review.files.clone();
-        self.recount();
+        self.totals = self.files.iter().fold((0, 0), |(added, removed), file| {
+            (
+                added + u64::from(file.added),
+                removed + u64::from(file.removed),
+            )
+        });
         if fresh {
             self.ready = false;
+        }
+        if new_review {
+            self.new_diff(Vec::new(), Vec::new(), window, cx);
         }
         cx.notify();
 
@@ -182,7 +206,7 @@ impl ReviewPane {
                 if fresh {
                     pane.install(&files, parsed, collapse_generated, window, cx);
                 } else {
-                    pane.replace(parsed, cx);
+                    pane.replace(parsed, window, cx);
                     pane.collapse_viewed(&old_viewed, false, collapse_generated, cx);
                 }
                 pane.ready = true;
@@ -202,7 +226,6 @@ impl ReviewPane {
     pub fn ask_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
         self.asked = mode;
         self.apply_mode(cx);
-        cx.notify();
     }
 
     pub fn mode(&self) -> DiffMode {
@@ -238,7 +261,6 @@ impl ReviewPane {
 
         if self.hide_viewed && self.viewed.contains(path) {
             self.hide_viewed = false;
-            self.recount();
             cx.emit(UiMsg::HideViewed(false));
         }
         if self.diff.read(cx).is_file_collapsed(path) {
@@ -252,21 +274,41 @@ impl ReviewPane {
             .update(cx, |diff, cx| diff.scroll_to_file(path, cx));
 
         let path = SharedString::from(path.to_string());
+        // a collapse before the next frame must not scroll back to the old top
+        self.top = Some(Top {
+            path: path.clone(),
+            pinned: false,
+        });
         self.active = Some(path.clone());
         self.jumped = true;
         cx.emit(PaneEvent::Active(Some(path)));
         cx.notify();
     }
 
-    pub fn mark_viewed_and_next(&mut self, cx: &mut Context<Self>) {
+    pub fn mark_viewed_and_next(&mut self, highlighted: Option<Arc<str>>, cx: &mut Context<Self>) {
+        if !self.ready {
+            return;
+        }
         let Some(review_id) = self.review_id else {
             return;
         };
-        let Some(target) = self.active.clone().or_else(|| {
-            self.files
-                .first()
-                .map(|file| SharedString::from(file.new_path.to_string()))
-        }) else {
+        let Some(target) = highlighted
+            .map(|path| SharedString::from(path.to_string()))
+            .or_else(|| self.active.clone())
+            .or_else(|| {
+                self.files
+                    .first()
+                    .map(|file| SharedString::from(file.new_path.to_string()))
+            })
+        else {
+            return;
+        };
+        let Some(at) = self
+            .files
+            .iter()
+            .position(|file| file.new_path.as_ref() == target.as_ref())
+        else {
+            cx.emit(PaneEvent::Say("This file has no changes"));
             return;
         };
 
@@ -275,12 +317,8 @@ impl ReviewPane {
             Arc::from(target.as_ref()),
             true,
         ));
+        self.set_collapsed(vec![target.clone()], true, cx);
         let len = self.files.len();
-        let at = self
-            .files
-            .iter()
-            .position(|file| file.new_path.as_ref() == target.as_ref())
-            .unwrap_or(0);
         let next = (1..len)
             .map(|step| &self.files[(at + step) % len].new_path)
             .find(|path| !self.viewed.contains(*path))
@@ -294,20 +332,59 @@ impl ReviewPane {
         if let Some(review_id) = self.review_id {
             cx.emit(UiMsg::MarkViewed(review_id, Arc::from(path), on));
         }
+        if on {
+            self.set_collapsed(vec![SharedString::from(path)], true, cx);
+        }
     }
 
-    fn recount(&mut self) {
-        let hide = self.hide_viewed;
-        self.totals = self
-            .files
-            .iter()
-            .filter(|file| !(hide && self.viewed.contains(&file.new_path)))
-            .fold((0, 0), |(added, removed), file| {
-                (
-                    added + u64::from(file.added),
-                    removed + u64::from(file.removed),
-                )
-            });
+    // the kit's `set_file_collapsed` emits no event, so the header click does the follow-up itself
+    fn toggle_file(&mut self, path: &SharedString, cx: &mut Context<Self>) {
+        let collapsed = self.diff.read(cx).is_file_collapsed(path);
+        self.set_collapsed(vec![path.clone()], !collapsed, cx);
+        if collapsed {
+            self.file_expanded(path, cx);
+        }
+    }
+
+    fn file_expanded(&mut self, path: &SharedString, cx: &mut Context<Self>) {
+        if self.hide_viewed && self.viewed.contains(&**path) {
+            self.set_collapsed(vec![path.clone()], true, cx);
+            return;
+        }
+        let (Some(review_id), Some(file)) = (
+            self.review_id,
+            self.files
+                .iter()
+                .find(|file| file.new_path.as_ref() == path.as_ref()),
+        ) else {
+            return;
+        };
+        if !file.full_context {
+            cx.emit(UiMsg::ExpandFile(review_id, file.new_path.clone()));
+        }
+    }
+
+    fn set_collapsed(
+        &mut self,
+        mut paths: Vec<SharedString>,
+        collapsed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let top = self.top.clone();
+        self.diff.update(cx, |diff, cx| {
+            paths.retain(|path| diff.is_file_collapsed(path) != collapsed);
+            if paths.is_empty() {
+                return;
+            }
+            diff.set_files_collapsed(paths, collapsed, cx);
+            self.jumped |= collapsed;
+            // the kit re-anchors on a line, which puts a header at the top out of view
+            if let Some(top) = top
+                && (!top.pinned || diff.is_file_collapsed(&top.path))
+            {
+                diff.scroll_to_file(&top.path, cx);
+            }
+        });
     }
 
     fn collapse_viewed(
@@ -325,11 +402,7 @@ impl ReviewPane {
             let path = SharedString::from(file.new_path.to_string());
             if now && (!was || hide_turned_on) {
                 collapse.push(path);
-            } else if was
-                && !now
-                && !self.hide_viewed
-                && !starts_collapsed(file, collapse_generated)
-            {
+            } else if was && !now && !starts_collapsed(file, collapse_generated) {
                 if let Some(review_id) = self.review_id
                     && !file.full_context
                 {
@@ -339,45 +412,21 @@ impl ReviewPane {
             }
         }
 
-        self.diff.update(cx, |diff, cx| {
-            if !collapse.is_empty() {
-                diff.set_files_collapsed(collapse, true, cx);
-            }
-            if !expand.is_empty() {
-                diff.set_files_collapsed(expand, false, cx);
-            }
-        });
+        if !collapse.is_empty() {
+            self.set_collapsed(collapse, true, cx);
+        }
+        if !expand.is_empty() {
+            self.set_collapsed(expand, false, cx);
+        }
     }
 
-    fn track(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.track_pending {
+    fn read_top(&mut self, top: Top, cx: &mut Context<Self>) {
+        let moved = self.top.as_ref().is_none_or(|old| old.path != top.path);
+        let path = top.path.clone();
+        self.top = Some(top);
+        if std::mem::take(&mut self.jumped) || !moved {
             return;
         }
-        self.track_pending = true;
-        cx.on_next_frame(window, |pane, _, cx| {
-            pane.track_pending = false;
-            pane.read_top(cx);
-        });
-    }
-
-    fn read_top(&mut self, cx: &mut Context<Self>) {
-        let diff = self.diff.read(cx);
-        let Some(top) = diff
-            .top_visible_line(DiffSide::Modified)
-            .or_else(|| diff.top_visible_line(DiffSide::Original))
-        else {
-            return;
-        };
-
-        let path = top.path().clone();
-        if std::mem::take(&mut self.jumped) {
-            self.top = Some(path);
-            return;
-        }
-        if self.top.as_ref() == Some(&path) {
-            return;
-        }
-        self.top = Some(path.clone());
         self.active = Some(path.clone());
         cx.emit(PaneEvent::Active(Some(path)));
         cx.notify();
@@ -419,8 +468,9 @@ impl ReviewPane {
         let mode = self.mode();
         if self.diff.read(cx).mode() != mode {
             self.diff.update(cx, |diff, cx| diff.set_mode(mode, cx));
-            cx.notify();
         }
+        // the kit's notify after a resize is lost: gpui drops a notify made while drawing
+        cx.notify();
     }
 
     fn watch_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -428,33 +478,19 @@ impl ReviewPane {
             cx.subscribe_in(
                 &self.diff,
                 window,
-                |pane, _, event: &DiffEvent, window, cx| match event {
-                    DiffEvent::FileExpanded(path) => {
-                        if pane.hide_viewed && pane.viewed.contains(&**path) {
+                |pane, _, event: &DiffEvent, _, cx| match event {
+                    DiffEvent::FileExpanded(path) => pane.file_expanded(path, cx),
+                    // the kit re-anchors a collapse on a line, which puts a header at the top out of view
+                    DiffEvent::FileCollapsed(_) => {
+                        if let Some(top) = pane.top.as_ref().filter(|top| !top.pinned) {
                             pane.diff
-                                .update(cx, |diff, cx| diff.set_file_collapsed(path, true, cx));
-                            return;
-                        }
-                        let (Some(review_id), Some(file)) = (
-                            pane.review_id,
-                            pane.files
-                                .iter()
-                                .find(|file| file.new_path.as_ref() == path.as_ref()),
-                        ) else {
-                            return;
-                        };
-                        if !file.full_context {
-                            cx.emit(UiMsg::ExpandFile(review_id, file.new_path.clone()));
+                                .update(cx, |diff, cx| diff.scroll_to_file(&top.path, cx));
                         }
                     }
-                    DiffEvent::Scrolled => pane.track(window, cx),
                     _ => {}
                 },
             ),
-            cx.observe_in(&self.diff, window, |pane, _, window, cx| {
-                cx.notify();
-                pane.track(window, cx);
-            }),
+            cx.observe(&self.diff, |_, _, cx| cx.notify()),
         ];
     }
 
@@ -466,20 +502,9 @@ impl ReviewPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let old_focus = self.diff.read(cx).focus_handle(cx);
-        let refocus = window
+        let idle = window
             .focused(cx)
-            .is_none_or(|focused| focused == self.workspace_focus || focused == old_focus);
-
-        let mode = self.mode();
-        let context = self.context_setting.map(usize::from);
-        self.diff = cx.new(|cx| {
-            DiffState::new([], cx)
-                .with_mode(mode)
-                .with_context_lines(context)
-                .with_inline_unit(Some(DiffInlineUnit::Word))
-        });
-        self.watch_diff(window, cx);
+            .is_none_or(|focused| focused == self.workspace_focus);
         self.top = None;
         self.active = None;
         self.jumped = false;
@@ -490,27 +515,80 @@ impl ReviewPane {
                 starts_collapsed(file, collapse_generated) || self.viewed.contains(&file.new_path)
             })
             .map(|file| SharedString::from(file.new_path.to_string()))
-            .collect::<Vec<_>>();
-        self.diff.update(cx, |diff, cx| {
-            diff.set_files(parsed, cx);
-            diff.set_files_collapsed(collapsed, true, cx);
-        });
+            .collect();
+        self.new_diff(parsed, collapsed, window, cx);
 
-        if refocus && !files.is_empty() {
+        if idle && !files.is_empty() {
             self.diff.read(cx).focus_handle(cx).focus(window, cx);
         }
     }
 
-    fn replace(&mut self, parsed: Vec<DiffFile>, cx: &mut Context<Self>) {
-        self.diff.update(cx, |diff, cx| {
-            let anchor = diff.top_visible_line(DiffSide::Modified);
-            diff.set_files(parsed, cx);
-            let Some(anchor) = anchor.filter(|anchor| diff.has_line(anchor)) else {
-                return;
-            };
-            // the kit's scroll_to_line clears the pinned header, so the top line may end up two earlier
-            diff.scroll_to_line(anchor, cx);
+    fn replace(&mut self, parsed: Vec<DiffFile>, window: &mut Window, cx: &mut Context<Self>) {
+        let top = self.top.clone();
+        let old = self.diff.read(cx);
+        let anchor = top.as_ref().filter(|top| top.pinned).and_then(|top| {
+            [DiffSide::Modified, DiffSide::Original]
+                .into_iter()
+                .filter_map(|side| old.top_visible_line(side))
+                .find(|line| *line.path() == top.path)
         });
+        let collapsed = old
+            .files()
+            .iter()
+            .map(|file| file.path())
+            .filter(|path| old.is_file_collapsed(path))
+            .cloned()
+            .collect();
+        self.new_diff(parsed, collapsed, window, cx);
+
+        let Some(Top { path, .. }) = top else {
+            return;
+        };
+        self.jumped |= self
+            .files
+            .iter()
+            .any(|file| file.new_path.as_ref() == path.as_ref());
+        self.diff.update(cx, |diff, cx| {
+            match anchor.filter(|anchor| diff.has_line(anchor)) {
+                Some(anchor) => diff.scroll_to_line(anchor, cx),
+                None => diff.scroll_to_file(&path, cx),
+            }
+        });
+    }
+
+    // a reload needs a new state too: once painted, `scroll_to_line` lands a pinned header lower
+    fn new_diff(
+        &mut self,
+        parsed: Vec<DiffFile>,
+        collapsed: Vec<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focused = self.diff.read(cx).focus_handle(cx).is_focused(window);
+        let mode = self.mode();
+        let context = self.context_setting.map(usize::from);
+        self.diff = cx.new(|cx| {
+            DiffState::new([], cx)
+                .with_mode(mode)
+                .with_context_lines(context)
+                .with_inline_unit(Some(DiffInlineUnit::Word))
+        });
+        self.hovered = None;
+        self.watch_diff(window, cx);
+
+        let first = self.files.first();
+        self.diff.update(cx, |diff, cx| {
+            diff.set_files(parsed, cx);
+            diff.set_files_collapsed(collapsed, true, cx);
+            // the collapse re-anchors on a line, which can leave the first header above the view
+            if let Some(file) = first {
+                diff.scroll_to_file(&file.new_path, cx);
+            }
+        });
+
+        if focused {
+            self.diff.read(cx).focus_handle(cx).focus(window, cx);
+        }
     }
 }
 
@@ -520,8 +598,9 @@ impl Render for ReviewPane {
         let mono = cx.theme().mono_font_family.clone();
         let mode = self.mode();
         let pane = cx.entity().downgrade();
-        let header_pane = pane.clone();
         let viewed = self.viewed.clone();
+        let header_pane = pane.clone();
+        let header_seen = self.seen.clone();
 
         let count = |text: String, color| {
             div()
@@ -532,16 +611,16 @@ impl Render for ReviewPane {
                 .test_text(text)
         };
         let diff_focus = self.diff.read(cx).focus_handle(cx);
-        let tooltip = |name: &str, shown: bool| {
-            let key = key_text(&ToggleDiffMode, cx);
-            match (shown, key) {
-                (true, _) => "Split needs a wider pane".to_string(),
-                (false, Some(key)) => format!("{name}  {key}"),
-                (false, None) => name.to_string(),
+        let tooltip = |name: &str, blocked: bool| {
+            if blocked {
+                "Split needs a wider pane".to_string()
+            } else {
+                key_tooltip(name, &ToggleDiffMode, cx)
             }
         };
         let split_blocked = self.asked == DiffMode::Split && mode == DiffMode::Unified;
         let toolbar = panel_head(cx)
+            .pl(px(TOOLBAR_LEFT))
             .child(count(format!("+{}", self.totals.0), palette.add))
             .child(count(format!("−{}", self.totals.1), palette.error))
             .child(div().flex_1())
@@ -575,22 +654,50 @@ impl Render for ReviewPane {
         let menu_pane = pane.clone();
         let diff = Diff::new(&self.diff)
             .bg(palette.editor)
+            .border_0()
             .render_header(move |file, _, cx| {
                 let is_viewed = viewed.contains(&**file.path());
-                header(file, is_viewed, palette, header_pane.clone(), cx)
+                let seen = header_seen.clone();
+                header(file, is_viewed, palette, header_pane.clone(), seen, cx)
             })
-            .on_line_hover(move |position, _, cx| {
+            .on_line_hover(move |position, window, cx| {
+                let reset = hover_pane.clone();
+                // gpui can report the old line's leave after the new line's enter in one event
                 hover_pane
-                    .update(cx, |pane, _| pane.hovered = position.cloned())
+                    .update(cx, |pane, _| {
+                        if let Some(position) = position {
+                            pane.hovered = Some(position.clone());
+                            pane.entered = true;
+                        } else if !pane.entered {
+                            pane.hovered = None;
+                        }
+                    })
                     .ok();
+                if position.is_some() {
+                    window.defer(cx, move |_, cx| {
+                        reset.update(cx, |pane, _| pane.entered = false).ok();
+                    });
+                }
             });
 
         let width = self.width.clone();
+        let seen = self.seen.clone();
+        let recorded = self.top.clone();
+        let jumped = self.jumped;
         let measure = canvas(
             move |bounds, window, cx| {
                 if width.replace(bounds.size.width) != bounds.size.width {
+                    let pane = pane.clone();
                     window.defer(cx, move |_, cx| {
                         pane.update(cx, |pane, cx| pane.apply_mode(cx)).ok();
+                    });
+                }
+                // prepainted after the diff, so `seen` holds the last header at the top
+                if let Some(top) = seen.take()
+                    && (jumped || recorded.as_ref() != Some(&top))
+                {
+                    window.defer(cx, move |_, cx| {
+                        pane.update(cx, |pane, cx| pane.read_top(top, cx)).ok();
                     });
                 }
             },
@@ -610,8 +717,19 @@ impl Render for ReviewPane {
             .flex_1()
             .min_h_0()
             .relative()
+            .mt(px(-LINE_WIDTH))
             .child(diff)
             .child(measure)
+            // the toolbar's line, drawn over the diff so a pinned header's top border can't double it
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(LINE_WIDTH))
+                    .bg(palette.line),
+            )
             .test_support()
             .context_menu(move |popup, _, cx| {
                 let hovered = menu_pane.update(cx, |pane, _| pane.hovered.clone());
@@ -638,7 +756,7 @@ impl Render for ReviewPane {
                     } else {
                         option_row("Copy", key_text(&Copy, cx), cx)
                     };
-                    row.h(px(COPY_ROW_HEIGHT))
+                    row.h(px(MENU_ROW_HEIGHT))
                 })
                 .accessibility_label("Copy")
                 .disabled(disabled)
@@ -663,6 +781,7 @@ fn header(
     viewed: bool,
     palette: Palette,
     pane: WeakEntity<ReviewPane>,
+    seen: Rc<Cell<Option<Top>>>,
     cx: &App,
 ) -> AnyElement {
     let file_path = file.path().clone();
@@ -675,16 +794,41 @@ fn header(
         dir = format!("{dir} ← {original}");
     }
 
-    let key = key_text(&MarkViewedAndNext, cx);
+    let (name, dir) = (display_text(name), display_text(&dir));
+
     let (icon, label) = if viewed {
         (IconName::Check, "Viewed")
     } else {
         (IconName::Eye, "Mark as viewed")
     };
-    let tooltip = match key {
-        Some(key) => format!("{label}  {key}"),
-        None => label.to_string(),
-    };
+    let tooltip = key_tooltip(label, &MarkViewedAndNext, cx);
+    let top_path = file_path.clone();
+    let at_top = canvas(
+        move |bounds, window, _| {
+            let clip = window.content_mask().bounds;
+            // the kit pads its header bar, and clips only the pinned copy to the bar
+            let padding = window.rem_size() / 2.;
+            if bounds.top() > clip.top() + padding {
+                return;
+            }
+            let pinned_copy = clip.size.height <= bounds.size.height + padding * 2.;
+            // the list draws a header row, before the pinned copy, only while part of it shows
+            let row_shows = seen.take()
+                == Some(Top {
+                    path: top_path.clone(),
+                    pinned: false,
+                });
+            seen.set(Some(Top {
+                path: top_path,
+                pinned: pinned_copy && !row_shows,
+            }));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
     let toggle_pane = pane.clone();
     let toggle_path = file_path.clone();
     let toggle = icon_button(
@@ -693,11 +837,13 @@ fn header(
         false,
         cx,
     )
+    .flex_none()
     .toggled(viewed)
     .accessibility_label("Viewed")
     .tooltip(tooltip)
     .when(viewed, |button| button.text_color(palette.add))
     .on_click(move |_, _, cx| {
+        cx.stop_propagation();
         toggle_pane
             .update(cx, |pane, cx| pane.set_viewed(&toggle_path, !viewed, cx))
             .ok();
@@ -708,6 +854,8 @@ fn header(
     } else {
         "Mark as viewed"
     };
+    let click_pane = pane.clone();
+    let click_path = file_path.clone();
     h_flex()
         .id(SharedString::from(format!("header-{file_path}")))
         .w_full()
@@ -716,25 +864,46 @@ fn header(
         .gap(px(HEADER_GAP))
         .child(
             div()
-                .flex_none()
-                .whitespace_nowrap()
+                .min_w_0()
+                .truncate()
                 .text_color(palette.text)
-                .child(name.to_string()),
+                .child(name.clone())
+                .test_text(name),
         )
+        // basis 0: the folder gets only the space the name leaves
         .child(
             div()
+                .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_color(palette.faint)
-                .child(dir),
+                .child(dir.clone())
+                .test_text(dir),
         )
-        .child(div().flex_1())
         .child(toggle)
+        .child(at_top)
+        // the kit's pinned header lets a press through to the line numbers under it
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |event, window, cx| {
+            // the pinned copy lies over its row, which would toggle the file back
+            cx.stop_propagation();
+            if let ClickEvent::Mouse(click) = event
+                && (click.up.position - click.down.position).magnitude() > DRAG_THRESHOLD
+            {
+                return;
+            }
+            click_pane
+                .update(cx, |pane, cx| {
+                    pane.diff.read(cx).focus_handle(cx).focus(window, cx);
+                    pane.toggle_file(&click_path, cx);
+                })
+                .ok();
+        })
         .context_menu(move |popup, _, _| {
             let mark_pane = pane.clone();
             let mark_path = file_path.clone();
             let mark = PopupMenuItem::element(move |_, cx| {
-                option_row(row_label, key_text(&MarkViewedAndNext, cx), cx).h(px(COPY_ROW_HEIGHT))
+                option_row(row_label, key_text(&MarkViewedAndNext, cx), cx).h(px(MENU_ROW_HEIGHT))
             })
             .accessibility_label(row_label)
             .on_click(move |_, _, cx| {
@@ -746,11 +915,12 @@ fn header(
             let copy_pane = pane.clone();
             let copy_path = file_path.clone();
             let copy = PopupMenuItem::element(move |_, cx| {
-                option_row("Copy path", None, cx).h(px(COPY_ROW_HEIGHT))
+                option_row("Copy path", None, cx).h(px(MENU_ROW_HEIGHT))
             })
             .accessibility_label("Copy path")
             .on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(copy_path.to_string()));
+                let text = display_text(&copy_path).to_string();
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
                 copy_pane
                     .update(cx, |_, cx| cx.emit(PaneEvent::Say("Path copied")))
                     .ok();

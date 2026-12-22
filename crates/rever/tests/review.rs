@@ -4,11 +4,14 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::base::test_support::texts;
 use gpui_kit::test::{TestAppContextExt, TestEventExt, TestQueryExt, TestWindowExt};
-use gpui_kit::{AnyWindowHandle, AppContext as _, MouseButton, TestAppContext, Window, px, size};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Bounds, MouseButton, Pixels, Point, TestAppContext, Window,
+    WindowBounds, WindowOptions, px, size,
+};
 use rever::workspace::{Workspace, apply_settings, bind_keys};
 use rever_core::{Core, CoreConfig, Load, ProjectLoad, Settings, Source, State, UiMsg};
 use rever_testkit::{clean_repo, diff_repo};
@@ -16,11 +19,11 @@ use rever_ui::Metrics;
 use tempfile::TempDir;
 
 const METRICS: Metrics = Metrics {
-    title_bar: px(38.),
-    status_bar: px(28.),
-    panel_head: px(36.),
-    control: px(26.),
-    window_control_width: px(44.),
+    title_bar: px(34.),
+    status_bar: px(30.),
+    panel_head: px(32.),
+    control: px(28.),
+    window_control_width: px(46.),
     window_min: size(px(800.), px(500.)),
     window_initial: size(px(1280.), px(800.)),
 };
@@ -29,6 +32,15 @@ const UI_TIMEOUT: Duration = Duration::from_secs(5);
 const PANEL_FRAMES: usize = 2;
 const NARROW_WIDTH: f32 = 900.;
 const NARROW_HEIGHT: f32 = 800.;
+const NEW_CHAT_HEIGHT: f32 = 24.;
+const STATUS_NOTE_HEIGHT: f32 = 20.;
+const PAST_LOADING_DELAY: Duration = Duration::from_millis(300);
+const IDLE_WAIT: Duration = Duration::from_millis(5);
+const SHORT_WINDOW: f32 = 550.;
+const TALL_WINDOW: f32 = 1000.;
+const SAVED_TERMINAL: u16 = 700;
+const DIFF_ROOM: f32 = 200.;
+const HANDLE_AND_BORDER: f32 = 5.;
 
 async fn harness<R>(
     cx: &mut TestAppContext,
@@ -152,9 +164,26 @@ fn click_label(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) {
     settle(cx, window);
 }
 
+fn click_at(cx: &mut TestAppContext, window: AnyWindowHandle, at: Point<Pixels>) {
+    cx.update_window(window, |_, window, cx| {
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .unwrap();
+    settle(cx, window);
+}
+
 fn has_label(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) -> bool {
     cx.update_window(window, |_, window, _| {
         window.try_find_by_label(label).is_some()
+    })
+    .unwrap()
+}
+
+fn height_of(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> f32 {
+    cx.update_window(window, |_, window, _| {
+        f32::from(window.find(id).bounds().size.height)
     })
     .unwrap()
 }
@@ -322,6 +351,50 @@ async fn toolbar_click_keeps_u_working(cx: &mut TestAppContext) {
     assert!(has_row(cx, window, "Split diff"));
 }
 
+// AC 120
+// GIVEN the diff_repo fixture opened and the diff clicked
+// WHEN the empty title bar is clicked and u is pressed
+// AND the empty status bar is clicked and u is pressed
+// AND an empty part of the sidebar head is clicked and u is pressed
+// THEN the mode toggles each time: the palette offers "Unified diff", then not, then again
+#[gpui_kit::test]
+async fn u_works_after_a_click_on_empty_chrome(cx: &mut TestAppContext) {
+    let fixture = diff_repo();
+    let (_root, window, mut state) = harness(cx, Core::state).await;
+    cx.update_window(window, |_, window, _| window.activate_window())
+        .unwrap();
+    open_fixture(cx, window, fixture.path()).await;
+    state.wait_for(review_ready).await.unwrap();
+    wait_for_text(cx, window, "+1").await;
+    click(cx, window, "review-body");
+
+    let empty_spots = cx
+        .update_window(window, |_, window, _| {
+            let picker = window.find("target-picker").bounds();
+            let gear = window.find("open-settings").bounds();
+            let tab = window.find("sidebar-tab-history").bounds();
+            let body = window.find("review-body").bounds();
+            let viewport = window.viewport_size();
+            assert!(picker.right() < gear.left() && tab.right() < body.left());
+            [
+                Point::new((picker.right() + gear.left()) / 2., gear.center().y),
+                Point::new(
+                    viewport.width / 2.,
+                    viewport.height - METRICS.status_bar / 2.,
+                ),
+                Point::new((tab.right() + body.left()) / 2., tab.center().y),
+            ]
+        })
+        .unwrap();
+    let split = empty_spots.map(|at| {
+        click_at(cx, window, at);
+        press(cx, window, "u");
+        palette_has(cx, window, "Unified diff")
+    });
+
+    assert_eq!(split, [true, false, true]);
+}
+
 // GIVEN the diff_repo fixture opened
 // WHEN "target-picker" is clicked, escape is pressed, then u, and the palette opens
 // THEN the palette holds the row "Unified diff"
@@ -414,6 +487,30 @@ async fn whitespace_flag_shows_and_undoes(cx: &mut TestAppContext) {
     assert!(!has_label(cx, window, "Whitespace hidden"));
 }
 
+// AC 25
+// GIVEN the diff_repo fixture opened
+// WHEN the palette runs "hide whitespace"
+// THEN the status bar button "whitespace-hidden" is 20 px high
+#[gpui_kit::test]
+async fn whitespace_note_is_20_px_high(cx: &mut TestAppContext) {
+    let fixture = diff_repo();
+    let (_root, window, mut state) = harness(cx, Core::state).await;
+    open_fixture(cx, window, fixture.path()).await;
+    state.wait_for(review_ready).await.unwrap();
+    wait_for_text(cx, window, "+1").await;
+
+    press(cx, window, "secondary-shift-p");
+    input(cx, window, "hide whitespace");
+    press(cx, window, "enter");
+
+    state.wait_for(|s| s.hide_whitespace).await.unwrap();
+    settle(cx, window);
+    assert_eq!(
+        height_of(cx, window, "whitespace-hidden"),
+        STATUS_NOTE_HEIGHT
+    );
+}
+
 // GIVEN the diff_repo fixture opened
 // WHEN review-pane is hovered and right-clicked
 // AND "Hide whitespace changes" is clicked
@@ -435,6 +532,47 @@ async fn right_click_hides_whitespace(cx: &mut TestAppContext) {
     click_label(cx, window, "Hide whitespace changes");
 
     state.wait_for(|s| s.hide_whitespace).await.unwrap();
+}
+
+// AC 24
+// GIVEN the diff_repo fixture opened, then secondary-r pressed so the assistant is open
+// THEN the button "new-chat" is 24 px high
+#[gpui_kit::test]
+async fn new_chat_button_is_24_px_high(cx: &mut TestAppContext) {
+    let fixture = diff_repo();
+    let (_root, window, mut state) = harness(cx, Core::state).await;
+    open_fixture(cx, window, fixture.path()).await;
+    state.wait_for(review_ready).await.unwrap();
+    wait_for_text(cx, window, "+1").await;
+
+    press(cx, window, "secondary-r");
+    state.wait_for(|s| s.layout.assistant.open).await.unwrap();
+    settle_panels(cx, window);
+
+    assert_eq!(height_of(cx, window, "new-chat"), NEW_CHAT_HEIGHT);
+}
+
+// AC 25
+// GIVEN the diff_repo fixture opened, the assistant open and the center under 760 px
+// WHEN escape and then u are pressed
+// THEN the status bar button "split-note" is 20 px high
+#[gpui_kit::test]
+async fn split_note_is_20_px_high(cx: &mut TestAppContext) {
+    let fixture = diff_repo();
+    let (_root, window, mut state) = harness(cx, Core::state).await;
+    open_fixture(cx, window, fixture.path()).await;
+    state.wait_for(review_ready).await.unwrap();
+    wait_for_text(cx, window, "+1").await;
+
+    press(cx, window, "secondary-r");
+    settle_panels(cx, window);
+    press(cx, window, "secondary-shift-p");
+    press(cx, window, "escape");
+    press(cx, window, "u");
+
+    state.wait_for(|s| !s.layout.assistant.open).await.unwrap();
+    settle_panels(cx, window);
+    assert_eq!(height_of(cx, window, "split-note"), STATUS_NOTE_HEIGHT);
 }
 
 // GIVEN the diff_repo fixture opened, then secondary-r pressed so the assistant is open and the center is under 760 px
@@ -702,4 +840,171 @@ async fn palette_has_no_view_row_while_loading(cx: &mut TestAppContext) {
     settle(cx, window);
 
     assert!(palette_has(cx, window, "Split diff"));
+}
+
+// AC 151
+// GIVEN the diff_repo fixture opened, on a git whose diff waits while a hold file exists
+// AND the branch "feature" picked, the loading note "Loading feature" shown after its delay
+// WHEN the hold file is removed and the app runs one task at a time
+// THEN "Loading feature" stays in every frame until the diff is drawn
+#[cfg(unix)]
+#[gpui_kit::test]
+async fn the_loading_note_stays_until_the_diff_is_drawn(cx: &mut TestAppContext) {
+    let fixture = diff_repo();
+    let bin = TempDir::new().unwrap();
+    let hold = bin.path().join("hold");
+    holdable_git(bin.path(), &hold);
+    let (_root, window, mut state) = build(
+        cx,
+        None,
+        None,
+        Some(bin.path().as_os_str().to_owned()),
+        Core::state,
+    )
+    .await;
+    settle(cx, window);
+    open_fixture(cx, window, fixture.path()).await;
+    state.wait_for(review_ready).await.unwrap();
+    wait_for_text(cx, window, "+1").await;
+
+    fs::write(&hold, "").unwrap();
+    click(cx, window, "target-picker");
+    click_label(cx, window, "feature");
+    cx.executor().advance_clock(PAST_LOADING_DELAY);
+    settle(cx, window);
+    assert!(has_text(cx, window, "Loading feature"));
+
+    fs::remove_file(&hold).unwrap();
+    let started = Instant::now();
+    loop {
+        if !cx.executor().tick() {
+            std::thread::sleep(IDLE_WAIT);
+        }
+        let (drawn, noted) = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                (
+                    window.try_find("viewed-Cargo.lock").is_some(),
+                    shows_text(window, "Loading feature"),
+                )
+            })
+            .unwrap();
+        if drawn {
+            break;
+        }
+        assert!(noted, "the note left before the diff was drawn");
+        assert!(started.elapsed() < UI_TIMEOUT, "no diff");
+    }
+}
+
+struct Split {
+    above: f32,
+    terminal: f32,
+    saved: u16,
+}
+
+async fn split_with_a_saved_terminal(cx: &mut TestAppContext, height: f32) -> Split {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        rever_ui::init(METRICS, cx);
+        apply_settings(&Settings::default(), cx);
+        bind_keys(cx);
+    });
+    let fixture = diff_repo();
+    let root = TempDir::new().unwrap();
+    let config = CoreConfig {
+        config_dir: root.path().join("config"),
+        state_dir: root.path().join("state"),
+        search_path: std::env::var_os("PATH"),
+        home_dir: None,
+    };
+    fs::create_dir_all(&config.config_dir).unwrap();
+    let core = Core::start(config).unwrap();
+    core.send(UiMsg::OpenProject(Source::Local {
+        path: fixture.path().to_path_buf(),
+    }));
+    let mut layout = core.state().borrow().layout;
+    layout.terminal.open = true;
+    layout.terminal.size = SAVED_TERMINAL;
+    core.send(UiMsg::SetLayout(layout));
+    core.state()
+        .wait_for(|s| review_ready(s) && s.layout.terminal == layout.terminal)
+        .await
+        .unwrap();
+    let state = core.state();
+
+    let (window, _) = cx
+        .update(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(NARROW_WIDTH), px(height)),
+                ))),
+                ..rever_ui::window_options("rever", "rever", cx)
+            };
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| Workspace::new(core, window, cx))
+            })
+        })
+        .await
+        .unwrap();
+    settle(cx, window);
+    wait_for_text(cx, window, "+1").await;
+    settle_panels(cx, window);
+    settle_panels(cx, window);
+
+    let (top, handle) = cx
+        .update_window(window, |_, window, _| {
+            let handle = window
+                .within("workbench-rows")
+                .find(("resizable-handle", 0usize));
+            (
+                f32::from(window.find("review-pane").bounds().top()),
+                f32::from(handle.bounds().center().y),
+            )
+        })
+        .unwrap();
+    let saved = state.borrow().layout.terminal.size;
+
+    Split {
+        above: handle - top,
+        terminal: height - f32::from(METRICS.status_bar) - handle,
+        saved,
+    }
+}
+
+// AC 159 (a low window)
+// GIVEN a window 900 px wide and 550 px high, a review with a diff
+// AND the terminal panel open with a saved size of 700 px
+// WHEN it is drawn
+// THEN the space above the terminal, diff toolbar included, is 200 px, within 5 px
+// AND the saved size stays 700
+#[gpui_kit::test]
+async fn a_saved_terminal_leaves_the_diff_200_px(cx: &mut TestAppContext) {
+    let split = split_with_a_saved_terminal(cx, SHORT_WINDOW).await;
+
+    assert!(
+        (split.above - DIFF_ROOM).abs() <= HANDLE_AND_BORDER,
+        "{} px above the terminal",
+        split.above
+    );
+    assert_eq!(split.saved, SAVED_TERMINAL);
+}
+
+// AC 159 (a high window)
+// GIVEN the same, in a window 1000 px high
+// WHEN it is drawn
+// THEN the terminal is 700 px high, within 5 px
+// AND the saved size stays 700
+#[gpui_kit::test]
+async fn a_saved_terminal_is_drawn_whole_in_a_high_window(cx: &mut TestAppContext) {
+    let split = split_with_a_saved_terminal(cx, TALL_WINDOW).await;
+
+    assert!(
+        (split.terminal - f32::from(SAVED_TERMINAL)).abs() <= HANDLE_AND_BORDER,
+        "the terminal is {} px high",
+        split.terminal
+    );
+    assert_eq!(split.saved, SAVED_TERMINAL);
 }

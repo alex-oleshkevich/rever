@@ -15,7 +15,9 @@ gpui-kit bump. Full evidence: `docs/research/e0-diff-findings.md` and
 
 | Call | Effect |
 |---|---|
-| `set_files` (state.rs:696) | resets everything: scroll, selection, expanded context, geometry, horizontal scroll. Call only when a target or head loads, or once when a collapsed file gets its full context; save the scroll anchor first and restore it after |
+| `set_files` (state.rs:696) | resets everything: scroll, selection, expanded context, geometry, horizontal scroll. Call only when a target or head loads, or once when a collapsed file gets its full context, on a new `DiffState`: once painted, `scroll_to_line` scrolls up by the pinned header, so a restored line drifts |
+| `top_visible_line` | answers which line is at the top, never which file: it skips collapsed headers and files without lines on that side. `ReviewPane` records the header drawn at the top instead |
+| `DiffEvent::FileExpanded`, `FileCollapsed` | only on a click on the kit's chevron, never for `set_file_collapsed` |
 | `set_mode`, `set_file_collapsed`, `set_files_collapsed`, `set_all_files_collapsed`, `collapse_unchanged`, `expand_unchanged` | keep scroll and selection (`rebuild_at_anchor`, state.rs:1559) |
 | `set_context_lines` (state.rs:748) | keeps scroll, clears expanded context |
 | `set_inline_unit` (word diff) | resets only the presentation |

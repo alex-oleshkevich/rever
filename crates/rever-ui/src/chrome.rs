@@ -8,21 +8,23 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Decorations, Div, ElementId, Hsla, InteractiveElement as _, ParentElement as _,
-    SharedString, Styled as _, Window, WindowControlArea, div, px, transparent_black,
+    SharedString, Styled as _, Window, WindowControlArea, div, px,
 };
 
 use crate::Metrics;
 use crate::theme::Palette;
 
-const RADIUS: f32 = 4.;
+const RADIUS: f32 = 5.;
 const ICON_SIZE: f32 = 14.;
 const CARET_SIZE: f32 = 10.;
 const GAP: f32 = 4.;
 const TITLE_BAR_PADDING: f32 = 12.;
 const WINDOW_CONTROLS_MARGIN: f32 = 8.;
 const PICKER_PADDING: f32 = 8.;
-const PICKER_MAX_WIDTH: f32 = 380.;
+pub(crate) const PICKER_MAX_WIDTH: f32 = 640.;
 const TEXT_BUTTON_PADDING: f32 = 10.;
+const TAB_HEIGHT: f32 = 24.;
+const TAB_PADDING: f32 = 6.;
 const NOTICE_HEIGHT: f32 = 20.;
 const NOTICE_PADDING: f32 = 6.;
 const STATUS_TEXT_SIZE: f32 = 12.;
@@ -262,11 +264,12 @@ pub fn tab_button(
         id,
         foreground,
         palette.text,
-        transparent_black(),
         palette.hover,
+        palette.active,
         cx,
     )
-    .px(px(TEXT_BUTTON_PADDING))
+    .h(px(TAB_HEIGHT))
+    .px(px(TAB_PADDING))
     .selected(selected)
     .accessibility_label(label.clone())
     .child(div().text_base().child(label))
@@ -336,12 +339,14 @@ pub fn title_separator(cx: &App) -> Div {
 }
 
 pub fn status_note(text: impl Into<SharedString>, cx: &App) -> Div {
+    let text = text.into();
+
     h_flex()
         .gap(px(NOTE_GAP))
         .px(px(NOTICE_PADDING))
         .whitespace_nowrap()
         .child(Spinner::new().xsmall().color(cx.global::<Palette>().faint))
-        .child(text.into())
+        .child(div().child(text.clone()).test_text(text))
 }
 
 pub fn error_detail(text: impl Into<SharedString>, cx: &App) -> Div {

@@ -3,11 +3,15 @@ use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui_kit::SharedString;
+use gpui_kit::{
+    AnyView, App, AppContext as _, Empty, ParentElement as _, SharedString, Styled as _, Window,
+    base::TestTextExt as _, component::tooltip::Tooltip, div, px,
+};
 use rever_core::{Project, Review, State, Target};
 use rever_ui::PickerItem;
 
 const SHORT_SHA: usize = 7;
+const TOOLTIP_MAX_WIDTH: f32 = 480.;
 const BIDI_EMBEDDINGS: RangeInclusive<char> = '\u{202A}'..='\u{202E}';
 const BIDI_ISOLATES: RangeInclusive<char> = '\u{2066}'..='\u{2069}';
 
@@ -16,6 +20,27 @@ pub fn display_text(text: &str) -> SharedString {
         .filter(|c| !c.is_control() && !BIDI_EMBEDDINGS.contains(c) && !BIDI_ISOLATES.contains(c))
         .collect::<String>()
         .into()
+}
+
+pub fn text_tooltip(text: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    move |window, cx| {
+        // gpui shows a tooltip under an open menu; the menu has the focus by then
+        if window
+            .context_stack()
+            .iter()
+            .any(|context| context.contains("PopupMenu"))
+        {
+            return cx.new(|_| Empty).into();
+        }
+        let text = text.clone();
+        Tooltip::element(move |_, _| {
+            div()
+                .max_w(px(TOOLTIP_MAX_WIDTH))
+                .child(text.clone())
+                .test_text(text.clone())
+        })
+        .build(window, cx)
+    }
 }
 
 fn short(sha: &str) -> String {
@@ -27,6 +52,14 @@ fn item(label: &'static str) -> PickerItem {
         label: label.into(),
         detail: None,
         current: false,
+    }
+}
+
+// a branch stays the title while History narrows it; any other review is named by what it shows
+pub fn title_target(review: &Review) -> &Target {
+    match review.history {
+        Target::Branch { .. } => &review.history,
+        _ => &review.target,
     }
 }
 

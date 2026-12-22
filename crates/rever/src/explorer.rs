@@ -4,28 +4,47 @@ use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
     Styled as _, TestSupportExt as _, Window,
-    base::TestTextExt as _,
+    base::{TestTextExt as _, actions::Confirm},
     component::{
-        Icon, IconName, Sizable as _, h_flex,
+        Icon, IconName,
         list::ListItem,
         tree::{Tree, TreeState},
         v_flex,
     },
-    div, px,
+    div,
+    prelude::FluentBuilder as _,
+    px,
 };
 use rever_core::{FileStatus, Listing, Review, UiMsg};
 use rever_ui::{Palette, error_detail, menu, path_tree};
 
-use crate::sidebar::{
-    INDENT_BASE, INDENT_STEP, ROW_HEIGHT, SidebarEvent, copy_path_item, file_color,
+use crate::{
+    sidebar::{
+        INDENT_BASE, ROW_HEIGHT, SidebarEvent, TREE_ICON_SIZE, copy_path_item, file_color,
+        folder_icon, selected_file, tree_row,
+    },
+    targets::{display_text, text_tooltip},
 };
 
-const ROW_GAP: f32 = 6.;
 const FAILED_GAP: f32 = 4.;
 const FAILED_PADDING: f32 = 12.;
+const NOTE_PADDING: f32 = 8.;
+
+// drawn over an empty tree, which stays drawn so that it keeps the focus
+pub fn tree_note(text: &'static str, palette: &Palette) -> impl IntoElement + use<> {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .px(px(INDENT_BASE))
+        .py(px(NOTE_PADDING))
+        .text_color(palette.faint)
+        .child(text)
+        .test_text(text)
+}
 
 pub struct ExplorerView {
-    tree: Entity<TreeState>,
+    pub(crate) tree: Entity<TreeState>,
     review: Option<Arc<Review>>,
     changed: Rc<HashMap<Arc<str>, FileStatus>>,
     active: Option<SharedString>,
@@ -71,6 +90,12 @@ impl ExplorerView {
             (None, None) => true,
             _ => false,
         };
+        let opened = review.open_file.as_ref().is_some_and(|file| {
+            self.review
+                .as_ref()
+                .and_then(|old| old.open_file.as_ref())
+                .is_none_or(|old| old.path != file.path)
+        });
         self.review = Some(review.clone());
         if files_changed {
             self.changed = Rc::new(
@@ -88,13 +113,29 @@ impl ExplorerView {
             };
             self.tree.update(cx, |tree, cx| tree.set_items(items, cx));
         }
-        self.select_open(cx);
+        // a closed file keeps its row
+        if opened || !same_listing {
+            self.select_open(cx);
+        }
         cx.notify();
     }
 
     pub fn set_active(&mut self, path: Option<SharedString>, cx: &mut Context<Self>) {
         self.active = path;
-        self.select_open(cx);
+        // a jump reports its file before the open one has closed
+        self.select(self.active.clone(), cx);
+    }
+
+    fn open(&mut self, path: Arc<str>, cx: &mut Context<Self>) {
+        let Some(review) = &self.review else {
+            return;
+        };
+        let event = if self.changed.contains_key(&path) {
+            SidebarEvent::Jump(path)
+        } else {
+            SidebarEvent::Send(UiMsg::OpenFile(review.review_id, path))
+        };
+        cx.emit(event);
     }
 
     fn select_open(&mut self, cx: &mut Context<Self>) {
@@ -103,12 +144,17 @@ impl ExplorerView {
             .as_ref()
             .and_then(|review| review.open_file.as_ref())
             .map(|file| SharedString::from(file.path.to_string()));
-        let Some(target) = open.or_else(|| self.active.clone()) else {
+        self.select(open.or_else(|| self.active.clone()), cx);
+    }
+
+    fn select(&mut self, target: Option<SharedString>, cx: &mut Context<Self>) {
+        let Some(target) = target else {
             return;
         };
         self.tree.update(cx, |tree, cx| {
-            if let Some(index) = tree.index_of(&target) {
-                tree.set_selected_index(Some(index), cx);
+            let index = tree.index_of(&target);
+            tree.set_selected_index(index, cx);
+            if let Some(index) = index {
                 tree.scroll_to_item(index, ScrollStrategy::Nearest);
             }
         });
@@ -125,33 +171,32 @@ impl Render for ExplorerView {
 
         if let Listing::Failed(error) = &review.listing {
             let title = "Couldn't list the files";
+            let detail = display_text(error);
             return root
                 .child(
                     v_flex()
                         .gap(px(FAILED_GAP))
                         .p(px(FAILED_PADDING))
                         .child(div().text_color(palette.text).child(title).test_text(title))
-                        .child(error_detail(error.to_string(), cx).test_text(error.to_string())),
+                        .child(error_detail(detail.clone(), cx).test_text(detail)),
                 )
                 .test_support();
         }
 
         let view = cx.entity().downgrade();
         let changed = self.changed.clone();
-        let review_id = review.review_id;
         let menu_view = view.clone();
 
         let tree = Tree::new(&self.tree, move |_, entry, selected, _, _| {
             let item = entry.item();
             let path = item.id.clone();
-            let label = item.label.clone();
+            let label = display_text(&item.label);
             let row = ListItem::new(SharedString::from(format!("entry-{path}")))
                 .aria_selected(selected)
                 .h(px(ROW_HEIGHT))
                 .py_0()
-                .pl(px(INDENT_BASE + entry.depth() as f32 * INDENT_STEP))
-                .pr(px(INDENT_BASE))
-                .accessibility_label(path.clone());
+                .px_0()
+                .accessibility_label(display_text(&path));
             let name = |color: Hsla| {
                 div()
                     .min_w_0()
@@ -162,22 +207,9 @@ impl Render for ExplorerView {
             };
 
             if entry.is_folder() {
-                let chevron = if entry.is_expanded() {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                };
                 return row.child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .gap(px(ROW_GAP))
-                        .child(Icon::new(chevron).small().text_color(palette.faint))
-                        .child(
-                            Icon::new(IconName::Folder)
-                                .small()
-                                .text_color(palette.muted),
-                        )
+                    tree_row(&path, entry.depth(), &palette)
+                        .child(folder_icon(&path, entry.is_expanded(), &palette))
                         .child(name(palette.text)),
                 );
             }
@@ -188,19 +220,19 @@ impl Render for ExplorerView {
             let click_path: Arc<str> = Arc::from(&*path);
 
             row.on_click(move |_, _, cx| {
-                let event = if status.is_some() {
-                    SidebarEvent::Jump(click_path.clone())
-                } else {
-                    SidebarEvent::Send(UiMsg::OpenFile(review_id, click_path.clone()))
-                };
-                click_view.update(cx, |_, cx| cx.emit(event)).ok();
+                click_view
+                    .update(cx, |this, cx| this.open(click_path.clone(), cx))
+                    .ok();
             })
             .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .gap(px(ROW_GAP))
-                    .child(Icon::new(IconName::File).small().text_color(palette.muted))
+                tree_row(&path, entry.depth(), &palette)
+                    .id("file-tip")
+                    .tooltip(text_tooltip(display_text(&path)))
+                    .child(
+                        Icon::new(IconName::File)
+                            .size(px(TREE_ICON_SIZE))
+                            .text_color(palette.faint),
+                    )
                     .child(name(color)),
             )
         })
@@ -212,6 +244,15 @@ impl Render for ExplorerView {
             menu(popup).item(copy_path_item(menu_view.clone(), path))
         });
 
-        root.child(tree).test_support()
+        let no_files = ready(&review.listing).is_some_and(|paths| paths.is_empty());
+        root.relative()
+            .capture_action(cx.listener(|this, _: &Confirm, window, cx| {
+                if let Some(path) = selected_file(&this.tree, window, cx) {
+                    this.open(path, cx);
+                }
+            }))
+            .child(tree)
+            .when(no_files, |root| root.child(tree_note("No files", &palette)))
+            .test_support()
     }
 }

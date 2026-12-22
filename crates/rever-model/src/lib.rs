@@ -231,6 +231,7 @@ pub struct SettingSpec {
     pub key: SettingKey,
     pub page: Page,
     pub label: &'static str,
+    pub description: &'static str,
     pub project: bool,
     pub control: Control,
 }
@@ -240,6 +241,7 @@ pub const REGISTRY: [SettingSpec; 9] = [
         key: SettingKey::Theme,
         page: Page::Appearance,
         label: "Theme",
+        description: "Dark or light colors for the whole app.",
         project: false,
         control: Control::Choice(&[
             ("Dark", Setting::Theme(Theme::Dark)),
@@ -250,6 +252,7 @@ pub const REGISTRY: [SettingSpec; 9] = [
         key: SettingKey::UiFontSize,
         page: Page::Appearance,
         label: "UI font size",
+        description: "Text size for menus, tabs and panels.",
         project: false,
         control: Control::Number {
             min: MIN_FONT_SIZE,
@@ -261,6 +264,7 @@ pub const REGISTRY: [SettingSpec; 9] = [
         key: SettingKey::CodeFontSize,
         page: Page::Appearance,
         label: "Code font size",
+        description: "Text size for code in the diff and the file view.",
         project: false,
         control: Control::Number {
             min: MIN_FONT_SIZE,
@@ -272,6 +276,7 @@ pub const REGISTRY: [SettingSpec; 9] = [
         key: SettingKey::StatusBar,
         page: Page::Appearance,
         label: "Status bar",
+        description: "Shows the bar at the bottom of the window.",
         project: false,
         control: Control::Toggle(Setting::StatusBar),
     },
@@ -279,6 +284,7 @@ pub const REGISTRY: [SettingSpec; 9] = [
         key: SettingKey::DiffView,
         page: Page::Diff,
         label: "Diff view",
+        description: "Shows changes in one column or side by side.",
         project: true,
         control: Control::Choice(&[
             ("Unified", Setting::DiffView(DiffView::Unified)),
@@ -289,6 +295,7 @@ pub const REGISTRY: [SettingSpec; 9] = [
         key: SettingKey::HideWhitespace,
         page: Page::Diff,
         label: "Hide whitespace changes",
+        description: "Leaves out changes that only touch whitespace.",
         project: true,
         control: Control::Toggle(Setting::HideWhitespace),
     },
@@ -296,6 +303,7 @@ pub const REGISTRY: [SettingSpec; 9] = [
         key: SettingKey::ContextLines,
         page: Page::Diff,
         label: "Context lines",
+        description: "Unchanged lines shown around each change.",
         project: true,
         control: Control::Number {
             min: MIN_CONTEXT_LINES,
@@ -307,6 +315,7 @@ pub const REGISTRY: [SettingSpec; 9] = [
         key: SettingKey::CollapseGenerated,
         page: Page::Diff,
         label: "Collapse generated files",
+        description: "Files marked generated in .gitattributes start collapsed.",
         project: true,
         control: Control::Toggle(Setting::CollapseGenerated),
     },
@@ -314,6 +323,7 @@ pub const REGISTRY: [SettingSpec; 9] = [
         key: SettingKey::SingleKeyShortcuts,
         page: Page::Diff,
         label: "Single-key shortcuts",
+        description: "Single keys such as v, u and ? run commands.",
         project: false,
         control: Control::Toggle(Setting::SingleKeyShortcuts),
     },
