@@ -8,6 +8,7 @@ use gpui_kit::{
 };
 
 use crate::keys::keycap;
+use crate::rem_scope::kit_rem;
 use crate::theme::Palette;
 
 const TOP: f32 = 48.;
@@ -28,6 +29,8 @@ const NOTE_PADDING_Y: f32 = 8.;
 const KEYS_PADDING: f32 = 24.;
 const KEYS_TEXT_SIZE: f32 = 12.;
 const SCROLLBAR_SPACE: f32 = 8.;
+// the kit's py_1p5 around a row
+const ITEM_PADDING_REMS: f32 = 0.375;
 
 pub fn palette(state: &Entity<CommandState>, window: &Window) -> Command {
     Command::new(state)
@@ -73,7 +76,7 @@ pub fn palette_footer(command: Command, action: &'static str) -> Command {
 }
 
 pub fn palette_layer(
-    palette: Command,
+    palette: impl IntoElement,
     on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> impl IntoElement {
@@ -159,6 +162,8 @@ pub fn disabled_option_row(
 
 pub fn shortcut_row(label: impl Into<SharedString>, keys: SharedString, cx: &App) -> Div {
     let colors = cx.global::<Palette>();
+    // the list is drawn at the kit's rem for its headings; the row gives back the extra padding
+    let extra = (kit_rem(cx) - cx.theme().font_size) * ITEM_PADDING_REMS;
     row(
         label.into(),
         Some(keys),
@@ -167,6 +172,7 @@ pub fn shortcut_row(label: impl Into<SharedString>, keys: SharedString, cx: &App
         colors.faint,
         cx,
     )
+    .my(-extra)
     .pr(px(SCROLLBAR_SPACE))
 }
 
@@ -188,7 +194,7 @@ fn row(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_base()
+                .text_size(cx.theme().font_size)
                 .text_color(label_color)
                 .child(label),
         )

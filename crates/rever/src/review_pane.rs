@@ -28,27 +28,27 @@ use gpui_kit::{
     },
     div, point,
     prelude::FluentBuilder as _,
-    px, rems,
+    px,
 };
 use rever_core::{
     Anchor, DiffView, Draft, DraftId, DraftInput, FileDiff, Review, ReviewId, Settings, Stored,
     UiMsg, is_viewed, starts_collapsed,
 };
 use rever_ui::{
-    MENU_ROW_HEIGHT, Palette, disabled_option_row, icon_button, key_text, menu, menu_entry,
-    option_row, panel_head, segment_button, segment_group,
+    MENU_ROW_HEIGHT, Palette, disabled_option_row, hint, icon_button, key_text, kit_rem, menu,
+    menu_entry, option_row, panel_head, rem_scope, segment_button, segment_group,
 };
 use tracing::{info, warn};
 
 use crate::{
-    commands::TOOLTIP_CONTEXT,
     comment_view::{composer_block, draft_block},
     drafts::{
         HUNK_CONTEXT, Place, PlacedDraft, can_comment, pick, pick_new, place_drafts, restore_input,
         suggestion,
     },
+    file_view::code_size,
     nav::{NavLine, is_stop, nav_lines},
-    targets::display_text,
+    targets::{display_text, text_tooltip},
     workspace::{MarkViewedAndNext, ToggleDiffMode, ToggleWhitespace},
 };
 
@@ -68,7 +68,6 @@ const EDGE_SLACK: f32 = 1.5;
 const HEADER_ROWS: usize = 2;
 const MARGIN_ROWS: usize = 2;
 // the kit's row height, which it keeps private
-const ROW_FONT_BASE: f32 = 16.;
 const ROW_HEIGHT_RATIO: f32 = 1.6;
 const COMPOSER_MIN_ROWS: usize = 3;
 const COMPOSER_MAX_ROWS: usize = 12;
@@ -177,6 +176,8 @@ struct Top {
 struct Drawn {
     top: Cell<Option<Top>>,
     header_bottom: Cell<Pixels>,
+    // `header_bottom` as the last frame left it, for a press to read
+    top_header_bottom: Cell<Pixels>,
     bar: Cell<Option<Bounds<Pixels>>>,
     bar_in_view: Cell<bool>,
 }
@@ -1041,7 +1042,10 @@ impl ReviewPane {
     }
 
     fn press(&mut self, at: Point<Pixels>) {
-        self.pressing = self.pointed.clone().map(|line| Press {
+        // the pinned header leaves the line under it hovered
+        let on_header = at.y < self.drawn.top_header_bottom.get();
+        let line = self.pointed.clone().filter(|_| !on_header);
+        self.pressing = line.map(|line| Press {
             at,
             from: line.clone(),
             to: line,
@@ -1065,7 +1069,10 @@ impl ReviewPane {
         self.marked = Some((from, press.to.clone()));
 
         let diff = self.diff.read(cx);
-        if diff.selected_lines().is_none() && !diff.selected_text(cx).is_empty() {
+        // a double click or a drag outside the lines leaves `pointed` stale
+        if diff.selected_lines().is_none()
+            && (self.hovered.is_some() || !diff.selected_text(cx).is_empty())
+        {
             self.set_cursor(press.to, cx);
         }
     }
@@ -1733,19 +1740,19 @@ impl Render for ReviewPane {
                 }
             })
         };
-        let unified = segment("unified", "Unified", DiffMode::Unified).tooltip_with_action(
+        let unified = segment("unified", "Unified", DiffMode::Unified).tooltip(hint(
             "Unified",
             &ToggleDiffMode,
-            Some(TOOLTIP_CONTEXT),
-        );
+            cx,
+        ));
         let split = segment("split", "Split", DiffMode::Split);
         let split = if self.asked == DiffMode::Split && mode == DiffMode::Unified {
             split.tooltip("Split needs a wider pane")
         } else {
-            split.tooltip_with_action("Split", &ToggleDiffMode, Some(TOOLTIP_CONTEXT))
+            split.tooltip(hint("Split", &ToggleDiffMode, cx))
         };
         let toolbar = panel_head(cx)
-            .pl(rems(TOOLBAR_LEFT))
+            .pl(kit_rem(cx) * TOOLBAR_LEFT)
             .child(count(format!("+{}", self.totals.0), palette.add))
             .child(count(format!("−{}", self.totals.1), palette.error))
             .child(div().flex_1())
@@ -1907,9 +1914,7 @@ impl Render for ReviewPane {
         let visible_rows = self.visible_rows.clone();
         let measure = canvas(
             move |bounds, window, cx| {
-                let row_height = window.rem_size()
-                    * (f32::from(cx.theme().mono_font_size) / ROW_FONT_BASE)
-                    * ROW_HEIGHT_RATIO;
+                let row_height = code_size(cx) * ROW_HEIGHT_RATIO;
                 visible_rows.set((bounds.size.height / row_height).floor() as usize);
                 if width.replace(bounds.size.width) != bounds.size.width {
                     let pane = pane.clone();
@@ -1919,6 +1924,7 @@ impl Render for ReviewPane {
                 }
                 // prepainted after the diff, so `drawn` holds this frame's header and bar
                 let header_bottom = drawn.header_bottom.take();
+                drawn.top_header_bottom.set(header_bottom);
                 let in_view = drawn.bar.take().is_some_and(|bar| {
                     bar.top() >= header_bottom - px(EDGE_SLACK)
                         && bar.bottom() <= bounds.bottom() + px(EDGE_SLACK)
@@ -1949,6 +1955,8 @@ impl Render for ReviewPane {
             |_, _, _, _| {},
         )
         .absolute()
+        .top_0()
+        .left_0()
         .size_full();
 
         let state = self.diff.clone();
@@ -1963,7 +1971,7 @@ impl Render for ReviewPane {
             .min_h_0()
             .relative()
             .mt(px(-LINE_WIDTH))
-            .child(diff)
+            .child(rem_scope(kit_rem(cx), diff))
             .child(measure)
             .children(away)
             // the toolbar's line, drawn over the diff so a pinned header's top border can't double it
@@ -2197,11 +2205,15 @@ fn header(
     let path: &str = &file_path;
     let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
     let mut dir = dir.to_string();
+    let mut tip = path.to_string();
     if file.status() == DiffFileStatus::Renamed
         && let Some(original) = file.original_path()
     {
         dir = format!("{dir} ← {original}");
+        tip = format!("{path} ← {original}");
     }
+    let tip = display_text(&tip);
+    let text_size = cx.theme().font_size;
 
     let (name, dir) = (display_text(name), display_text(&dir));
 
@@ -2212,10 +2224,10 @@ fn header(
     };
     let top_path = file_path.clone();
     let at_top = canvas(
-        move |bounds, window, _| {
+        move |bounds, window, cx| {
             let clip = window.content_mask().bounds;
             // the kit pads its header bar, and clips only the pinned copy to the bar
-            let padding = window.rem_size() / 2.;
+            let padding = kit_rem(cx) / 2.;
             if bounds.top() > clip.top() + padding {
                 return;
             }
@@ -2249,7 +2261,7 @@ fn header(
     )
     .toggled(viewed)
     .accessibility_label("Viewed")
-    .tooltip_with_action(label, &MarkViewedAndNext, Some(TOOLTIP_CONTEXT))
+    .tooltip(hint(label, &MarkViewedAndNext, cx))
     .when(viewed, |button| button.text_color(palette.add))
     .on_click(move |_, _, cx| {
         cx.stop_propagation();
@@ -2265,7 +2277,7 @@ fn header(
     };
     let click_pane = pane.clone();
     let click_path = file_path.clone();
-    h_flex()
+    let row = h_flex()
         .id(SharedString::from(format!("header-{file_path}")))
         .w_full()
         .min_w_0()
@@ -2273,11 +2285,14 @@ fn header(
         .gap(px(HEADER_GAP))
         .child(
             div()
+                .id("name-tip")
+                .tooltip(text_tooltip(tip.clone()))
                 .relative()
                 .min_w_0()
                 .child(
                     div()
                         .truncate()
+                        .text_size(text_size)
                         .text_color(palette.text)
                         .child(name.clone())
                         .test_text(name),
@@ -2297,9 +2312,12 @@ fn header(
         // basis 0: the folder gets only the space the name leaves
         .child(
             div()
+                .id("dir-tip")
+                .tooltip(text_tooltip(tip))
                 .flex_1()
                 .min_w_0()
                 .truncate()
+                .text_size(text_size)
                 .text_color(palette.faint)
                 .child(dir.clone())
                 .test_text(dir),
@@ -2384,8 +2402,10 @@ fn header(
                 .separator()
                 .item(open)
                 .item(copy)
-        })
-        .into_any_element()
+        });
+
+    // the UI font's rem, for the context menu built in here
+    rem_scope(text_size, row).into_any_element()
 }
 
 // split view puts the nth added line of a changed run beside the nth removed one

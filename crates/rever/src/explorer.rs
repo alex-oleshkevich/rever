@@ -236,7 +236,9 @@ impl Render for ExplorerView {
                     tree_row(&path, entry.depth(), &palette)
                         .child(folder_icon(&path, entry.is_expanded(), &palette))
                         .child(name(palette.text))
-                        .when(focused_row, |row| row.child(focus_border(&palette))),
+                        .when(focused_row, |row| row.child(focus_border(&palette)))
+                        .id("folder-tip")
+                        .tooltip(text_tooltip(display_text(&path))),
                 );
             }
 

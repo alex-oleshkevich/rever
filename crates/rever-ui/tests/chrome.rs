@@ -1,12 +1,13 @@
 use gpui_kit::component::theme::ThemeMode;
-use gpui_kit::test::{TestQueryExt, TestWindowExt};
+use gpui_kit::test::{TestQueryExt, TestSupportExt, TestWindowExt};
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, Context, Decorations, IntoElement, ParentElement, Pixels,
-    Render, Styled, TestAppContext, Tiling, Window, WindowHandle, div, px, size,
+    AnyElement, App, AppContext, Bounds, Context, Decorations, InteractiveElement, IntoElement,
+    KeyBinding, ParentElement, Pixels, Render, Styled, TestAppContext, Tiling, Window,
+    WindowHandle, div, px, rems, size,
 };
 use rever_ui::{
-    Metrics, Palette, apply_theme, muted_picker, notice_button, outline_button, picker,
-    segment_button, segment_group, start_row, window_controls,
+    Metrics, Palette, apply_theme, hint, keycaps, kit_rem, muted_picker, notice_button,
+    outline_button, picker, rem_scope, segment_button, segment_group, start_row, window_controls,
 };
 
 const METRICS: Metrics = Metrics {
@@ -35,6 +36,10 @@ const NOTICE_HEIGHT: f32 = 20.;
 const START_ROW_HEIGHT: f32 = 32.;
 const CONTROL_SIZE: f32 = 22.;
 const CONTROL_GAP: f32 = 8.;
+const KEYCAP_HEIGHT: f32 = 21.;
+const SCOPED_REM: f32 = 20.;
+const SCOPED_BOX_HEIGHT: f32 = 40.;
+const KIT_REM_AT_14: f32 = 16.;
 
 type Content = fn(&mut Window, &mut App) -> AnyElement;
 
@@ -223,5 +228,84 @@ fn window_controls_are_round_buttons_on_linux(cx: &mut TestAppContext) {
     assert!(
         (second_gap - CONTROL_GAP).abs() <= TOLERANCE,
         "{second_gap} px"
+    );
+}
+
+fn keys_row(_: &mut Window, cx: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .child(div().id("keys").test_support().child(keycaps("Ctrl+O", cx)))
+        .into_any_element()
+}
+
+fn scoped(_: &mut Window, _: &mut App) -> AnyElement {
+    rem_scope(px(SCOPED_REM), div().id("box").test_support().h(rems(2.))).into_any_element()
+}
+
+gpui_kit::actions!(test_hint, [MarkViewed, Unbound]);
+
+// Readable text, AC 9
+// GIVEN "v" is bound to MarkViewed and Unbound has no binding
+// WHEN hint is asked for "Mark as viewed" with MarkViewed
+// THEN it is "Mark as viewed (V)"
+// WHEN hint is asked for "Mark as viewed" with Unbound
+// THEN it is "Mark as viewed"
+#[gpui_kit::test]
+fn hint_adds_the_key_when_there_is_one(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.bind_keys([KeyBinding::new("v", MarkViewed, None)]);
+
+        assert_eq!(
+            hint("Mark as viewed", &MarkViewed, cx),
+            "Mark as viewed (V)"
+        );
+        assert_eq!(hint("Mark as viewed", &Unbound, cx), "Mark as viewed");
+    });
+}
+
+// Readable text, AC 11
+// GIVEN a keycap row "Ctrl+O"
+// WHEN it is drawn at UI font 14
+// THEN the keycap row is 21 px high
+#[gpui_kit::test]
+async fn a_keycap_is_21_px_high(cx: &mut TestAppContext) {
+    let window = open(cx, keys_row);
+
+    let keys = read(cx, window, |window| window.find("keys").bounds());
+
+    assert!(
+        (height(keys) - KEYCAP_HEIGHT).abs() <= TOLERANCE,
+        "{keys:?}"
+    );
+}
+
+// Readable text, New (kit_rem)
+// GIVEN the dark theme at UI font 14
+// WHEN kit_rem is asked
+// THEN it is 16 px
+#[gpui_kit::test]
+async fn kit_rem_is_16_over_14_of_the_ui_font(cx: &mut TestAppContext) {
+    open(cx, controls);
+
+    let rem = cx.update(|cx| f32::from(kit_rem(cx)));
+
+    assert!((rem - KIT_REM_AT_14).abs() <= 0.01, "{rem} px");
+}
+
+// Readable text, New (rem_scope)
+// GIVEN a box of 2 rems in rem_scope with rem 20 px
+// WHEN it is drawn
+// THEN the box is 40 px high
+#[gpui_kit::test]
+async fn rem_scope_draws_its_child_with_its_rem(cx: &mut TestAppContext) {
+    let window = open(cx, scoped);
+
+    let boxed = read(cx, window, |window| window.find("box").bounds());
+
+    assert!(
+        (height(boxed) - SCOPED_BOX_HEIGHT).abs() <= TOLERANCE,
+        "{boxed:?}"
     );
 }

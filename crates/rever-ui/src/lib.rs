@@ -3,6 +3,7 @@ mod keys;
 mod menu;
 mod palette;
 mod picker;
+mod rem_scope;
 mod theme;
 mod tree;
 mod workbench;
@@ -18,13 +19,14 @@ pub use chrome::{
     outline_button, panel_head, panel_title, picker, primary_button, segment_button, segment_group,
     start_row, status_bar, status_note, tab_button, text_button, title_bar, window_controls,
 };
-pub use keys::{key_text, keycaps};
+pub use keys::{hint, key_text, keycaps};
 pub use menu::{MENU_ROW_HEIGHT, menu, menu_entry, menu_entry_with_disabled};
 pub use palette::{
     command_row, disabled_option_row, file_row, option_row, palette, palette_footer, palette_layer,
     shortcut_row,
 };
 pub use picker::{PickerItem, PickerPicked, PickerState, picker_popover, popover_frame};
+pub use rem_scope::{KIT_REM_SCALE, kit_rem, rem_scope};
 pub use theme::{Palette, apply_theme, first_installed, set_fonts};
 pub use tree::path_tree;
 pub use workbench::{Panel, Panels, PanelsChanged, Side, WorkbenchState, workbench};

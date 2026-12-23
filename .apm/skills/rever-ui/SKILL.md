@@ -71,6 +71,11 @@ tree rows 26, menu rows 24, palette rows 33 with a footer naming the Enter actio
 14 px, code 13 px on 22 px rows, commit rows 30. A color or size change goes to both rever and
 rest-client. Where a gpui-kit component fixes a size, the kit's size wins (the palette input).
 
+No text under 12 px at the default UI font; names and labels at 14. The kit sizes its text in rems
+and our rem is the UI font, so its `text_xs` is 10.5 px and `text_sm` 12.25: draw such a part in
+`rem_scope(kit_rem(cx), ..)`. A tooltip names its key with `hint(label, action, cx)`, and text that
+can be cut has a tooltip with the whole text (`text_tooltip`).
+
 ## Behavior decided so far
 
 - **A control never silently does nothing.** Split in a pane narrower than its minimum (760 px in

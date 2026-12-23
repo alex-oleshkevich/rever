@@ -342,7 +342,13 @@ pub fn notice_button(
         .h(px(NOTICE_HEIGHT))
         .px(px(NOTICE_PADDING))
         .accessibility_label(label.clone())
-        .child(div().text_size(px(STATUS_TEXT_SIZE)).child(label))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(STATUS_TEXT_SIZE))
+                .child(label),
+        )
 }
 
 pub fn tab_button(

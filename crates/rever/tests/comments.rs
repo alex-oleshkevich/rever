@@ -6,7 +6,8 @@ use gpui_kit::component::input::TextareaState;
 use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Bounds, ClipboardItem, ElementId, Entity, Focusable as _,
-    MouseButton, Pixels, Point, TestAppContext, WindowBounds, WindowOptions, point, px, size,
+    MouseButton, Pixels, Point, ScrollDelta, TestAppContext, WindowBounds, WindowOptions, point,
+    px, size,
 };
 use rever::drafts::{Place, place_drafts};
 use rever::review_pane::{Cursor, PaneEvent, ReviewPane};
@@ -42,6 +43,9 @@ const DRAG_MOVES: u8 = 4;
 const PRESS_X: f32 = 1.;
 const INSIDE_X: f32 = 9.;
 const RELEASE_X: f32 = 25.;
+const ABOVE_BUTTON: f32 = 30.;
+const PIN_SCROLL: f32 = 300.;
+const HEADER_DRAG: f32 = 40.;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Note {
@@ -1556,6 +1560,96 @@ async fn a_click_after_a_drag_drops_the_marked_lines(cx: &mut TestAppContext) {
     harness.keys(cx, "secondary-enter");
 
     assert_eq!(harness.events(), vec![save_lines(7, 7, "+line 7")]);
+}
+
+// Readable text, AC 19
+// GIVEN src/a.rs with 12 added lines, the cursor on new 1 and nothing selected
+// WHEN the code of new 3 is clicked
+// THEN the cursor is on new 3
+// WHEN c
+// THEN the comment is on new 3
+#[gpui_kit::test]
+async fn a_click_on_the_code_moves_the_cursor(cx: &mut TestAppContext) {
+    let review = review(1, vec![added("src/a.rs", DRAG_LINES)]);
+    let harness = shown(cx, &review, &Settings::default()).await;
+    let code = harness.code_point(cx, 3, INSIDE_X);
+
+    harness.press_at(cx, code, MouseButton::Left);
+
+    let clicked = Cursor::Line(DiffLinePosition::new("src/a.rs", DiffSide::Modified, 3));
+    assert_eq!(harness.cursor(cx), Some(clicked));
+
+    harness.comment(cx, false);
+    harness.input(cx, "x");
+    harness.keys(cx, "secondary-enter");
+
+    assert_eq!(harness.events(), vec![save_lines(3, 3, "+line 3")]);
+}
+
+// Readable text, AC 20
+// GIVEN src/a.rs with 12 added lines, a composer with "a word" on new 2
+// WHEN the pointer crosses new 5 and then drags over the composer's text
+// THEN the cursor is still on new 2
+#[gpui_kit::test]
+async fn a_drag_in_the_composer_leaves_the_cursor(cx: &mut TestAppContext) {
+    let review = review(1, vec![added("src/a.rs", DRAG_LINES)]);
+    let harness = shown(cx, &review, &Settings::default()).await;
+    harness.click(cx, &new_line(2));
+    harness.comment(cx, false);
+    harness.input(cx, "a word");
+    harness.settle(cx);
+    harness.hover(cx, &new_line(5));
+
+    let button = harness.bounds(cx, "add-comment");
+    let from = point(
+        button.left() + px(INSIDE_X),
+        button.top() - px(ABOVE_BUTTON),
+    );
+    harness.drag(cx, from, point(from.x + px(RELEASE_X), from.y));
+
+    assert_eq!(harness.cursor(cx), cursor_at(DiffSide::Modified, 2));
+    assert!(harness.composer(cx).is_some());
+}
+
+// Readable text, AC 21
+// GIVEN src/a.rs with 200 added lines, the cursor on new 1, scrolled so that the header is pinned
+// WHEN the pointer is dragged 40 px down from the file's name in that header
+// THEN the cursor is still on new 1
+#[gpui_kit::test]
+async fn a_drag_from_the_pinned_header_leaves_the_cursor(cx: &mut TestAppContext) {
+    let review = review(1, vec![added("src/a.rs", BIG_LINES)]);
+    let harness = shown(cx, &review, &Settings::default()).await;
+    harness.click(cx, &new_line(1));
+    cx.update_window(harness.window, |_, window, cx| {
+        let down = ScrollDelta::Pixels(point(px(0.), px(-PIN_SCROLL)));
+        window.scroll("review-body", down, cx);
+    })
+    .unwrap();
+    harness.settle(cx);
+
+    let name = harness.bounds(cx, "header-src/a.rs");
+    let from = point(name.left() + px(INSIDE_X), name.center().y);
+    harness.drag(cx, from, point(from.x, from.y + px(HEADER_DRAG)));
+
+    assert_eq!(harness.cursor(cx), cursor_at(DiffSide::Modified, 1));
+}
+
+// Readable text, AC 22
+// GIVEN src/a.rs
+// WHEN a line, then the file header is right-clicked
+// THEN "Copy" and "Copy path" are rows of the same height
+#[gpui_kit::test]
+async fn the_header_menu_has_the_rows_of_the_line_menu(cx: &mut TestAppContext) {
+    let harness = shown(cx, &review(1, vec![p()]), &Settings::default()).await;
+
+    harness.right_click(cx, &new_line(2));
+    let line = harness.label_bounds(cx, "Copy").size.height;
+    harness.keys(cx, "escape");
+    harness.settle(cx);
+    harness.right_click_header(cx, "header-src/a.rs");
+    let header = harness.label_bounds(cx, "Copy path").size.height;
+
+    assert_eq!(header, line);
 }
 
 // AC 90

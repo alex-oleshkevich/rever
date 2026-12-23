@@ -16,7 +16,7 @@ use rever_core::{
     Core, CoreConfig, DiffView, Load, ProjectLoad, Setting, Settings, Source, State, UiMsg,
 };
 use rever_testkit::{FixtureRepo, repo_with_changes};
-use rever_ui::Metrics;
+use rever_ui::{Metrics, kit_rem};
 use tempfile::TempDir;
 
 const TIMEOUT_SECS: u64 = 10;
@@ -567,6 +567,7 @@ fn settings_keys_bound(cx: &mut TestAppContext) {
 // THEN cx.theme().font_size * mono_font_size / 16 is 13 px within 0.01
 // WHEN apply_settings runs with ui_font_size 16 and code_font_size 15
 // THEN cx.theme().font_size * mono_font_size / 16 is 15 px within 0.01
+// Superseded 2026-12-23 (rever-diw): the kit draws with kit_rem, 16/14 of the UI font, so the size is kit_rem * mono_font_size / 16
 #[gpui_kit::test]
 fn apply_settings_sets_the_diff_code_size(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -583,7 +584,7 @@ fn apply_settings_sets_the_diff_code_size(cx: &mut TestAppContext) {
         apply_settings(&settings, cx);
 
         let theme = gpui_kit::component::theme::ActiveTheme::theme(cx);
-        let size = f32::from(theme.font_size) * f32::from(theme.mono_font_size) / 16.;
+        let size = f32::from(kit_rem(cx)) * f32::from(theme.mono_font_size) / 16.;
         assert!((size - 13.).abs() < 0.01);
     });
 
@@ -596,7 +597,7 @@ fn apply_settings_sets_the_diff_code_size(cx: &mut TestAppContext) {
         apply_settings(&settings, cx);
 
         let theme = gpui_kit::component::theme::ActiveTheme::theme(cx);
-        let size = f32::from(theme.font_size) * f32::from(theme.mono_font_size) / 16.;
+        let size = f32::from(kit_rem(cx)) * f32::from(theme.mono_font_size) / 16.;
         assert!((size - 15.).abs() < 0.01);
     });
 }

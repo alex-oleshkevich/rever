@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, Styled as _,
-    TestSupportExt as _, Window,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     base::TestTextExt as _,
     component::{
         ActiveTheme as _, IconName,
@@ -11,17 +11,19 @@ use gpui_kit::{
         menu::ContextMenuExt as _,
         v_flex,
     },
-    div, px, rems,
+    div, px,
 };
 use rever_core::{FileLoad, FileText, OpenFile, ReviewId, UiMsg};
 use rever_ui::{
-    Palette, empty_state, failed_state, icon_button, menu, menu_entry, menu_entry_with_disabled,
-    panel_head,
+    Palette, empty_state, failed_state, hint, icon_button, kit_rem, menu, menu_entry,
+    menu_entry_with_disabled, panel_head,
 };
 
 use crate::{
-    commands::TOOLTIP_CONTEXT, review_pane::OpenInEditor, sidebar::SidebarEvent,
-    targets::display_text, workspace::CloseFile,
+    review_pane::OpenInEditor,
+    sidebar::SidebarEvent,
+    targets::{display_text, text_tooltip},
+    workspace::CloseFile,
 };
 
 const HEAD_GAP: f32 = 8.;
@@ -93,6 +95,11 @@ impl FileView {
     }
 }
 
+// the code size the diff draws with, for code outside it
+pub fn code_size(cx: &App) -> Pixels {
+    kit_rem(cx) * (f32::from(cx.theme().mono_font_size) / REM_BASE)
+}
+
 impl Render for FileView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = *cx.global::<Palette>();
@@ -105,7 +112,7 @@ impl Render for FileView {
         let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
         let view = cx.entity().downgrade();
         let close = icon_button("close-file", IconName::Close, false, cx)
-            .tooltip_with_action("Close", &CloseFile, Some(TOOLTIP_CONTEXT))
+            .tooltip(hint("Close", &CloseFile, cx))
             .accessibility_label("Close file")
             .on_click(move |_, _, cx| {
                 view.update(cx, |_, cx| {
@@ -114,10 +121,12 @@ impl Render for FileView {
                 .ok();
             });
         let head = panel_head(cx)
-            .pl(rems(HEAD_LEFT))
+            .pl(kit_rem(cx) * HEAD_LEFT)
             .gap(px(HEAD_GAP))
             .child(
                 div()
+                    .id("name-tip")
+                    .tooltip(text_tooltip(path.clone()))
                     .flex_none()
                     .whitespace_nowrap()
                     .text_color(palette.text)
@@ -126,6 +135,8 @@ impl Render for FileView {
             )
             .child(
                 div()
+                    .id("dir-tip")
+                    .tooltip(text_tooltip(path.clone()))
                     .min_w_0()
                     .truncate()
                     .text_color(palette.faint)
@@ -140,8 +151,7 @@ impl Render for FileView {
             FileLoad::Ready(FileText::Text(_)) => {
                 let editor = self.editor.clone();
                 let pressed = self.editor.clone();
-                // the diff's code size: rem times the theme's mono size over 16
-                let code_size = rems(f32::from(cx.theme().mono_font_size) / REM_BASE);
+                let code_size = code_size(cx);
                 div()
                     .flex_1()
                     .min_h_0()

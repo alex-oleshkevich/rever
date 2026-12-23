@@ -1,7 +1,5 @@
-use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::ShowContextMenu;
-use gpui_kit::{Action, AnyWindowHandle, App, AppContext as _, TestAppContext};
-use rever::commands::TOOLTIP_CONTEXT;
+use gpui_kit::{Action, App, TestAppContext};
 use rever::keymap::bind;
 use rever::review_pane::{
     AddComment, CancelComment, Comment, NextChange, NextFile, NextLine, NextThread, OpenInEditor,
@@ -40,13 +38,6 @@ fn start(cx: &mut TestAppContext) {
         gpui_kit::init(cx);
         bind_keys(cx);
     });
-}
-
-fn tooltip_bound(cx: &mut TestAppContext, window: AnyWindowHandle, action: &dyn Action) -> bool {
-    cx.update_window(window, |_, window, _| {
-        Kbd::binding_for_action(action, Some(TOOLTIP_CONTEXT), window).is_some()
-    })
-    .unwrap()
 }
 
 // GIVEN gpui_kit is initialized
@@ -316,11 +307,10 @@ fn navigation_keys_are_bound(cx: &mut TestAppContext) {
 // WHEN the user entry ("Workspace", "x", "rever::ToggleDiffMode") is bound
 // THEN each still gives Some
 // AND key_text(&ToggleDiffMode) is Some("X")
+// Superseded 2026-12-23 (rever-diw): the tooltips ask key_text, so each check does too
 #[gpui_kit::test]
 fn tooltip_keys_follow_the_user_bindings(cx: &mut TestAppContext) {
     start(cx);
-    cx.add_empty_window();
-    let window = cx.windows()[0];
     let tooltip_actions: [&dyn Action; 6] = [
         &ToggleSidebar,
         &ToggleAssistant,
@@ -330,11 +320,7 @@ fn tooltip_keys_follow_the_user_bindings(cx: &mut TestAppContext) {
         &MarkViewedAndNext,
     ];
 
-    assert!(
-        tooltip_actions
-            .iter()
-            .all(|action| tooltip_bound(cx, window, *action))
-    );
+    cx.update(|cx| assert!(tooltip_actions.iter().all(|a| text(*a, cx).is_some())));
 
     cx.update(|cx| {
         let user = [binding("Workspace", "x", "rever::ToggleDiffMode")];
@@ -343,9 +329,5 @@ fn tooltip_keys_follow_the_user_bindings(cx: &mut TestAppContext) {
 
         assert_eq!(text(&ToggleDiffMode, cx), Some("X".into()));
     });
-    assert!(
-        tooltip_actions
-            .iter()
-            .all(|action| tooltip_bound(cx, window, *action))
-    );
+    cx.update(|cx| assert!(tooltip_actions.iter().all(|a| text(*a, cx).is_some())));
 }

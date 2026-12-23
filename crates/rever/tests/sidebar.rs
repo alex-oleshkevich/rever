@@ -1121,6 +1121,7 @@ async fn jumping_to_a_hidden_viewed_file_unhides_it(cx: &mut TestAppContext) {
 // (description "Close  Esc", label "Close file")
 // AND the texts "b" and "b2" are shown
 // Superseded 2026-12-23 (E27, Changed): the description is "Close" and the key is a key text
+// Superseded 2026-12-23 (rever-diw): the tooltip names the key, "Close (Esc)"
 #[gpui_kit::test]
 async fn an_unchanged_entry_opens_the_file_view(cx: &mut TestAppContext) {
     let fixture = sidebar_repo();
@@ -1143,8 +1144,40 @@ async fn an_unchanged_entry_opens_the_file_view(cx: &mut TestAppContext) {
     assert!(has_text(cx, env.window, "src"));
     assert_eq!(
         close,
-        (Some("Close".to_string()), Some("Close file".to_string()))
+        (
+            Some("Close (Esc)".to_string()),
+            Some("Close file".to_string())
+        )
     );
+}
+
+// Readable text, AC 14 (file view)
+// GIVEN src/b.rs open in the file view
+// WHEN its name "b.rs", then its folder "src" in the head is hovered
+// THEN a tooltip shows "src/b.rs"
+#[gpui_kit::test]
+async fn the_file_view_head_tells_the_whole_path(cx: &mut TestAppContext) {
+    let fixture = sidebar_repo();
+    let mut env = launch(cx, fixture.path(), Launch::default(), Core::state).await;
+    open_b!(cx, env);
+
+    for part in ["b.rs", "src"] {
+        assert!(!has_text(cx, env.window, B), "{part}");
+        let at = cx
+            .update_window(env.window, |_, window, _| {
+                texts(window)
+                    .iter()
+                    .find(|shown| {
+                        shown.text() == part && shown.path().contains(&"file-view".into())
+                    })
+                    .map(|shown| shown.bounds().center())
+            })
+            .unwrap()
+            .expect(part);
+        rest_on(cx, env.window, at);
+        assert!(has_text(cx, env.window, B), "{part}");
+        rest_on(cx, env.window, Point::default());
+    }
 }
 
 // GIVEN a WorkingTree review on the Explorer tab

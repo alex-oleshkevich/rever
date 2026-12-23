@@ -24,9 +24,6 @@ use crate::workspace::{
     ToggleWhitespace, ToggleZen,
 };
 
-// both contexts, so a rebind under [Workspace] shows too
-pub const TOOLTIP_CONTEXT: &str = "Workspace Diff";
-
 type KeyPair = (&'static str, Box<dyn Action>, Box<dyn Action>);
 
 pub enum Overlay {

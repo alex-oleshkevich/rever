@@ -235,7 +235,9 @@ impl Render for ChangesView {
                     tree_row(&path, depth, &palette)
                         .child(folder_icon(&path, entry.is_expanded(), &palette))
                         .child(name(palette.text))
-                        .when(focused_row, |row| row.child(focus_border(&palette))),
+                        .when(focused_row, |row| row.child(focus_border(&palette)))
+                        .id("folder-tip")
+                        .tooltip(text_tooltip(display_text(&path))),
                 );
             }
 
@@ -255,6 +257,12 @@ impl Render for ChangesView {
                     let base = old.rsplit_once('/').map_or(old, |(_, base)| base);
                     display_text(&format!("← {base}"))
                 });
+            let tip = file
+                .filter(|file| file.status == FileStatus::Renamed)
+                .map_or_else(
+                    || display_text(&path),
+                    |file| display_text(&format!("{path} ← {}", file.old_path)),
+                );
             let jump_view = row_view.clone();
             let jump_path: Arc<str> = Arc::from(&*path);
 
@@ -267,7 +275,7 @@ impl Render for ChangesView {
                 .child(
                     tree_row(&path, depth, &palette)
                         .id("file-tip")
-                        .tooltip(text_tooltip(display_text(&path)))
+                        .tooltip(text_tooltip(tip))
                         .child(
                             Icon::new(IconName::File)
                                 .size(px(TREE_ICON_SIZE))

@@ -15,10 +15,11 @@ use gpui_kit::{
     px, relative, rems,
 };
 use rever_core::Anchor;
-use rever_ui::{Palette, outline_button, primary_button, text_button};
+use rever_ui::{Palette, hint, outline_button, primary_button, rem_scope, text_button};
 
 use crate::{
     drafts::{Place, PlacedDraft, Segment, location, segments},
+    file_view::code_size,
     review_pane::{AddComment, CancelComment, ReviewPane},
     targets::{display_lines, display_text},
 };
@@ -42,6 +43,7 @@ const KIT_PADDING: f32 = 0.75;
 pub fn draft_block(placed: &PlacedDraft, pane: WeakEntity<ReviewPane>, cx: &App) -> AnyElement {
     let palette = *cx.global::<Palette>();
     let mono = cx.theme().mono_font_family.clone();
+    let code_size = code_size(cx);
     let draft_id = placed.draft.draft_id;
     // a draft that lost its line says where it was
     let lost = match (&placed.draft.anchor, &placed.place) {
@@ -115,13 +117,13 @@ pub fn draft_block(placed: &PlacedDraft, pane: WeakEntity<ReviewPane>, cx: &App)
                         let text = SharedString::from(display_lines(&text));
                         div()
                             // an empty suggestion deletes its lines, and still has to show
-                            .min_h(px(SMALL_TEXT_SIZE * LINE_HEIGHT + 2. * ROW_PADDING))
+                            .min_h(code_size * LINE_HEIGHT + px(2. * ROW_PADDING))
                             .px(px(SUGGESTION_PADDING_X))
                             .py(px(ROW_PADDING))
                             .rounded(px(SUGGESTION_RADIUS))
                             .bg(palette.suggestion)
                             .font_family(mono.clone())
-                            .text_size(px(SMALL_TEXT_SIZE))
+                            .text_size(code_size)
                             .child(text.clone())
                             .test_text(text)
                             .into_any_element()
@@ -146,14 +148,14 @@ pub fn composer_block(
 ) -> AnyElement {
     let add_pane = pane.clone();
     let add = primary_button("add-comment", "Comment", cx)
-        .tooltip_with_action("Comment", &AddComment, Some("Composer"))
+        .tooltip(hint("Comment", &AddComment, cx))
         .on_click(move |_, window, cx| {
             add_pane
                 .update(cx, |pane, cx| pane.add_comment(window, cx))
                 .ok();
         });
     let cancel = outline_button("cancel-comment", "Cancel", cx)
-        .tooltip_with_action("Cancel", &CancelComment, Some("Composer"))
+        .tooltip(hint("Cancel", &CancelComment, cx))
         .on_click(move |_, window, cx| {
             pane.update(cx, |pane, cx| pane.cancel_comment(window, cx))
                 .ok();
@@ -201,14 +203,19 @@ fn block(content: impl IntoElement, cx: &App) -> Div {
     let palette = cx.global::<Palette>();
 
     // the editor color under the translucent one hides the kit's tint
-    div().m(rems(-KIT_PADDING)).bg(palette.editor).child(
-        div()
-            .py(px(BLOCK_PADDING))
-            .bg(palette.draft)
-            .font_family(cx.theme().font_family.clone())
-            .text_base()
-            .line_height(relative(LINE_HEIGHT))
-            .text_color(palette.text)
-            .child(content),
-    )
+    // the margin stays outside the scope, to cancel the kit's padding at the kit's rem
+    div()
+        .m(rems(-KIT_PADDING))
+        .bg(palette.editor)
+        .child(rem_scope(
+            cx.theme().font_size,
+            div()
+                .py(px(BLOCK_PADDING))
+                .bg(palette.draft)
+                .font_family(cx.theme().font_family.clone())
+                .text_base()
+                .line_height(relative(LINE_HEIGHT))
+                .text_color(palette.text)
+                .child(content),
+        ))
 }

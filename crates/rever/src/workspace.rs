@@ -29,20 +29,21 @@ use rever_core::{
     WindowLayout, active_settings, is_shown, target_choices,
 };
 use rever_ui::{
-    EMPTY_MAX_WIDTH, Metrics, Palette, Panel, Panels, PanelsChanged, PickerPicked, PickerState,
-    Side, WorkbenchState, apply_theme, empty_state, failed_state, icon_button, key_text, menu,
-    menu_entry, muted_picker, notice_button, outline_button, palette_layer, panel_head,
-    panel_title, picker, picker_popover, popover_frame, primary_button, set_fonts, start_row,
-    status_bar, status_note, tab_button, text_button, title_bar, window_controls, workbench,
+    EMPTY_MAX_WIDTH, KIT_REM_SCALE, Metrics, Palette, Panel, Panels, PanelsChanged, PickerPicked,
+    PickerState, Side, WorkbenchState, apply_theme, empty_state, failed_state, hint, icon_button,
+    key_text, kit_rem, menu, menu_entry, muted_picker, notice_button, outline_button,
+    palette_layer, panel_head, panel_title, picker, picker_popover, popover_frame, primary_button,
+    rem_scope, set_fonts, start_row, status_bar, status_note, tab_button, text_button, title_bar,
+    window_controls, workbench,
 };
 use tracing::{debug, info, warn};
 
 use crate::{
     changes::ChangesView,
-    commands::{self, Overlay, TOOLTIP_CONTEXT, short_location},
+    commands::{self, Overlay, short_location},
     drafts::{Place, PlacedDraft, export_markdown, place_drafts, restore_input},
     explorer::ExplorerView,
-    file_view::FileView,
+    file_view::{FileView, code_size},
     history::HistoryView,
     keymap,
     review_pane::{
@@ -54,7 +55,7 @@ use crate::{
     sidebar::{SidebarEvent, select_first, selected_file},
     targets::{
         active_project, active_review, display_text, project_sections, split_name, target_items,
-        target_label, title_target,
+        target_label, text_tooltip, title_target,
     },
 };
 
@@ -83,7 +84,6 @@ const EXPORT_PADDING: f32 = 16.;
 const EXPORT_GAP: f32 = 12.;
 const EXPORT_MIN_ROWS: usize = 3;
 const EXPORT_MAX_ROWS: usize = 15;
-const EXPORT_TEXT_SIZE: f32 = 12.;
 const EXPORT_BUTTON_GAP: f32 = 8.;
 const GONE_MAX_HEIGHT: f32 = 200.;
 const GONE_PADDING_TOP: f32 = 6.;
@@ -160,12 +160,13 @@ pub fn apply_settings(settings: &Settings, cx: &mut App) {
         Appearance::Dark => (ThemeMode::Dark, Palette::dark()),
         Appearance::Light => (ThemeMode::Light, Palette::light()),
     };
-    // gpui-component's Diff scales mono_font_size by rem / 16, and rem is the UI font size
+    // gpui-component's Diff scales mono_font_size by rem / 16, and it is drawn at the kit's rem
     apply_theme(
         mode,
         palette,
         px(f32::from(settings.ui_font_size)),
-        px(f32::from(settings.code_font_size) * 16. / f32::from(settings.ui_font_size)),
+        px(f32::from(settings.code_font_size) * 16.
+            / (f32::from(settings.ui_font_size) * KIT_REM_SCALE)),
         cx,
     );
     let family = |name: &str| (!name.is_empty()).then(|| SharedString::from(name.to_string()));
@@ -1261,7 +1262,7 @@ impl Workspace {
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child("rever needs git 2.40 or newer"),
                                 )
-                                .description(EmptyDescription::new().child(detail)),
+                                .description(EmptyDescription::new().text_base().child(detail)),
                         )
                         .content(EmptyContent::new().child(retry)),
                 )
@@ -1337,7 +1338,7 @@ impl Workspace {
             .h(px(TOGGLE_HEIGHT))
             .rounded(px(TOGGLE_RADIUS))
             .toggled(open)
-            .tooltip_with_action(label, action, Some(TOOLTIP_CONTEXT))
+            .tooltip(hint(label, action, cx))
             .accessibility_label(format!("Toggle {}", label.to_lowercase()))
             .on_click(cx.listener(move |this, _, window, cx| this.toggle(side, window, cx)))
     }
@@ -1352,7 +1353,7 @@ impl Workspace {
     ) -> Button {
         icon_button(id, IconName::Close, false, cx)
             .h(px(HEAD_BUTTON_HEIGHT))
-            .tooltip_with_action("Close", action, Some(TOOLTIP_CONTEXT))
+            .tooltip(hint("Close", action, cx))
             .accessibility_label(label)
             .on_click(cx.listener(move |this, _, window, cx| this.toggle(side, window, cx)))
     }
@@ -1493,7 +1494,7 @@ impl Workspace {
                 Textarea::new(&export.text)
                     .readonly(true)
                     .aria_label("Review markdown")
-                    .text_size(px(EXPORT_TEXT_SIZE))
+                    .text_size(code_size(cx))
                     .font_family(cx.theme().mono_font_family.clone()),
             )
             .when(!gone.is_empty(), |body| {
@@ -1720,16 +1721,17 @@ impl Render for Workspace {
             .map(|notice| {
                 let notice_id = notice.notice_id;
                 let color = cx.global::<Palette>().error;
-                notice_button(
-                    ("notice", notice_id.0),
-                    display_text(&notice.text),
-                    color,
-                    cx,
-                )
-                .tooltip("Dismiss")
-                .on_click(cx.listener(move |this, _, _, _| {
-                    this.core.send(UiMsg::DismissNotice(notice_id));
-                }))
+                let text = display_text(&notice.text);
+                let button = notice_button(("notice", notice_id.0), text.clone(), color, cx)
+                    .min_w_0()
+                    .on_click(cx.listener(move |this, _, _, _| {
+                        this.core.send(UiMsg::DismissNotice(notice_id));
+                    }));
+                div()
+                    .id(("notice-tip", notice_id.0))
+                    .min_w_0()
+                    .tooltip(text_tooltip(format!("{text} (click to dismiss)").into()))
+                    .child(button)
             })
             .collect::<Vec<_>>();
         let note = self.loading_text(cx).map(|text| status_note(text, cx));
@@ -1987,6 +1989,9 @@ impl Render for Workspace {
                                         .id("status-message")
                                         .role(Role::Label)
                                         .aria_label(message.clone())
+                                        .tooltip(text_tooltip(message.clone()))
+                                        .min_w_0()
+                                        .truncate()
                                         .px(px(MESSAGE_PADDING))
                                         .child(message)
                                         .test_support(),
@@ -2049,6 +2054,12 @@ impl Render for Workspace {
                     })
                     .ok();
                 });
+
+                // only the shortcut list has group headings, which the kit draws in text_xs
+                let command = match overlay {
+                    Overlay::Shortcuts(_) => rem_scope(kit_rem(cx), command).into_any_element(),
+                    _ => command.into_any_element(),
+                };
 
                 root.child(palette_layer(
                     command,

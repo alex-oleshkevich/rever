@@ -850,6 +850,7 @@ fn viewed_map(pairs: &[(&str, &str)]) -> Arc<BTreeMap<Arc<str>, Arc<str>>> {
 // AND its description is "Mark as viewed  v"
 // AND checked is Some(false)
 // Superseded 2026-12-23 (E27, Changed): the description is "Mark as viewed" and the key "V" is a key text
+// Superseded 2026-12-23 (rever-diw): the tooltip names the key, "Mark as viewed (V)"
 #[gpui_kit::test]
 async fn every_header_has_an_unchecked_viewed_toggle(cx: &mut TestAppContext) {
     let fixture = sidebar_repo();
@@ -870,7 +871,7 @@ async fn every_header_has_an_unchecked_viewed_toggle(cx: &mut TestAppContext) {
         assert_eq!(toggle.label.as_deref(), Some("Viewed"), "{path}");
         assert_eq!(
             toggle.description.as_deref(),
-            Some("Mark as viewed"),
+            Some("Mark as viewed (V)"),
             "{path}"
         );
         assert_eq!(toggle.checked, Some(false), "{path}");
@@ -884,6 +885,7 @@ async fn every_header_has_an_unchecked_viewed_toggle(cx: &mut TestAppContext) {
 // AND once the state arrives the description is "Viewed  v" and checked is Some(true)
 // AND diff.is_file_collapsed("src/b.rs") is true
 // Superseded 2026-12-23 (E27, Changed): the description is "Viewed" and the key "V" is a key text
+// Superseded 2026-12-23 (rever-diw): the tooltip names the key, "Viewed (V)"
 #[gpui_kit::test]
 async fn clicking_the_toggle_marks_the_file_and_collapses_it(cx: &mut TestAppContext) {
     let fixture = sidebar_repo();
@@ -908,7 +910,7 @@ async fn clicking_the_toggle_marks_the_file_and_collapses_it(cx: &mut TestAppCon
     env.until(cx, |app| env.collapsed(app, B)).await;
     let toggle = env.toggle(cx, B);
 
-    assert_eq!(toggle.description.as_deref(), Some("Viewed"));
+    assert_eq!(toggle.description.as_deref(), Some("Viewed (V)"));
     assert_eq!(toggle.checked, Some(true));
     assert!(cx.read(|app| env.collapsed(app, B)));
 }
@@ -2892,13 +2894,13 @@ fn palette_row(
     label: &str,
 ) -> (Bounds<Pixels>, Vec<(String, Bounds<Pixels>)>) {
     cx.update_window(window, |_, window, _| {
-        let row = window.within("palette").find_by_label(label).bounds();
+        let row = window.within("palette").find_by_label(label);
         let shown = texts(window)
             .iter()
-            .filter(|text| text.visible() && row.contains(&text.bounds().origin))
+            .filter(|text| text.visible() && text.path().starts_with(row.path()))
             .map(|text| (text.text().to_string(), text.bounds()))
             .collect();
-        (row, shown)
+        (row.bounds(), shown)
     })
     .unwrap()
 }

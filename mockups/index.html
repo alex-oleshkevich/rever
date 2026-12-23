@@ -248,7 +248,7 @@ body.first #leftBody, body.first #targetPicker, body.first #submitBtn, body.firs
 .sblock { width: 50%; padding-left: 60px; }
 .sblock.r { margin-left: 50%; }
 .sblock .block { margin-left: 0; }
-pre.sugg { margin: 4px 0 0; padding: 4px 8px; background: var(--add-bg); font: 12px/1.5 var(--mono); white-space: pre-wrap; border-radius: 3px; user-select: text; }
+pre.sugg { margin: 4px 0 0; padding: 4px 8px; background: var(--add-bg); font: var(--code-size)/1.5 var(--mono); white-space: pre-wrap; border-radius: 3px; user-select: text; }
 
 .ov { padding: 24px 24px 28px var(--gutter); font: var(--ui-size)/1.55 var(--ui); }
 .ov h2 { font-size: 15px; font-weight: 600; margin: 0 0 4px; }
@@ -267,13 +267,13 @@ pre.sugg { margin: 4px 0 0; padding: 4px 8px; background: var(--add-bg); font: 1
 .turn.user { border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; background: var(--editor); }
 .turn p { margin: 0 0 10px; } .turn p:last-child { margin: 0; }
 .turn ol, .turn ul { margin: 0 0 8px; padding-left: 18px; }
-.turn .ctx { font: 11px var(--mono); color: var(--accent); }
+.turn .ctx { font: 12px var(--mono); color: var(--accent); }
 .input-box { margin: 4px 16px 16px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--editor); flex: none; display: flex; flex-direction: column; }
 .input-box:focus-within { border-color: var(--accent); }
 .input-box textarea { border: 0; background: transparent; resize: none; padding: 10px 12px; min-height: 60px; line-height: 1.45; }
 .chips { display: flex; gap: 4px; flex-wrap: wrap; padding: 8px 10px 0; }
 .chips:empty { display: none; }
-.chip { display: inline-flex; align-items: center; gap: 2px; font: 11px var(--mono); color: var(--accent); background: var(--sel); border-radius: 3px; padding: 0 2px 0 5px; }
+.chip { display: inline-flex; align-items: center; gap: 2px; font: 12px var(--mono); color: var(--accent); background: var(--sel); border-radius: 3px; padding: 0 2px 0 5px; }
 .chip button { border: 0; background: transparent; color: inherit; padding: 0 3px; }
 .cbar { display: flex; align-items: center; gap: 4px; padding: 0 8px 8px; }
 .cbar .picker { height: 24px; padding: 0 8px; font-size: 12px; color: var(--muted); max-width: 140px; }
@@ -325,7 +325,7 @@ footer .tb { height: 20px; }
 .radio input { margin: 0; accent-color: var(--accent); cursor: default; }
 .pop textarea, .pop pre { width: 100%; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--editor); padding: 6px 8px; }
 .pop textarea { min-height: 70px; resize: vertical; }
-.pop pre { margin: 0; font: 12px/1.5 var(--mono); white-space: pre-wrap; max-height: 280px; overflow: auto; user-select: text; }
+.pop pre { margin: 0; font: var(--code-size)/1.5 var(--mono); white-space: pre-wrap; max-height: 280px; overflow: auto; user-select: text; }
 .pop .row-btns { display: flex; justify-content: flex-end; gap: 6px; }
 
 .palette { position: fixed; z-index: 60; top: 48px; left: 50%; transform: translateX(-50%); width: min(544px, 90vw); background: var(--raised); border: 1px solid var(--line-strong); border-radius: 6px; box-shadow: var(--shadow); overflow: hidden; }
@@ -336,7 +336,7 @@ footer .tb { height: 20px; }
 .palette .opt .k { margin-right: 8px; color: var(--faint); }
 .palette .pfoot { display: flex; align-items: center; justify-content: flex-end; gap: 6px; height: 32px; padding: 0 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
 .palette .pfoot[hidden] { display: none; }
-.keycap { display: inline-grid; place-items: center; height: 21px; min-width: 20px; padding: 0 5px; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 4px; background: var(--panel); color: var(--muted); font-size: 11px; }
+.keycap { display: inline-grid; place-items: center; height: 21px; min-width: 20px; padding: 0 5px; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 4px; background: var(--panel); color: var(--muted); font-size: 12px; }
 
 .swin {
   position: fixed; z-index: 40; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(820px, 92vw); height: min(560px, 88vh);
@@ -464,7 +464,7 @@ select.field { cursor: default; }
 
   <div class="resize" id="resizeRight" aria-hidden="true"></div>
   <aside class="panel right" id="rightPanel" aria-label="Assistant">
-    <div class="phead"><span class="ptitle">Assistant</span><span class="spacer"></span><button class="ib" id="newChat" title="New conversation" aria-label="New conversation"><svg class="icon"><use href="#i-plus"/></svg></button><button class="ib" id="closeRight" title="Close  Ctrl+R" aria-label="Close assistant panel"><svg class="icon"><use href="#i-x"/></svg></button></div>
+    <div class="phead"><span class="ptitle">Assistant</span><span class="spacer"></span><button class="ib" id="newChat" title="New conversation" aria-label="New conversation"><svg class="icon"><use href="#i-plus"/></svg></button><button class="ib" id="closeRight" title="Close (Ctrl+R)" aria-label="Close assistant panel"><svg class="icon"><use href="#i-x"/></svg></button></div>
     <div class="scroll" id="chatScroll"><div class="transcript" id="transcript"></div></div>
     <div class="input-box">
       <div class="chips" id="chips"></div>
@@ -475,13 +475,13 @@ select.field { cursor: default; }
 </main>
 
 <footer class="status" id="status">
-  <button class="ib" id="sbLeft" title="Files panel  Ctrl+B" aria-label="Toggle files panel"><svg class="icon"><use href="#i-left"/></svg></button>
+  <button class="ib" id="sbLeft" title="Files panel (Ctrl+B)" aria-label="Toggle files panel"><svg class="icon"><use href="#i-left"/></svg></button>
   <span id="msg" role="status"></span>
   <span id="notices"></span>
   <span class="spacer"></span>
   <span class="flags" id="flags"></span>
-  <button class="ib" id="sbTerm" title="Terminal panel  Ctrl+`" aria-label="Toggle terminal panel"><svg class="icon"><use href="#i-term"/></svg></button>
-  <button class="ib" id="sbRight" title="Assistant panel  Ctrl+R" aria-label="Toggle assistant panel"><svg class="icon"><use href="#i-right"/></svg></button>
+  <button class="ib" id="sbTerm" title="Terminal panel (Ctrl+`)" aria-label="Toggle terminal panel"><svg class="icon"><use href="#i-term"/></svg></button>
+  <button class="ib" id="sbRight" title="Assistant panel (Ctrl+R)" aria-label="Toggle assistant panel"><svg class="icon"><use href="#i-right"/></svg></button>
 </footer>
 
 <div class="blocker" id="blocker" hidden role="alertdialog" aria-label="git is too old"><div class="box"><b>rever needs git 2.40 or newer</b><span class="muted">Found git 2.34.1 at /usr/bin/git. Install a newer git with your package manager, then retry.</span><button class="primary" id="retryGit">Retry</button></div></div>
@@ -820,8 +820,8 @@ function renderToolbar() {
   const [a, d] = stats(diffFiles().map((i) => FILES[i]));
   $("toolbar").innerHTML = `<span class="stat"><span class="add">+${a}</span> <span class="del">−${d}</span></span><span class="spacer"></span>
     <div class="seg" role="group" aria-label="Diff view">
-      <button data-mode="unified" aria-pressed="${effMode() === "unified"}" title="Unified  U">Unified</button>
-      <button data-mode="split" aria-pressed="${effMode() === "split"}" title="${S.mode === "split" && effMode() === "unified" ? "Split needs a wider pane" : "Split  U"}">Split</button>
+      <button data-mode="unified" aria-pressed="${effMode() === "unified"}" title="Unified (U)">Unified</button>
+      <button data-mode="split" aria-pressed="${effMode() === "split"}" title="${S.mode === "split" && effMode() === "unified" ? "Split needs a wider pane" : "Split (U)"}">Split</button>
     </div>`;
   $("toolbar").querySelectorAll("[data-mode]").forEach((b) => b.onclick = () => setMode(b.dataset.mode, true));
 }
@@ -881,7 +881,7 @@ function renderPreview() {
   const fi = FILES.findIndex((f) => f.path === path);
   const failed = S.pv === "failed", note = { binary: "Binary file", large: "File too large to show", failed: `Couldn't read ${name}` }[S.pv];
   const text = S.pv ? "" : SOURCES[path] ?? (fi >= 0 ? FILES[fi].hunks.flatMap((h) => h.lines.filter(([k]) => k !== "-").map(([, t]) => t)).join("\n") : "");
-  $("diff").innerHTML = `<div class="preview-head"><span class="fname">${esc(name)}</span><span class="dir faint">${esc(parts.join("/"))}</span><span class="spacer"></span><button class="ib" id="closePreview" title="Close  Esc" aria-label="Close file">${icon("x")}</button></div>` +
+  $("diff").innerHTML = `<div class="preview-head"><span class="fname">${esc(name)}</span><span class="dir faint">${esc(parts.join("/"))}</span><span class="spacer"></span><button class="ib" id="closePreview" title="Close (Esc)" aria-label="Close file">${icon("x")}</button></div>` +
     (note ? `<div class="empty"><div class="box ${failed ? "failed" : ""}"><span>${esc(note)}</span>${failed ? `<span class="mono">git show: fatal: path '${esc(path)}' exists on disk, but not in 'HEAD'</span>` : ""}</div></div>` : S.pv === "loading" ? "" : text.split("\n").map((t, i) => `<div class="row plain"><span class="ln">${i + 1}</span><span class="code">${code(t, lang)}</span></div>`).join(""));
   $("closePreview").onclick = closePreview;
 }
@@ -924,9 +924,9 @@ function renderLeft() {
   const nodes = treeNodes(), allViewed = S.hideViewed && !nodes.length ? `<div class="left-empty">Every file is viewed</div>` : "";
   $("leftBody").innerHTML = ov + allViewed + nodes.map((n) => {
     const pad = 5 + n.depth * 14;
-    if (n.dir) return `<div class="node" data-cdir="${esc(n.path)}" style="padding-left:${pad}px">${guides(n.depth)}${icon(S.chgClosed.has(n.path) ? "folder" : "folder-open")}<span class="name">${esc(n.dir)}</span></div>`;
+    if (n.dir) return `<div class="node" data-cdir="${esc(n.path)}" style="padding-left:${pad}px" title="${esc(n.path)}">${guides(n.depth)}${icon(S.chgClosed.has(n.path) ? "folder" : "folder-open")}<span class="name">${esc(n.dir)}</span></div>`;
     const f = FILES[n.file], v = S.viewed.has(n.file);
-    return `<div class="node st-${f.status} ${S.active === n.file ? "active" : ""} ${v ? "viewed" : ""}" data-file="${n.file}" style="padding-left:${pad}px" title="${esc(f.path)}">
+    return `<div class="node st-${f.status} ${S.active === n.file ? "active" : ""} ${v ? "viewed" : ""}" data-file="${n.file}" style="padding-left:${pad}px" title="${esc(f.path)}${f.old ? ` ← ${esc(f.old)}` : ""}">
       ${guides(n.depth)}${icon("file")}<span class="name chg">${esc(n.name)}</span>${n.folder ? `<span class="folder">${esc(n.folder)}</span>` : ""}${f.old ? `<span class="old">← ${esc(f.old.split("/").pop())}</span>` : ""}${f.tag ? `<span class="old">${f.tag}</span>` : ""}${v ? `<span class="check">${icon("check")}</span>` : ""}</div>`;
   }).join("");
   $("leftBody").querySelectorAll("[data-cdir]").forEach((el) => el.onclick = () => { const d = el.dataset.cdir; S.chgClosed.has(d) ? S.chgClosed.delete(d) : S.chgClosed.add(d); renderLeft(); });
@@ -1008,8 +1008,8 @@ function renderDiff() {
     const f = FILES[fi], parts = f.path.split("/"), name = parts.pop(), dir = parts.join("/"), v = S.viewed.has(fi);
     html += `<div class="file ${isCollapsed(fi) ? "collapsed" : ""}" id="file-${fi}" data-file="${fi}">
       <div class="fhead${S.cursor?.file === fi && (S.cursor.idx < 0 || isCollapsed(fi)) ? " cursor" : ""}" data-toggle="${fi}" tabindex="0"><span class="chev">${icon("chev")}</span>
-        <span class="fname">${esc(name)}</span><span class="dir">${esc(dir)}${f.old ? ` ← ${esc(f.old)}` : ""}</span><span class="spacer"></span>
-        <button class="ib vw" data-viewed="${fi}" aria-pressed="${v}" title="${v ? "Viewed" : "Mark as viewed"}  V" aria-label="Viewed">${icon(v ? "check" : "eye")}</button>
+        <span class="fname" title="${esc(f.path)}${f.old ? ` ← ${esc(f.old)}` : ""}">${esc(name)}</span><span class="dir" title="${esc(f.path)}${f.old ? ` ← ${esc(f.old)}` : ""}">${esc(dir)}${f.old ? ` ← ${esc(f.old)}` : ""}</span><span class="spacer"></span>
+        <button class="ib vw" data-viewed="${fi}" aria-pressed="${v}" title="${v ? "Viewed" : "Mark as viewed"} (V)" aria-label="Viewed">${icon(v ? "check" : "eye")}</button>
       </div><div class="fbody">${fileBlocks(fi)}`;
     if (f.kind) html += `<div class="kind-row"><span>${f.kind}</span><span class="sha">${esc(f.from)}</span><span>→</span><span class="sha">${esc(f.to)}</span></div>`;
     else f.hunks.forEach((h, hi) => {
@@ -1025,7 +1025,7 @@ function renderDiff() {
       });
       if (mode === "unified") rows.forEach((r) => {
         const cls = r.k === "+" ? "u-add" : r.k === "-" ? "u-del" : "";
-        html += `<div class="row ${cls}${rowCls(fi, hi, [r.idx])}" data-f="${fi}" data-h="${hi}" data-i="${r.idx}"><button class="addc" title="Comment  C" aria-label="Comment">${icon("plus")}</button><span class="ln" data-pick="${r.idx}">${r.o ?? ""}</span><span class="ln" data-pick="${r.idx}">${r.n ?? ""}</span><span class="sign">${r.k === "-" ? "−" : r.k === "+" ? "+" : ""}</span><span class="code">${codeCut(fi, hi, r, f.lang, r.w)}</span></div>`;
+        html += `<div class="row ${cls}${rowCls(fi, hi, [r.idx])}" data-f="${fi}" data-h="${hi}" data-i="${r.idx}"><button class="addc" title="Comment (C)" aria-label="Comment">${icon("plus")}</button><span class="ln" data-pick="${r.idx}">${r.o ?? ""}</span><span class="ln" data-pick="${r.idx}">${r.n ?? ""}</span><span class="sign">${r.k === "-" ? "−" : r.k === "+" ? "+" : ""}</span><span class="code">${codeCut(fi, hi, r, f.lang, r.w)}</span></div>`;
         html += blocksAfter(fi, hi, [r.idx]);
       });
       else {
@@ -1044,7 +1044,7 @@ function renderDiff() {
             const bg = ctx ? "" : left ? "d-bg" : "a-bg";
             return `<span class="ln ${bg} ${left ? "" : "mid"}" data-pick="${x.idx}">${left ? x.o : x.n}</span><span class="sign ${bg}">${ctx ? "" : left ? "−" : "+"}</span><span class="code ${bg}">${codeCut(fi, hi, x, f.lang, ctx ? null : x.w)}</span>`;
           };
-          html += `<div class="row split${rowCls(fi, hi, idxs)}" data-f="${fi}" data-h="${hi}" data-i="${(r || l).idx}"><button class="addc" title="Comment  C" aria-label="Comment">${icon("plus")}</button>${side(l, true)}${side(r, false)}</div>`;
+          html += `<div class="row split${rowCls(fi, hi, idxs)}" data-f="${fi}" data-h="${hi}" data-i="${(r || l).idx}"><button class="addc" title="Comment (C)" aria-label="Comment">${icon("plus")}</button>${side(l, true)}${side(r, false)}</div>`;
           const lb = l && l.k === "-" ? blocksAfter(fi, hi, [l.idx]) : "", rb = r ? blocksAfter(fi, hi, [r.idx]) : "";
           if (lb) html += `<div class="sblock">${lb}</div>`;
           if (rb) html += `<div class="sblock r">${rb}</div>`;
@@ -1467,7 +1467,7 @@ function curTerm() { return TERMS.find((t) => t.id === S.termActive) || TERMS[0]
 function renderTerm() {
   if (!TERMS.some((t) => t.id === S.termActive)) S.termActive = TERMS[0]?.id;
   $("termTabs").innerHTML = TERMS.map((t) => `<div class="ttab" role="tab" data-term="${t.id}" aria-selected="${t.id === S.termActive}" title="${esc(t.cwd)}"><span class="t">${esc(t.title)}</span><button class="ib" data-termx="${t.id}" title="Close" aria-label="Close ${esc(t.title)}">${icon("x")}</button></div>`).join("")
-    + `<button class="ib" id="newTerm" title="New terminal  Ctrl+Shift+\`" aria-label="New terminal">${icon("plus")}</button><span class="spacer"></span><button class="ib" id="closeTermPanel" title="Close  Ctrl+\`" aria-label="Close terminal panel">${icon("x")}</button>`;
+    + `<button class="ib" id="newTerm" title="New terminal (Ctrl+Shift+\`)" aria-label="New terminal">${icon("plus")}</button><span class="spacer"></span><button class="ib" id="closeTermPanel" title="Close (Ctrl+\`)" aria-label="Close terminal panel">${icon("x")}</button>`;
   const t = curTerm(), sc = $("termScreen");
   sc.innerHTML = t ? [...t.lines, promptHtml(t) + esc(t.input) + `<span class="cur"></span>`].join("\n") : "";
   sc.scrollTop = sc.scrollHeight;
@@ -1579,7 +1579,7 @@ function renderCbar() {
   const a = S.agent, pick = (id, label, tip) => `<button class="picker" ${id} aria-haspopup="menu" aria-expanded="false" title="${esc(tip)}"><span class="label">${esc(label)}</span>${icon("chev")}</button>`;
   $("cbar").innerHTML = pick('data-agentpick', a.name, "Agent")
     + (a.failed ? "" : a.opts.map((o, i) => pick(`data-optpick="${i}"`, optLabel(o), o.name)).join(""))
-    + (S.busy ? `<button class="ib send" id="chatStop" title="Stop  Esc" aria-label="Stop">${icon("stop")}</button>` : `<button class="ib send" id="chatSend" title="Send  Enter" aria-label="Send">${icon("send")}</button>`);
+    + (S.busy ? `<button class="ib send" id="chatStop" title="Stop (Esc)" aria-label="Stop">${icon("stop")}</button>` : `<button class="ib send" id="chatSend" title="Send (Enter)" aria-label="Send">${icon("send")}</button>`);
   $("cbar").querySelector("[data-agentpick]").onclick = (e) => agentMenu(e.currentTarget);
   $("cbar").querySelectorAll("[data-optpick]").forEach((b) => b.onclick = () => {
     const o = a.opts[+b.dataset.optpick];
