@@ -255,7 +255,7 @@ The full design is in [docs/architecture.md](docs/architecture.md), including th
 | `review` | `State`, `Msg`, `Effect` and the pure `update`: target, pushes, SHAs, files, threads, drafts, pending posts, submit state, viewed marks |
 | `store` | JSON files in the state directory, one per review, project and agent, each replaced atomically: drafts, remote draft ids, viewed marks, last reviewed head, seen pushes, cached MR lists, agent options. Plus `layout.json` (panels and window bounds), `projects.json` (the projects' paths, the latest opened first, at most 50) and `project-settings.json` (project setting overrides, keyed by project path). No database (D28) |
 | `settings` | Loads and saves `settings.toml` with comments kept; re-reads it when a window regains focus |
-| `highlight` | tree-sitter with a curated set of permissively licensed grammars, as a pure function the diff view calls on its background executor, once per hunk side |
+| `highlight` | tree-sitter with a curated set of permissively licensed grammars. `Highlights`, one per shown review, colors a text within 5 s or leaves it plain, and caches the result; the diff view calls it on its background executor, once per hunk side |
 | `agent` | Spawns ACP agents, enforces the permission policy, and runs the MCP tool server on `127.0.0.1` |
 | `terminal` | Opens shells in a PTY (ConPTY on Windows) and parses their output into a terminal grid with `alacritty_terminal`, one reader thread per tab |
 
@@ -274,7 +274,7 @@ flowchart LR
 
 - `update` is the only code that changes domain state, and it does no I/O. Results come back as messages.
 - The GUI's `Workspace` reads the `watch` receiver and pushes each changed review to its views; a view skips work when nothing it draws changed.
-- Syntax colors are computed by the diff view on gpui's background executor through the core's `highlight` function and cached per hunk; they never pass through `update`.
+- Syntax colors are computed by the diff view on gpui's background executor through the core's `Highlights` and cached per text for as long as the review is open; they never pass through `update`.
 - Agent tokens are coalesced in the agent task, at most one message per frame, before they reach `update`.
 - Terminal bytes are the one stream that bypasses `update`: the tab list, titles and exits are `State`, keystrokes are messages, but output is parsed into a grid the GUI reads directly and repaints from at most once per frame (docs/architecture.md, A8).
 
@@ -482,7 +482,7 @@ ACP agents advertise their own options; rever doesn't hard-code model lists.
 - One file with 50k lines and one line with 20k characters.
 - 200 threads.
 
-Memory: ≤ 150 MB idle on a typical MR (a guess until measured), ≤ 1 GB on the stress fixture. E0 measured 829 MB peak; about half is the diff view's per-span style storage (about 167 bytes per span). The GUI uses mimalloc, which peaks at about 950 MB over repeated reloads where glibc with one arena peaked at about 805 MB; the user chose mimalloc anyway (2026-12-08).
+Memory: ≤ 150 MB idle on a typical MR (a guess until measured), ≤ 1 GB on the stress fixture. E0 measured 829 MB peak; about half is the diff view's per-span style storage (about 167 bytes per span). The GUI uses mimalloc, which peaks at about 950 MB over repeated reloads where glibc with one arena peaked at about 805 MB; the user chose mimalloc anyway (2026-12-08). With syntax colors (E7, 2026-12-23) the stress fixture is over the limit: 1.12 to 1.24 GB after opening, 1.82 GB peak over repeated reloads.
 
 ### Techniques
 
@@ -569,7 +569,7 @@ Each milestone groups epics from FEATURES.md and produces something you can use.
 | Runtime | `tokio`, owned by the core on its own thread; no gpui bridge | MIT |
 | HTTP | `reqwest` 0.13 with its default rustls, which includes the platform verifier | MIT/Apache |
 | Storage | JSON files through `serde_json`, no database (D28) | MIT/Apache |
-| Syntax highlighting | `tree-sitter` and `tree-sitter-highlight`, with 23 curated MIT/Apache grammars. Highlight queries come from the grammar crates or nvim-treesitter (Apache-2.0), **not** from Zed | MIT, Apache-2.0 |
+| Syntax highlighting | `tree-sitter`, with 23 curated MIT/Apache grammars. Highlight queries come from the grammar crates or nvim-treesitter (Apache-2.0), **not** from Zed | MIT, Apache-2.0 |
 | Diff | `similar` 2.7, the copy gpui-component already uses | Apache-2.0 |
 | Agents | `agent-client-protocol` (v1) and `rmcp` | Apache-2.0 |
 | Terminal | `alacritty_terminal` 0.26 (PTY, ConPTY and VT parsing) | Apache-2.0 |

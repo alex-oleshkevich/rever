@@ -56,8 +56,9 @@ python3 -I .claude/skills/rever-ui/scripts/contrast.py mockups/index.html
 ```
 
 - Dim with a token, never with `opacity`: expanded context rows at `opacity: .7` fell to 3.1:1.
-- Tints stack. A comment token on an added word under the selection was 3.7:1 while each layer
-  alone passed; the script composites selection over word diff and cursor over line tints.
+- Tints stack: the line tint, the cursor over it, the word tint on top. A selection replaces the
+  word tint and lies over the line. The script composites what the kit paints: the sign color at
+  12 % for a line and 30 % for a word, so a stronger sign makes a stronger tint under the code.
 - Field borders use `--line-strong`; `--line` (about 1.4:1) is for hairline separators only.
   Placeholders use `--faint`.
 - The gpui `Theme` takes the mockup's oklch values converted to `Hsla`; a color change starts in the

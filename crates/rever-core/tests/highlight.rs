@@ -1,0 +1,425 @@
+use std::ops::Range;
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rever_core::{Highlights, Kind, Spans};
+
+const TWO_MIB: usize = 2 * 1024 * 1024;
+const HOSTILE_BYTES: usize = 8 * 1024;
+const LONG_REPEATS: usize = 100_000;
+const SLOW_PARSE_REPEATS: usize = 200_000;
+const THREADS: usize = 4;
+const GENEROUS: Duration = Duration::from_secs(60);
+const HOSTILE_LIMIT: Duration = Duration::from_secs(2);
+const DEADLINE: Duration = Duration::from_secs(1);
+const FIRST_BOUND: Duration = Duration::from_secs(5);
+const SECOND_BOUND: Duration = Duration::from_millis(100);
+const COLOR_LIMIT: Duration = Duration::from_millis(100);
+const PARSE_LIMIT: Duration = Duration::from_millis(10);
+
+// a word, which occurrence of it, and its color
+type Word<'a> = (&'a str, usize, Option<Kind>);
+
+fn kind_at(spans: &Spans, byte: usize) -> Option<Kind> {
+    spans
+        .iter()
+        .find(|(range, _)| range.contains(&(byte as u32)))
+        .map(|(_, kind)| *kind)
+}
+
+fn occurrence(text: &str, word: &str, nth: usize) -> Range<usize> {
+    let (start, _) = text
+        .match_indices(word)
+        .nth(nth)
+        .unwrap_or_else(|| panic!("{word:?} occurrence {nth} is not in {text:?}"));
+    start..start + word.len()
+}
+
+fn assert_well_formed(context: &str, text: &str, spans: &Spans) {
+    let mut end = 0;
+    for (range, _) in spans.iter() {
+        let (start, stop) = (range.start as usize, range.end as usize);
+        assert!(
+            start >= end,
+            "{context}: {range:?} starts before the previous span ends"
+        );
+        assert!(start < stop, "{context}: {range:?} is empty");
+        assert!(
+            stop <= text.len(),
+            "{context}: {range:?} ends past the text"
+        );
+        assert!(
+            text.is_char_boundary(start) && text.is_char_boundary(stop),
+            "{context}: {range:?} splits a character"
+        );
+        end = stop;
+    }
+}
+
+#[test]
+fn every_language_colors_its_sample() {
+    // AC 1: each sample has its words in their colors.
+    // GIVEN the nine languages of AC 1 with their samples
+    // WHEN each sample is highlighted with a limit of 60 s
+    // THEN every byte of the first occurrence of each listed word has its kind
+    // AND a word listed as plain has no color on any byte
+    let highlights = Highlights::new(GENEROUS);
+    let cases: &[(&str, &str, &[Word])] = &[
+        (
+            "rust",
+            "#[derive(Debug)]\nfn main() { let x = vec![1]; log(\"s\"); } // c\n",
+            &[
+                ("#", 0, Some(Kind::Macro)),
+                ("fn", 0, Some(Kind::Keyword)),
+                ("main", 0, Some(Kind::Function)),
+                ("x", 0, None),
+                ("vec", 0, Some(Kind::Macro)),
+                ("1", 0, Some(Kind::Number)),
+                ("\"s\"", 0, Some(Kind::String)),
+                ("// c", 0, Some(Kind::Comment)),
+            ],
+        ),
+        (
+            "go",
+            "func main() { x := \"s\" } // c\n",
+            &[
+                ("func", 0, Some(Kind::Keyword)),
+                ("main", 0, Some(Kind::Function)),
+                ("x", 0, None),
+                ("\"s\"", 0, Some(Kind::String)),
+                ("// c", 0, Some(Kind::Comment)),
+            ],
+        ),
+        (
+            "json",
+            "{\"a\": \"s\", \"b\": 1, \"c\": true}",
+            &[
+                ("\"a\"", 0, None),
+                ("\"s\"", 0, Some(Kind::String)),
+                ("1", 0, Some(Kind::Number)),
+                ("true", 0, Some(Kind::Number)),
+            ],
+        ),
+        (
+            "toml",
+            "[t]\na = \"s\"\nb = 1 # c\n",
+            &[
+                ("t", 0, Some(Kind::Type)),
+                ("a", 0, None),
+                ("\"s\"", 0, Some(Kind::String)),
+                ("1", 0, Some(Kind::Number)),
+                ("# c", 0, Some(Kind::Comment)),
+            ],
+        ),
+        (
+            "rust",
+            "fn f() { match x { Some(y) => Some(y) } }",
+            &[("Some", 0, Some(Kind::Type)), ("Some", 1, Some(Kind::Type))],
+        ),
+        (
+            "javascript",
+            "console.log(1)",
+            &[("console", 0, None), ("log", 0, Some(Kind::Function))],
+        ),
+        (
+            "css",
+            "// c\np { color: red; }",
+            &[("// c", 0, Some(Kind::Comment))],
+        ),
+        (
+            "css",
+            "p { color: #fff; width: 1px; } /* c */\n",
+            &[
+                ("p", 0, Some(Kind::Type)),
+                ("color", 0, None),
+                ("fff", 0, Some(Kind::String)),
+                ("1", 0, Some(Kind::Number)),
+                ("/* c */", 0, Some(Kind::Comment)),
+            ],
+        ),
+        (
+            "bash",
+            "if run; then echo \"s\"; fi # c\n",
+            &[
+                ("if", 0, Some(Kind::Keyword)),
+                ("run", 0, Some(Kind::Function)),
+                ("\"s\"", 0, Some(Kind::String)),
+                ("# c", 0, Some(Kind::Comment)),
+            ],
+        ),
+        (
+            "javascript",
+            "const f = () => run(\"s\", 1, true); // c\n",
+            &[
+                ("const", 0, Some(Kind::Keyword)),
+                ("f", 0, Some(Kind::Function)),
+                ("run", 0, Some(Kind::Function)),
+                ("\"s\"", 0, Some(Kind::String)),
+                ("1", 0, Some(Kind::Number)),
+                ("true", 0, Some(Kind::Number)),
+                ("// c", 0, Some(Kind::Comment)),
+            ],
+        ),
+        (
+            "typescript",
+            "interface A { b: string } // c\n",
+            &[
+                ("interface", 0, Some(Kind::Keyword)),
+                ("A", 0, Some(Kind::Type)),
+                ("b", 0, None),
+                ("string", 0, Some(Kind::Type)),
+                ("// c", 0, Some(Kind::Comment)),
+            ],
+        ),
+        (
+            "tsx",
+            "const a = <div id=\"x\">hi</div>;\n",
+            &[
+                ("const", 0, Some(Kind::Keyword)),
+                ("div", 0, Some(Kind::Type)),
+                ("id", 0, Some(Kind::Macro)),
+                ("\"x\"", 0, Some(Kind::String)),
+            ],
+        ),
+    ];
+    for (language, text, expected) in cases {
+        let spans = highlights.highlight(language, text);
+        for &(word, nth, kind) in expected.iter() {
+            let range = occurrence(text, word, nth);
+            let got: Vec<Option<Kind>> = range.clone().map(|byte| kind_at(&spans, byte)).collect();
+            assert_eq!(
+                got,
+                vec![kind; range.len()],
+                "{language}: {word:?} occurrence {nth} in {text:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn unknown_languages_stay_plain() {
+    // AC 2: an unknown language or an empty text has no spans.
+    // GIVEN the pairs make/"a: b", text/"fn", ""/"fn" and rust/""
+    // WHEN each pair is highlighted
+    // THEN each returns no spans
+    let highlights = Highlights::new(GENEROUS);
+    for (language, text) in [("make", "a: b"), ("text", "fn"), ("", "fn"), ("rust", "")] {
+        assert_eq!(
+            highlights.highlight(language, text).to_vec(),
+            vec![],
+            "{language:?} with {text:?}"
+        );
+    }
+}
+
+#[test]
+fn text_over_two_mebibytes_stays_plain() {
+    // AC 3: a json text over 2 MiB has no spans, one at the limit is colored.
+    // GIVEN a json text: a quote, n times a, a quote, with n = 2_097_150
+    // WHEN it is highlighted, then the same with n = 2_097_151
+    // THEN the first returns one String span over the whole text
+    // AND the second returns no spans
+    let highlights = Highlights::new(GENEROUS);
+    let at_limit = format!("\"{}\"", "a".repeat(TWO_MIB - 2));
+    assert_eq!(
+        highlights.highlight("json", &at_limit).to_vec(),
+        vec![(0..TWO_MIB as u32, Kind::String)]
+    );
+    let over_limit = format!("\"{}\"", "a".repeat(TWO_MIB - 1));
+    assert_eq!(highlights.highlight("json", &over_limit).to_vec(), vec![]);
+}
+
+#[test]
+fn a_slow_text_stays_plain() {
+    // AC 4: a text that runs out of time has no spans, and a second try is cached.
+    // GIVEN a limit of 1 s and the rust grammar loaded
+    // AND the text "fn a() {}" with a newline, then "- " repeated 100_000 times
+    // WHEN it is highlighted as rust, then the same text again
+    // THEN both return no spans
+    // AND the first takes under 5 s, the second under 100 ms
+    let highlights = Highlights::new(DEADLINE);
+    highlights.highlight("rust", "fn main() {}");
+    let text = "fn a() {}\n".to_owned() + &"- ".repeat(LONG_REPEATS);
+    let started = Instant::now();
+    let first = highlights.highlight("rust", &text);
+    let first_took = started.elapsed();
+    let started = Instant::now();
+    let second = highlights.highlight("rust", &text);
+    let second_took = started.elapsed();
+    assert_eq!(first.to_vec(), vec![]);
+    assert_eq!(second.to_vec(), vec![]);
+    assert!(first_took < FIRST_BOUND, "first try took {first_took:?}");
+    assert!(
+        second_took < SECOND_BOUND,
+        "second try took {second_took:?}"
+    );
+}
+
+#[test]
+fn a_slow_parse_stops_too() {
+    // AC 4a: a text that the parser itself is slow on stays plain, not only one with a slow query.
+    // GIVEN "a<" repeated 200_000 times, highlighted as typescript in the time it takes
+    // WHEN it is highlighted with a limit of 10 ms
+    // THEN it returns no spans, in less than a quarter of that time
+    let text = "a<".repeat(SLOW_PARSE_REPEATS);
+    let timed = |limit| {
+        let highlights = Highlights::new(limit);
+        highlights.highlight("typescript", "let a = 1;");
+        let started = Instant::now();
+        (highlights.highlight("typescript", &text), started.elapsed())
+    };
+
+    let (_, full) = timed(GENEROUS);
+    let (spans, took) = timed(PARSE_LIMIT);
+
+    assert!(spans.is_empty());
+    assert!(took < full / 4, "{took:?} of {full:?}");
+}
+
+#[test]
+fn four_slow_texts_end_the_colors_of_a_review() {
+    // AC 5: after four slow texts of one review, later texts stay plain.
+    // GIVEN a limit of 100 ms
+    // WHEN "fn main() {}" is highlighted as rust
+    // AND "- " repeated 100_000 + i times, for i = 0 to 2
+    // AND "fn c() {}"
+    // AND "- " repeated 100_003 times
+    // AND "fn b() {}", then "fn main() {}" again
+    // THEN the first returns Keyword 0..2 and Function 3..7
+    // AND the four long texts return no spans
+    // AND "fn c() {}" returns Keyword 0..2 and Function 3..4
+    // AND "fn b() {}" returns no spans
+    // AND the last is the same Arc as the first
+    let highlights = Highlights::new(COLOR_LIMIT);
+    let first = highlights.highlight("rust", "fn main() {}");
+    let slow: Vec<Spans> = (0..3)
+        .map(|i| highlights.highlight("rust", &"- ".repeat(LONG_REPEATS + i)))
+        .collect();
+    let c = highlights.highlight("rust", "fn c() {}");
+    let fourth = highlights.highlight("rust", &"- ".repeat(LONG_REPEATS + 3));
+    let b = highlights.highlight("rust", "fn b() {}");
+    let again = highlights.highlight("rust", "fn main() {}");
+    assert_eq!(
+        first.to_vec(),
+        vec![(0..2, Kind::Keyword), (3..7, Kind::Function)]
+    );
+    for spans in slow.iter().chain([&fourth]) {
+        assert_eq!(spans.to_vec(), vec![]);
+    }
+    assert_eq!(
+        c.to_vec(),
+        vec![(0..2, Kind::Keyword), (3..4, Kind::Function)]
+    );
+    assert_eq!(b.to_vec(), vec![]);
+    assert!(Arc::ptr_eq(&again, &first));
+}
+
+#[test]
+fn one_slow_text_counts_once() {
+    // AC 5a: four threads at one slow text count as one slow text.
+    // GIVEN a limit of 100 ms, the rust grammar loaded
+    // AND "- " repeated 100_000 times
+    // WHEN four threads highlight that text as rust at once
+    // AND "fn b() {}" is highlighted after they end
+    // THEN each of the four returns no spans
+    // AND "fn b() {}" returns Keyword 0..2 and Function 3..4
+    let highlights = Highlights::new(COLOR_LIMIT);
+    highlights.highlight("rust", "fn main() {}");
+    let text = "- ".repeat(LONG_REPEATS);
+    let slow: Vec<Spans> = thread::scope(|scope| {
+        let handles: Vec<_> = (0..THREADS)
+            .map(|_| scope.spawn(|| highlights.highlight("rust", &text)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("a thread ended with a panic"))
+            .collect()
+    });
+    for spans in &slow {
+        assert_eq!(spans.to_vec(), vec![]);
+    }
+    let after = highlights.highlight("rust", "fn b() {}");
+    assert_eq!(
+        after.to_vec(),
+        vec![(0..2, Kind::Keyword), (3..4, Kind::Function)]
+    );
+}
+
+#[test]
+fn the_cache_serves_a_text_again() {
+    // AC 6: a text highlighted twice gets the same colors, the same Arc.
+    // GIVEN the json text "1"
+    // WHEN it is highlighted twice with a limit of 60 s
+    // THEN both return a Number span over 0..1
+    // AND the second is the same Arc as the first
+    let highlights = Highlights::new(GENEROUS);
+    let first = highlights.highlight("json", "1");
+    let second = highlights.highlight("json", "1");
+    assert_eq!(first.to_vec(), vec![(0..1, Kind::Number)]);
+    assert_eq!(second.to_vec(), vec![(0..1, Kind::Number)]);
+    assert!(Arc::ptr_eq(&second, &first));
+}
+
+#[test]
+fn the_cache_keeps_languages_apart() {
+    // AC 6a: one text in two languages has the colors of each.
+    // GIVEN "1" highlighted as json
+    // WHEN "1" is highlighted as bash
+    // THEN json gave a Number and bash gives a Function, the name of a command
+    let highlights = Highlights::new(GENEROUS);
+
+    let json = highlights.highlight("json", "1");
+    let bash = highlights.highlight("bash", "1");
+
+    assert_eq!(*json, [(0..1, Kind::Number)]);
+    assert_eq!(*bash, [(0..1, Kind::Function)]);
+}
+
+#[test]
+fn hostile_text_never_breaks_the_highlighter() {
+    // AC 7: hostile text in every language gives well-formed spans.
+    // GIVEN the nine languages of AC 1
+    // AND each hostile input repeated to about 8 KB
+    // WHEN each pair is highlighted with a limit of 2 s, in a fresh Highlights
+    // THEN the spans are in order, do not overlap and are not empty
+    // AND they end within the text
+    // AND they start and end on character boundaries
+    let languages = [
+        "rust",
+        "go",
+        "json",
+        "toml",
+        "javascript",
+        "css",
+        "bash",
+        "typescript",
+        "tsx",
+    ];
+    let pieces = [
+        "(",
+        "[{",
+        "<a ",
+        "\"",
+        "/*",
+        "```\n",
+        "${",
+        "#{",
+        "a: &a [*a, ",
+        "fn f<",
+        "- ",
+        "> ",
+        "<<A ",
+        "\"${",
+        "\"#{",
+        "\u{0}",
+        "\u{E9}\u{202E}\u{1F600}\r\n",
+    ];
+    for language in languages {
+        for piece in pieces {
+            let text = piece.repeat(HOSTILE_BYTES / piece.len());
+            let spans = Highlights::new(HOSTILE_LIMIT).highlight(language, &text);
+            assert_well_formed(&format!("{language} with {piece:?}"), &text, &spans);
+        }
+    }
+}

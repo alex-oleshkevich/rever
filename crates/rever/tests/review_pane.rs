@@ -1,6 +1,11 @@
 #![allow(clippy::disallowed_methods)]
 
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    io,
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
 
 use gpui_kit::base::test_support::texts;
 use gpui_kit::component::diff::{
@@ -13,11 +18,13 @@ use gpui_kit::{
     ScrollDelta, ScrollEvent, TestAppContext, WindowBounds, WindowOptions, point, px, size,
 };
 use rever::review_pane::{Cursor, PaneEvent, ReviewPane, shown_mode};
+use rever::workspace::apply_settings;
 use rever_core::{
-    DiffView, FileDiff, FileKind, FileStatus, Listing, Load, ProjectId, Review, ReviewId, Settings,
-    Stored, Target, UiMsg,
+    DiffView, FileDiff, FileKind, FileStatus, Highlights, Listing, Load, ProjectId, Review,
+    ReviewId, Settings, Stored, Target, Theme, UiMsg,
 };
 use rever_ui::Metrics;
+use tracing::Level;
 
 const METRICS: Metrics = Metrics {
     title_bar: px(34.),
@@ -1521,4 +1528,105 @@ async fn the_totals_start_where_the_header_name_starts(cx: &mut TestAppContext) 
         (f32::from(totals.left() - name.left())).abs() <= TOLERANCE,
         "{totals:?} {name:?}"
     );
+}
+
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl Log {
+    fn count(&self, cached: bool) -> usize {
+        let text = String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned();
+        let flag = format!("cached={cached}");
+        text.lines()
+            .filter(|line| line.contains("highlighted") && line.contains(&flag))
+            .count()
+    }
+
+    fn clear(&self) {
+        self.0.lock().unwrap().clear();
+    }
+}
+
+impl io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+// E7, AC 12
+// GIVEN a DEBUG log subscriber without ANSI as this thread's default
+// AND one text colored twice through a Highlights of its own, then the log emptied
+// WHEN the dark theme is applied and rs is shown, with src/a.rs collapsed by a click
+// THEN 4 highlighted lines are cached=false and none cached=true
+// WHEN rs is shown again, as a new Arc of equal files
+// THEN 4 are cached=false and 4 cached=true
+// WHEN the dark theme with ui_font_size 16 is applied
+// THEN still 4 and 4
+// WHEN the light theme with ui_font_size 16 is applied
+// THEN 4 and 8
+// AND the diff keeps its entity and src/a.rs stays collapsed
+// WHEN review 2 with the same files is shown
+// THEN 8 and 8
+#[gpui_kit::test]
+async fn a_review_is_colored_once(cx: &mut TestAppContext) {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .with_max_level(Level::DEBUG)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let own = Highlights::default();
+    own.highlight("rust", "fn main() {}");
+    own.highlight("rust", "fn main() {}");
+    // another test in this process may have switched the line off for this callsite
+    tracing::callsite::rebuild_interest_cache();
+    log.clear();
+
+    let harness = open(cx, WIDE).await;
+    let dark = Settings {
+        theme: Theme::Dark,
+        ..Settings::default()
+    };
+    cx.update(|cx| apply_settings(&dark, cx));
+    harness.show(cx, &rs(), &dark);
+    harness.click_label(cx, "Collapse src/a.rs");
+    let counts = || (log.count(false), log.count(true));
+    assert_eq!(counts(), (4, 0));
+
+    harness.show(cx, &rs(), &dark);
+    assert_eq!(counts(), (4, 4));
+
+    let dark_large = Settings {
+        theme: Theme::Dark,
+        ui_font_size: 16,
+        ..Settings::default()
+    };
+    cx.update(|cx| apply_settings(&dark_large, cx));
+    harness.settle(cx);
+    harness.settle(cx);
+    assert_eq!(counts(), (4, 4));
+
+    let diff = harness.diff(cx).entity_id();
+    let light_large = Settings {
+        theme: Theme::Light,
+        ui_font_size: 16,
+        ..Settings::default()
+    };
+    cx.update(|cx| apply_settings(&light_large, cx));
+    harness.settle(cx);
+    harness.settle(cx);
+    assert_eq!(counts(), (4, 8));
+    assert_eq!(harness.diff(cx).entity_id(), diff);
+    assert!(harness.collapsed(cx, "src/a.rs"));
+
+    harness.show(cx, &review(2, vec![a(), l(), g()]), &light_large);
+    assert_eq!(counts(), (8, 8));
 }

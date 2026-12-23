@@ -222,13 +222,13 @@ flowchart TD
  git diff -U<whole file> (files that start expanded) ─┐
  git diff -U3 (generated, lockfiles, > 5k changed)  ──┴► per-file patch ──► DiffFile::parse_with (background)
  core: forge hunks decide which lines take comments; drafts re-anchor across heads
- DiffState::with_syntax_highlighter(core highlight fn) ──► tree-sitter per hunk side, gpui background executor
+ DiffState::with_syntax_highlighter(core Highlights) ──► tree-sitter per hunk side, gpui background executor
 ```
 
 - Files that start expanded get full-file context, and `with_context_lines(Some(3))` folds it, so expanding needs no second git call. Both sides of the file are in that patch, and a full-context patch is one hunk, so highlighting sees the whole file.
 - Files that start collapsed get `-U3`. Expanding one sends `ExpandFile`, which fetches its full-context patch and resets that file through `set_files` once.
 - Commentable lines come from the forge's own hunks; expanded context is read-only (PLAN D16).
-- Syntax colors go through `DiffState::with_syntax_highlighter`, which calls the core's pure `highlight(language, text)` once per hunk side off the main thread and caches the styles. The hook sees one hunk at a time, so a `-U3` hunk that starts inside a multi-line string or comment colors wrongly (E0: every line of such a hunk); full-context files are one hunk and color correctly. Span highlights are only for a few spans, such as search matches: `Diff` rebuilds their index on every render, and E0 measured 79 ms per frame when syntax colors went that way.
+- Syntax colors go through `DiffState::with_syntax_highlighter`, which calls the core's `Highlights::highlight(language, text)` once per hunk side off the main thread. It walks the query's captures itself, because `tree-sitter-highlight` cannot stop a slow query; a text over 2 MiB or 5 s stays plain, and after four such texts so does the rest of the review. The hook sees one hunk at a time, so a `-U3` hunk that starts inside a multi-line string or comment colors wrongly (E0: every line of such a hunk); full-context files are one hunk and color correctly. Span highlights are only for a few spans, such as search matches: `Diff` rebuilds their index on every render, and E0 measured 79 ms per frame when syntax colors went that way.
 - Split falls back to unified while the pane is narrower than the split minimum, and the toolbar shows the effective mode. Asking for split in a narrow pane hides the assistant panel when that makes room (PLAN §2.6).
 
 ### Keys
@@ -272,7 +272,7 @@ flowchart TD
 | GitHub GraphQL | query strings and serde structs | — | — | `graphql_client`: codegen for about five queries |
 | Storage | JSON files through `serde_json`, replaced atomically with `tempfile` | — | — | `rusqlite`: a database for per-review documents nobody queries across (PLAN D28) |
 | Git | the system `git` CLI (≥ 2.40 here, ≥ 2.30 on remotes); paths as lossy UTF-8, so a non-UTF-8 name shows U+FFFD (bead rever-6eo) | — | — | `gix`: can't serve the ssh path (D5); `gix-attributes`: replaced by `check-attr --source` |
-| Highlighting | `tree-sitter`, `tree-sitter-highlight`, one crate per curated grammar (docs/research/crates.md lists the 23) | 0.27.2 | MIT | `tree-sitter-language-pack`: mixed grammar licenses behind one label |
+| Highlighting | `tree-sitter`, one crate per curated grammar (docs/research/crates.md lists the 23) | 0.27.2 | MIT | `tree-sitter-language-pack`: mixed grammar licenses behind one label; `tree-sitter-highlight`: a query cannot be stopped |
 | Word diff | gpui-component's inline diff; `similar` for draft re-anchoring | similar 2.7 | Apache-2.0 | `similar` 3.2: a second copy next to gpui-component's 2.7 |
 | Agents | `agent-client-protocol` (v1, no `process` feature), `rmcp` (`server`, `transport-async-rw`) | 5.6.1, ≥ 3.12.1 | Apache-2.0 | — |
 | Terminal | `alacritty_terminal`, with its `tty` module for PTY and ConPTY | 0.26.0 | Apache-2.0 | `portable-pty` plus `vte`: two crates and our own grid, scrollback and selection; `wezterm-term`: not published on crates.io |
@@ -302,7 +302,7 @@ flowchart TD
 9. **Terminal output must not reach `update`.** A `yes` in a tab would flood the one `update` task and every `State` publish. Bytes stay in the effect runner's grid; the GUI holds the grid lock only while copying the visible cells. Shells run through `alacritty_terminal`'s `tty`, not the spawn helper; ConPTY opens no console window.
 10. **The remote agent's start script must end in `exec`.** POSIX `sh -s` stops reading stdin after the line it runs, so everything after the `exec` line belongs to the agent. Any output the script prints before `exec` corrupts the ACP stream.
 11. **GitHub's REST review endpoint rejects replies and file-level comments with 422.** Submit through GraphQL (PLAN §6). A REST reply needs the thread's root comment id.
-12. **Grammar licenses.** Every grammar crate and highlight query goes through `cargo deny` or the asset manifest. Fifteen grammar crates ship no license text and need a `clarify` entry for `cargo about`. nvim-treesitter queries use Neovim-only predicates; check each before copying.
+12. **Grammar licenses.** Every grammar crate and highlight query goes through `cargo deny` and the asset manifest, `docs/assets.md`. Ten grammar crates ship no license text and need a `clarify` entry for `cargo about`. nvim-treesitter queries use Neovim-only predicates; check each before copying.
 13. **A change made in a focus listener isn't drawn.** gpui runs `on_focus`, `on_blur`, `on_focus_in` and `on_focus_out` at the end of `Window::draw`, where `cx.notify` marks the view but asks for no frame: the change shows only after the next input. Make it in `cx.defer_in`. A test helper that draws a frame itself hides the fault, so such a test sends the key with `simulate_keystrokes` and draws nothing.
 
 ## 9. Decisions
@@ -321,4 +321,4 @@ flowchart TD
 | A10 | MCP is an `rmcp` server on `127.0.0.1` with a session token, reached through `rever-cli mcp`; replies are `Effect::McpReply` |
 | A11 | The tokio runtime lives on its own OS thread, started by `Core::start` and joined by `shutdown` |
 | A12 | Rust 1.100.0, pinned in `rust-toolchain.toml`: gpui-kit 0.13 needs `str::trim_prefix`, stable since 1.100 |
-| A13 | Syntax colors reach `Diff` through `with_syntax_highlighter` with the core's pure `highlight` function, never as span highlights (E0) |
+| A13 | Syntax colors reach `Diff` through `with_syntax_highlighter` with the core's `Highlights`, never as span highlights (E0, E7) |

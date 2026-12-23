@@ -47,6 +47,15 @@ pub struct Palette {
     pub modified: Hsla,
     pub draft: Hsla,
     pub suggestion: Hsla,
+    pub diff_add: Hsla,
+    pub diff_del: Hsla,
+    pub keyword: Hsla,
+    pub string: Hsla,
+    pub number: Hsla,
+    pub type_name: Hsla,
+    pub function: Hsla,
+    pub comment: Hsla,
+    pub macro_name: Hsla,
     pub error: Hsla,
     pub close_hover: Hsla,
     pub on_close_hover: Hsla,
@@ -80,6 +89,15 @@ impl Palette {
             modified: oklch(0.82, 0.1, 80.),
             draft: oklch(0.78, 0.09, 80.).alpha(0.07),
             suggestion: oklch(0.72, 0.1, 155.).alpha(0.09),
+            diff_add: oklch(0.685, 0.11, 155.),
+            diff_del: oklch(0.71, 0.11, 20.),
+            keyword: oklch(0.84, 0.09, 300.),
+            string: oklch(0.825, 0.08, 140.),
+            number: oklch(0.84, 0.08, 60.),
+            type_name: oklch(0.83, 0.07, 210.),
+            function: oklch(0.835, 0.08, 255.),
+            comment: oklch(0.835, 0.01, 255.),
+            macro_name: oklch(0.845, 0.08, 350.),
             error: oklch(0.78, 0.11, 20.),
             close_hover: oklch(0.54, 0.2, 27.),
             on_close_hover: oklch(0.99, 0.002, 27.),
@@ -113,6 +131,15 @@ impl Palette {
             modified: oklch(0.47, 0.1, 70.),
             draft: oklch(0.8, 0.1, 80.).alpha(0.12),
             suggestion: oklch(0.6, 0.12, 155.).alpha(0.08),
+            diff_add: oklch(0.483, 0.12, 155.),
+            diff_del: oklch(0.512, 0.12, 20.),
+            keyword: oklch(0.415, 0.16, 300.),
+            string: oklch(0.39, 0.1, 140.),
+            number: oklch(0.405, 0.1, 60.),
+            type_name: oklch(0.39, 0.07, 210.),
+            function: oklch(0.4, 0.14, 255.),
+            comment: oklch(0.4, 0.01, 255.),
+            macro_name: oklch(0.415, 0.14, 350.),
             error: oklch(0.46, 0.16, 20.),
             close_hover: oklch(0.54, 0.2, 27.),
             on_close_hover: oklch(0.99, 0.002, 27.),
@@ -282,16 +309,13 @@ pub fn apply_theme(
         );
         colors.popover = palette.raised;
         fill(
-            [
-                &mut colors.danger,
-                &mut colors.danger_hover,
-                &mut colors.danger_active,
-            ],
+            [&mut colors.danger_hover, &mut colors.danger_active],
             palette.error,
         );
+        colors.danger = palette.diff_del;
         colors.title_bar = palette.chrome;
         colors.status_bar = palette.chrome;
-        colors.success = palette.add;
+        colors.success = palette.diff_add;
         colors.selection = palette.selection;
         colors.danger_foreground = palette.on_close_hover;
         let style = &mut Arc::make_mut(&mut theme.highlight_theme).style;

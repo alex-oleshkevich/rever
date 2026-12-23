@@ -763,7 +763,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:109c356987b8152b265c9f49b9948f8b45a66cf15106bf35cfb7c25dc1555018
+  content_hash: sha256:30edf731cc2f14174da120fb5ee75ace4983d9373e7152464d89465039b37ae9
 - kind: project-relative
   target: claude
   value: .claude/skills/flamegraphs
@@ -1420,7 +1420,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:9cd9fd0a6754e8964ba7ad0256d52918c485f82571e92156624bd4624b2d49eb
+  content_hash: sha256:30078a165296077932a7cb779b287afc18a3e7930aabf6108e9ad4747bbdeb4d
 - kind: project-relative
   target: claude
   value: .claude/skills/rever-ui/references/mockup.md
@@ -1447,7 +1447,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:91b4fdbef74c9355304efe19c6c64e4b7a8ef4888f09e63db84da8c2e76182b5
+  content_hash: sha256:e6375c85feee98114c093b68de4cd26cb3e6237cb3dcfa9da03517831afaf565
 - kind: project-relative
   target: claude
   value: .claude/skills/rust-best-practices
@@ -2014,7 +2014,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:109c356987b8152b265c9f49b9948f8b45a66cf15106bf35cfb7c25dc1555018
+  content_hash: sha256:30edf731cc2f14174da120fb5ee75ace4983d9373e7152464d89465039b37ae9
 - kind: project-relative
   target: codex
   value: .agents/skills/flamegraphs
@@ -2671,7 +2671,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:9cd9fd0a6754e8964ba7ad0256d52918c485f82571e92156624bd4624b2d49eb
+  content_hash: sha256:30078a165296077932a7cb779b287afc18a3e7930aabf6108e9ad4747bbdeb4d
 - kind: project-relative
   target: codex
   value: .agents/skills/rever-ui/references/mockup.md
@@ -2698,7 +2698,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:91b4fdbef74c9355304efe19c6c64e4b7a8ef4888f09e63db84da8c2e76182b5
+  content_hash: sha256:e6375c85feee98114c093b68de4cd26cb3e6237cb3dcfa9da03517831afaf565
 - kind: project-relative
   target: codex
   value: .agents/skills/rust-best-practices
@@ -3208,27 +3208,27 @@ local_deployed_files:
 local_deployed_file_hashes:
   .agents/skills/acp/SKILL.md: sha256:b7ff012b59e2029a8390e999c93a6099dab7b31d7a8dace4e31dd35f185113e0
   .agents/skills/code-style/SKILL.md: sha256:4e954b753aa37bf01ec2249895dfefdf5761cd72deab4d2fa1fd376b33a3df3f
-  .agents/skills/diff-view/SKILL.md: sha256:109c356987b8152b265c9f49b9948f8b45a66cf15106bf35cfb7c25dc1555018
+  .agents/skills/diff-view/SKILL.md: sha256:30edf731cc2f14174da120fb5ee75ace4983d9373e7152464d89465039b37ae9
   .agents/skills/live-run/SKILL.md: sha256:d68e373e8a5cd8b78acd45249acb661bb34d2523cb897742b8a65c3be32b9f55
   .agents/skills/locks/SKILL.md: sha256:b637e021eca211672f1e7129c18ad9aa01e303c186c8ca03a1e3253b903d39ef
   .agents/skills/logging/SKILL.md: sha256:4a7e9937d3f3911b28fd2da64bf59ee5c8495f117c3e52a93cbd9673e598675c
   .agents/skills/rever-planning/SKILL.md: sha256:7e1625c9f5a3eb0baa339e80e209baed97721aef8c679d3d269306dd25e7b9e2
-  .agents/skills/rever-ui/SKILL.md: sha256:9cd9fd0a6754e8964ba7ad0256d52918c485f82571e92156624bd4624b2d49eb
+  .agents/skills/rever-ui/SKILL.md: sha256:30078a165296077932a7cb779b287afc18a3e7930aabf6108e9ad4747bbdeb4d
   .agents/skills/rever-ui/references/mockup.md: sha256:a15b3921d6eaf9c013770e07bfe590c3b3df4ff7daae4eab09e5f984c003ecc8
   .agents/skills/rever-ui/references/review-patterns.md: sha256:7990f2c96dc510a43df334a5aea7f650847dafa557caf90e79046111bc2cf06b
-  .agents/skills/rever-ui/scripts/contrast.py: sha256:91b4fdbef74c9355304efe19c6c64e4b7a8ef4888f09e63db84da8c2e76182b5
+  .agents/skills/rever-ui/scripts/contrast.py: sha256:e6375c85feee98114c093b68de4cd26cb3e6237cb3dcfa9da03517831afaf565
   .agents/skills/testing/SKILL.md: sha256:6dce3ca9eac2215ff6bf7430a04c9ed4811c1bc037b3b45a4e2424dc5d339e4f
   .agents/skills/work-loop/SKILL.md: sha256:01c770e48f51a8688b9b375bb717014d237f7b1d690a49ecd9e74cc251259238
   .claude/skills/acp/SKILL.md: sha256:b7ff012b59e2029a8390e999c93a6099dab7b31d7a8dace4e31dd35f185113e0
   .claude/skills/code-style/SKILL.md: sha256:4e954b753aa37bf01ec2249895dfefdf5761cd72deab4d2fa1fd376b33a3df3f
-  .claude/skills/diff-view/SKILL.md: sha256:109c356987b8152b265c9f49b9948f8b45a66cf15106bf35cfb7c25dc1555018
+  .claude/skills/diff-view/SKILL.md: sha256:30edf731cc2f14174da120fb5ee75ace4983d9373e7152464d89465039b37ae9
   .claude/skills/live-run/SKILL.md: sha256:d68e373e8a5cd8b78acd45249acb661bb34d2523cb897742b8a65c3be32b9f55
   .claude/skills/locks/SKILL.md: sha256:b637e021eca211672f1e7129c18ad9aa01e303c186c8ca03a1e3253b903d39ef
   .claude/skills/logging/SKILL.md: sha256:4a7e9937d3f3911b28fd2da64bf59ee5c8495f117c3e52a93cbd9673e598675c
   .claude/skills/rever-planning/SKILL.md: sha256:7e1625c9f5a3eb0baa339e80e209baed97721aef8c679d3d269306dd25e7b9e2
-  .claude/skills/rever-ui/SKILL.md: sha256:9cd9fd0a6754e8964ba7ad0256d52918c485f82571e92156624bd4624b2d49eb
+  .claude/skills/rever-ui/SKILL.md: sha256:30078a165296077932a7cb779b287afc18a3e7930aabf6108e9ad4747bbdeb4d
   .claude/skills/rever-ui/references/mockup.md: sha256:a15b3921d6eaf9c013770e07bfe590c3b3df4ff7daae4eab09e5f984c003ecc8
   .claude/skills/rever-ui/references/review-patterns.md: sha256:7990f2c96dc510a43df334a5aea7f650847dafa557caf90e79046111bc2cf06b
-  .claude/skills/rever-ui/scripts/contrast.py: sha256:91b4fdbef74c9355304efe19c6c64e4b7a8ef4888f09e63db84da8c2e76182b5
+  .claude/skills/rever-ui/scripts/contrast.py: sha256:e6375c85feee98114c093b68de4cd26cb3e6237cb3dcfa9da03517831afaf565
   .claude/skills/testing/SKILL.md: sha256:6dce3ca9eac2215ff6bf7430a04c9ed4811c1bc037b3b45a4e2424dc5d339e4f
   .claude/skills/work-loop/SKILL.md: sha256:01c770e48f51a8688b9b375bb717014d237f7b1d690a49ecd9e74cc251259238

@@ -1,5 +1,6 @@
 mod editor;
 mod git;
+mod highlight;
 mod keymap;
 mod runtime;
 mod settings;
@@ -7,12 +8,10 @@ mod spawn;
 mod store;
 
 use std::{
-    cell::RefCell,
     ffi::OsString,
     fs::{File, OpenOptions, TryLockError, create_dir_all},
-    ops::Range,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -24,8 +23,8 @@ use tokio::{
     runtime::Builder,
     sync::{mpsc, oneshot, watch},
 };
-use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
 
+pub use highlight::{Highlights, Kind, Spans};
 pub use rever_model::{
     Anchor, Appearance, Binding, Branch, Commit, Control, DiffView, Draft, DraftId, DraftInput,
     FileDiff, FileKind, FileLoad, FileStatus, FileText, GitCheck, JobId, Layout, LineRef, LineSide,
@@ -36,24 +35,9 @@ pub use rever_model::{
     starts_collapsed, target_choices,
 };
 
-const HIGHLIGHT_NAMES: [&str; 10] = [
-    "keyword", "function", "type", "string", "comment", "number", "constant", "property",
-    "operator", "variable",
-];
 const WORKER_THREADS: usize = 2;
 const LOCK_WAIT: Duration = Duration::from_secs(1);
 const LOCK_RETRY: Duration = Duration::from_millis(20);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Keyword,
-    String,
-    Comment,
-    Type,
-    Function,
-    Number,
-    Other,
-}
 
 pub struct CoreConfig {
     pub config_dir: PathBuf,
@@ -210,65 +194,4 @@ impl Core {
             thread.join().ok();
         }
     }
-}
-
-fn rust_config() -> Option<&'static HighlightConfiguration> {
-    static CONFIG: OnceLock<Option<HighlightConfiguration>> = OnceLock::new();
-    CONFIG
-        .get_or_init(|| {
-            let mut config = HighlightConfiguration::new(
-                tree_sitter_rust::LANGUAGE.into(),
-                "rust",
-                tree_sitter_rust::HIGHLIGHTS_QUERY,
-                "",
-                "",
-            )
-            .ok()?;
-            config.configure(&HIGHLIGHT_NAMES);
-            Some(config)
-        })
-        .as_ref()
-}
-
-fn kind(class: usize) -> Kind {
-    match HIGHLIGHT_NAMES[class] {
-        "keyword" => Kind::Keyword,
-        "function" => Kind::Function,
-        "type" => Kind::Type,
-        "string" => Kind::String,
-        "comment" => Kind::Comment,
-        "number" => Kind::Number,
-        _ => Kind::Other,
-    }
-}
-
-pub fn highlight(language: &str, text: &str) -> Vec<(Range<usize>, Kind)> {
-    thread_local! {
-        static HIGHLIGHTER: std::cell::RefCell<Highlighter> = RefCell::new(Highlighter::new());
-    }
-    let Some(config) = rust_config().filter(|_| language.eq_ignore_ascii_case("rust")) else {
-        return Vec::new();
-    };
-    HIGHLIGHTER.with_borrow_mut(|highlighter| {
-        let Ok(events) = highlighter.highlight(config, text.as_bytes(), None, None, |_| None)
-        else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        let mut stack = Vec::new();
-        for event in events.flatten() {
-            match event {
-                HighlightEvent::HighlightStart(h) => stack.push(h.0),
-                HighlightEvent::HighlightEnd => {
-                    stack.pop();
-                }
-                HighlightEvent::Source { start, end } => {
-                    if let Some(&class) = stack.last() {
-                        out.push((start..end, kind(class)));
-                    }
-                }
-            }
-        }
-        out
-    })
 }

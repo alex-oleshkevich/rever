@@ -22,8 +22,8 @@ use rever::{
     workspace::apply_settings,
 };
 use rever_core::{
-    Anchor, Draft, DraftId, FileDiff, FileKind, FileStatus, LineRef, LineSide, Listing, Load,
-    ProjectId, Review, ReviewId, Settings, Stored, Target,
+    Anchor, Draft, DraftId, FileDiff, FileKind, FileStatus, Highlights, LineRef, LineSide, Listing,
+    Load, ProjectId, Review, ReviewId, Settings, Stored, Target,
 };
 use rever_testkit::{FILE_COUNT, FixtureFile};
 use rever_ui::Metrics;
@@ -42,6 +42,9 @@ const TYPED_LINES: usize = 20;
 const DRAFT_FILES: usize = 200;
 const PLACE_RUNS: usize = 20;
 const FRAME_FLOOR_MS: f64 = 8.3;
+const TYPICAL_FIRST: usize = 2;
+const TYPICAL_FILES: usize = 20;
+const FIRST_FILE_MS: f64 = 100.;
 const MOTIONS: usize = 200;
 const LOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const METRICS: Metrics = Metrics {
@@ -731,9 +734,42 @@ async fn drafts_suite(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+// E7, AC 13
+// GIVEN fixture files 2 to 21, both sides of each, through one Highlights::default()
+// WHEN the 20 files are colored as rust, the first one first
+// THEN the first file is colored in at most 100 ms
+fn typical_suite() {
+    let fixture = rever_testkit::stress_fixture();
+    let typical = &fixture[TYPICAL_FIRST..TYPICAL_FIRST + TYPICAL_FILES];
+    let own = Highlights::default();
+    let color = |file: &FixtureFile| {
+        assert!(!own.highlight("rust", &file.old).is_empty());
+        assert!(!own.highlight("rust", &file.new).is_empty());
+    };
+
+    let start = Instant::now();
+    color(&typical[0]);
+    let first = start.elapsed();
+    for file in &typical[1..] {
+        color(file);
+    }
+    let all = start.elapsed();
+
+    println!(
+        "[typical] first file colored: {:.1} ms",
+        first.as_secs_f64() * 1000.
+    );
+    println!(
+        "[typical] 20 files colored: {:.1} ms",
+        all.as_secs_f64() * 1000.
+    );
+    assert!(first.as_secs_f64() * 1000. <= FIRST_FILE_MS);
+}
+
 #[gpui_kit::test]
 #[ignore]
 async fn bench_scroll_jump_toggle(cx: &mut TestAppContext) {
+    typical_suite();
     cx.update(|cx| {
         gpui_kit::init(cx);
         rever::spike::bind_keys(cx);

@@ -31,8 +31,8 @@ use gpui_kit::{
     px,
 };
 use rever_core::{
-    Anchor, DiffView, Draft, DraftId, DraftInput, FileDiff, Review, ReviewId, Settings, Stored,
-    UiMsg, is_viewed, starts_collapsed,
+    Anchor, DiffView, Draft, DraftId, DraftInput, FileDiff, Highlights, Review, ReviewId, Settings,
+    Stored, UiMsg, is_viewed, starts_collapsed,
 };
 use rever_ui::{
     MENU_ROW_HEIGHT, Palette, disabled_option_row, hint, icon_button, key_text, kit_rem, menu,
@@ -48,6 +48,7 @@ use crate::{
     },
     file_view::code_size,
     nav::{NavLine, is_stop, nav_lines},
+    syntax::highlighter,
     targets::{display_text, text_tooltip},
     workspace::{MarkViewedAndNext, ToggleDiffMode, ToggleWhitespace},
 };
@@ -146,6 +147,9 @@ pub struct ReviewPane {
     stored: Stored,
     _parse: Option<Task<()>>,
     _diff_subscriptions: Vec<Subscription>,
+    highlights: Arc<Highlights>,
+    palette: Palette,
+    _palette: Subscription,
 }
 
 struct Press {
@@ -210,6 +214,16 @@ pub fn shown_mode(asked: DiffMode, width: Pixels) -> DiffMode {
 impl ReviewPane {
     pub fn new(workspace_focus: FocusHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let diff = cx.new(|cx| DiffState::new([], cx));
+        // the global is set on every settings change, font sizes included
+        let _palette = cx.observe_global::<Palette>(|pane, cx| {
+            let palette = *cx.global::<Palette>();
+            if palette != pane.palette {
+                pane.palette = palette;
+                let highlight = highlighter(pane.highlights.clone(), palette);
+                pane.diff
+                    .update(cx, |diff, cx| diff.set_syntax_highlighter(highlight, cx));
+            }
+        });
         let mut pane = Self {
             diff,
             review_id: None,
@@ -248,6 +262,9 @@ impl ReviewPane {
             stored: Stored::Loading,
             _parse: None,
             _diff_subscriptions: Vec::new(),
+            highlights: Arc::default(),
+            palette: *cx.global::<Palette>(),
+            _palette,
         };
         pane.watch_diff(window, cx);
         pane
@@ -329,6 +346,7 @@ impl ReviewPane {
         if new_review {
             self.cursor = None;
             self.jump_to = None;
+            self.highlights = Arc::default();
             self.new_diff(Vec::new(), Vec::new(), window, cx);
         } else {
             self.keep_composer(cx);
@@ -1691,6 +1709,7 @@ impl ReviewPane {
                 .with_mode(mode)
                 .with_context_lines(context)
                 .with_inline_unit(Some(DiffInlineUnit::Word))
+                .with_syntax_highlighter(highlighter(self.highlights.clone(), self.palette))
         });
         self.watch_diff(window, cx);
 

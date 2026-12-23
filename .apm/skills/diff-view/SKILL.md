@@ -28,9 +28,13 @@ There is no leading slot above the first file, so the Overview is its own view.
 
 ## Syntax colors
 
-- Pass the core's pure `highlight` through `DiffState::with_syntax_highlighter` (state.rs:489), a
-  `Fn(&str language, &str text) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync`. Map each
-  `Kind` with `cx.theme().highlight_theme.style(name)`.
+- `ReviewPane::new_diff` passes `syntax::highlighter(highlights, palette)` to
+  `DiffState::with_syntax_highlighter` (state.rs:489), a
+  `Fn(&str language, &str text) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync`. The core's
+  `Highlights` is one per shown review: 5 s per text, a cache of kinds, not colors. A theme switch
+  calls `set_syntax_highlighter` with the same `Highlights`, which keeps scroll, selection and folds.
+- The kit draws `+` and `−` in `theme.success` and `theme.danger` and derives the tints from them, so
+  both are the `Palette`'s `diff_add` and `diff_del`. Errors use `Palette.error`.
 - It runs on the background executor, once per hunk side, one file at a time, and caches the
   result. The first paint shows uncolored rows; colors arrive as files finish.
 - Syntax colors never go through `span_highlights`: `Diff` rebuilds that index every render, which
@@ -49,16 +53,18 @@ Linux, release, headless bench, 2,000 files with highlights and word diff on:
 
 | | Result | Budget (PLAN §8) |
 |---|---|---|
-| Scroll, whole fixture, p99 | 3.7 ms | ≤ 4.2 ms aim, ≤ 8.3 ms floor |
+| Scroll, whole fixture, p99 | 4.5 ms in the pane, colors on (E7) | ≤ 4.2 ms aim, ≤ 8.3 ms floor |
 | Composer typing, p99 | 14.9 ms | over the 8.3 ms floor: laying out the textarea and the visible page |
 | Unified/split switch | about 105 ms | accepted (D27) |
-| All colors done (real window) | about 8 s; first paint 0.25 s | about 8 s accepted; 100 ms on a typical MR |
-| Heap / RSS | 758 MB / 829 MB | ≤ 900 MB |
+| All colors done (real window) | about 12 s on a busy machine, 10 s in the bench; the diff itself shows after about 1 s | about 8 s accepted; 100 ms on a typical MR (first file: 18 ms, 20 files: 76 ms) |
+| RSS (real window, E7) | 1.12 to 1.24 GB after opening, 1.36 to 1.55 GB between reloads, 1.82 GB peak | ≤ 1 GB: over, bead rever-iri |
 
 - The switch is about 22 ms in `set_mode`'s rebuild plus about 70 ms laying the list out again in
   the next frame (`keep_row_height_hint`, state.rs:1654). It scales with rows: 59 ms with 0 context
   lines, 36 ms with every file collapsed. Any fix belongs upstream (bead rever-x87).
-- Colors take 8 s because tree-sitter parsing 35 MB is parser-bound. Memory is dominated by
+- `show to ready` in `just bench` counts the colors too (about 15 s): the test executor runs every
+  background task before it parks. The app's own log line `diff shown` has the real time.
+- Colors take that long because tree-sitter parsing 35 MB is parser-bound. Memory is dominated by
   `LineSpans` at about 167 B per span (386 MB): a custom highlighter stores a full
   `HighlightStyle` per span. A typical MR's 3-line hunks are about ten times smaller.
 - Word diff is cheap (0.3 s for the whole fixture) and runs off the main thread.

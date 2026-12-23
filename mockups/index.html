@@ -18,11 +18,11 @@
   --hover: oklch(0.29 0.01 255); --active: oklch(0.33 0.012 255); --line: oklch(0.33 0.01 255); --line-strong: oklch(0.56 0.012 255);
   --text: oklch(0.92 0.006 255); --muted: oklch(0.77 0.01 255); --faint: oklch(0.7 0.01 255);
   --accent: oklch(0.77 0.1 255); --on-accent: oklch(0.2 0.02 255);
-  --add: oklch(0.79 0.11 155); --add-bg: oklch(0.72 0.1 155 / 0.09); --add-word: oklch(0.72 0.1 155 / 0.16);
-  --del: oklch(0.78 0.11 20); --del-bg: oklch(0.7 0.11 20 / 0.09); --del-word: oklch(0.7 0.11 20 / 0.16);
+  --add: oklch(0.79 0.11 155); --add-sign: oklch(0.685 0.11 155); --add-bg: oklch(0.685 0.11 155 / 0.12); --add-word: oklch(0.685 0.11 155 / 0.3); --sugg: oklch(0.72 0.1 155 / 0.09);
+  --del: oklch(0.78 0.11 20); --del-sign: oklch(0.71 0.11 20); --del-bg: oklch(0.71 0.11 20 / 0.12); --del-word: oklch(0.71 0.11 20 / 0.3);
   --mod: oklch(0.82 0.1 80); --draft-bg: oklch(0.78 0.09 80 / 0.07); --block: oklch(0.24 0.008 255); --sel: oklch(0.68 0.11 255 / 0.13); --cur: oklch(1 0 0 / 0.06);
-  --kw: oklch(0.8 0.09 300); --str: oklch(0.81 0.08 140); --num: oklch(0.81 0.08 60); --type: oklch(0.81 0.07 210);
-  --fn: oklch(0.8 0.08 255); --cmt: oklch(0.74 0.01 255); --mac: oklch(0.8 0.08 350);
+  --kw: oklch(0.84 0.09 300); --str: oklch(0.825 0.08 140); --num: oklch(0.84 0.08 60); --type: oklch(0.83 0.07 210);
+  --fn: oklch(0.835 0.08 255); --cmt: oklch(0.835 0.01 255); --mac: oklch(0.845 0.08 350);
   --shadow: 0 12px 40px oklch(0 0 0 / 0.45);
 }
 [data-theme="light"] {
@@ -30,11 +30,11 @@
   --hover: oklch(0.915 0.006 255); --active: oklch(0.885 0.012 255); --line: oklch(0.87 0.006 255); --line-strong: oklch(0.6 0.01 255);
   --text: oklch(0.23 0.01 255); --muted: oklch(0.44 0.01 255); --faint: oklch(0.48 0.01 255);
   --accent: oklch(0.46 0.15 255); --on-accent: oklch(0.99 0.002 255);
-  --add: oklch(0.43 0.11 155); --add-bg: oklch(0.6 0.12 155 / 0.08); --add-word: oklch(0.6 0.12 155 / 0.15);
-  --del: oklch(0.46 0.16 20); --del-bg: oklch(0.6 0.15 20 / 0.07); --del-word: oklch(0.6 0.15 20 / 0.14);
+  --add: oklch(0.43 0.11 155); --add-sign: oklch(0.483 0.12 155); --add-bg: oklch(0.483 0.12 155 / 0.12); --add-word: oklch(0.483 0.12 155 / 0.3); --sugg: oklch(0.6 0.12 155 / 0.08);
+  --del: oklch(0.46 0.16 20); --del-sign: oklch(0.512 0.12 20); --del-bg: oklch(0.512 0.12 20 / 0.12); --del-word: oklch(0.512 0.12 20 / 0.3);
   --mod: oklch(0.47 0.1 70); --draft-bg: oklch(0.8 0.1 80 / 0.12); --block: oklch(0.97 0.003 255); --sel: oklch(0.52 0.14 255 / 0.1); --cur: oklch(0 0 0 / 0.045);
-  --kw: oklch(0.45 0.16 300); --str: oklch(0.43 0.1 140); --num: oklch(0.45 0.11 60); --type: oklch(0.44 0.09 210);
-  --fn: oklch(0.44 0.14 255); --cmt: oklch(0.47 0.01 255); --mac: oklch(0.45 0.14 350);
+  --kw: oklch(0.415 0.16 300); --str: oklch(0.39 0.1 140); --num: oklch(0.405 0.1 60); --type: oklch(0.39 0.07 210);
+  --fn: oklch(0.4 0.14 255); --cmt: oklch(0.4 0.01 255); --mac: oklch(0.415 0.14 350);
   --shadow: 0 12px 40px rgb(20 30 50 / 0.18);
 }
 [data-theme] { --accent-soft: color-mix(in srgb, var(--accent) 16%, var(--editor)); }
@@ -183,6 +183,7 @@ body:has(.pop[role="menu"]) :is(.node, .commit).hl { box-shadow: none; }
 .ln { color: var(--faint); text-align: right; padding-right: 8px; font-size: 12px; }
 .ln:hover { color: var(--text); }
 .sign { color: var(--faint); text-align: center; }
+.u-add .sign, .sign.a-bg { color: var(--add-sign); } .u-del .sign, .sign.d-bg { color: var(--del-sign); }
 .addc { position: absolute; top: 2px; left: 86px; width: 18px; height: 18px; display: none; place-items: center; padding: 0; border: 0; border-radius: 3px; background: var(--active); color: var(--text); z-index: 1; }
 .addc:hover { background: var(--accent); color: var(--on-accent); }
 .addc .icon { width: 12px; height: 12px; stroke-width: 2; }
@@ -248,7 +249,7 @@ body.first #leftBody, body.first #targetPicker, body.first #submitBtn, body.firs
 .sblock { width: 50%; padding-left: 60px; }
 .sblock.r { margin-left: 50%; }
 .sblock .block { margin-left: 0; }
-pre.sugg { margin: 4px 0 0; padding: 4px 8px; background: var(--add-bg); font: var(--code-size)/1.5 var(--mono); white-space: pre-wrap; border-radius: 3px; user-select: text; }
+pre.sugg { margin: 4px 0 0; padding: 4px 8px; background: var(--sugg); font: var(--code-size)/1.5 var(--mono); white-space: pre-wrap; border-radius: 3px; user-select: text; }
 
 .ov { padding: 24px 24px 28px var(--gutter); font: var(--ui-size)/1.55 var(--ui); }
 .ov h2 { font-size: 15px; font-weight: 600; margin: 0 0 4px; }
@@ -745,7 +746,7 @@ const isCollapsed = (fi) => S.collapsed.has(fi) || (S.hideViewed && S.viewed.has
 const resetCommits = () => { S.commits = S.target.id === "wt" ? new Set() : new Set(COMMITS.map((c) => c.sha)); };
 const effMode = () => S.mode === "split" && $("diff").clientWidth < 760 ? "unified" : S.mode;
 
-const KW = new Set("fn let mut pub use struct impl if else match return async await self Self crate mod const static for in while loop where as move ref true false enum trait type dyn".split(" "));
+const KW = new Set("fn let mut pub use struct impl if else match return async await self Self crate mod const static for in while loop where as move ref enum trait type dyn".split(" "));
 function tokens(text, lang) {
   if (lang === "plain") return [{ t: text, c: "" }];
   if (lang === "md") return [{ t: text, c: /^#/.test(text) ? "t-h" : "" }];
@@ -755,7 +756,7 @@ function tokens(text, lang) {
     const s = m[0];
     let c = "";
     if (m[1]) c = "t-cmt"; else if (m[2]) c = "t-str"; else if (m[3]) c = "t-mac"; else if (m[4]) c = "t-num";
-    else if (m[5]) c = s.endsWith("!") ? "t-mac" : KW.has(s) ? "t-kw" : /^[A-Z]/.test(s) ? "t-type" : text[re.lastIndex] === "(" ? "t-fn" : "";
+    else if (m[5]) c = s.endsWith("!") ? "t-mac" : s === "true" || s === "false" ? "t-num" : KW.has(s) ? "t-kw" : /^[A-Z]/.test(s) ? "t-type" : text[re.lastIndex] === "(" ? "t-fn" : "";
     out.push({ t: s, c });
   }
   return out;

@@ -34,7 +34,7 @@ The spec is taken from `PLAN.md` §2–§12, `docs/architecture.md` §3–§8 an
 8. **Agents: ACP protocol v2 is a Preview behind `unstable_protocol_v2`,** and the `speed` config category is behind `unstable_speed_config_category`. PLAN §7 lists both as supported.
 9. **Paths: `etcetera` stays, but its `state_dir()` and `runtime_dir()` return `None` on macOS and Windows.** The log directory and the MCP socket need a fallback (data dir and temp dir).
 
-Confirmed as they stand: `rpds`, `tokio`, `reqwest`, `rusqlite` (bundled), `bstr` with the git CLI, `tree-sitter` + `tree-sitter-highlight` 0.27.2, `agent-client-protocol` 5.6.1, `rmcp` 3.12.1, `alacritty_terminal` 0.26.0, `secrecy`, `jsonc-parser`, `notify`, `frizbee`, `jiff`, `thiserror`, `clap`, `insta`, `proptest`, `httpmock`, `cargo-nextest`, `cargo-deny`, `cargo-about`.
+Confirmed as they stand: `rpds`, `tokio`, `reqwest`, `rusqlite` (bundled), `bstr` with the git CLI, `tree-sitter` 0.27.2, `agent-client-protocol` 5.6.1, `rmcp` 3.12.1, `alacritty_terminal` 0.26.0, `secrecy`, `jsonc-parser`, `notify`, `frizbee`, `jiff`, `thiserror`, `clap`, `insta`, `proptest`, `httpmock`, `cargo-nextest`, `cargo-deny`, `cargo-about`.
 
 ### Needs no crate
 
@@ -217,7 +217,7 @@ Confirmed as they stand: `rpds`, `tokio`, `reqwest`, `rusqlite` (bundled), `bstr
 
 | Need | Pick | Version | License | Last release | Why | Rejected alternatives |
 |---|---|---|---|---|---|---|
-| Parser and highlighter | `tree-sitter`, `tree-sitter-highlight` ([crate][c-ts], [crate][c-tsh]) | 0.27.2 | MIT | 2026-11-07 | The same `tree-sitter` version gpui-component's optional highlighter uses ([manifest][gpc-toml]), so enabling it later costs no second copy. 27.8k stars, pushed today. `tree-sitter-highlight` deps: 14 | `tree-sitter-language-pack` 2.0.0 ([crate][c-tslp]): mixed grammar licenses behind one label (as §7). gpui-component's own `tree-sitter-languages` feature: highlights per hunk side, which §4 already rules out |
+| Parser and highlighter | `tree-sitter` ([crate][c-ts]); `tree-sitter-highlight` ([crate][c-tsh]) was dropped in E7, a slow query in it cannot be stopped | 0.27.2 | MIT | 2026-11-07 | The same `tree-sitter` version gpui-component's optional highlighter uses ([manifest][gpc-toml]), so enabling it later costs no second copy. 27.8k stars, pushed today | `tree-sitter-language-pack` 2.0.0 ([crate][c-tslp]): mixed grammar licenses behind one label (as §7). gpui-component's own `tree-sitter-languages` feature: highlights per hunk side, which §4 already rules out |
 | Highlight queries | the query shipped in each grammar crate; nvim-treesitter (Apache-2.0, [repo][nvim-ts]) where one is missing | — | — | — | Every pick below ships `queries/highlights.scm` and a `HIGHLIGHTS_QUERY`-style const. TypeScript and TSX queries hold only additions; the grammar's `tree-sitter.json` chains JavaScript's (and JSX's) after them ([tree-sitter.json][ts-json]); C++ chains C's the same way | Helix queries: MPL-2.0 ([repo][helix]). Zed's queries: they live in `crates/languages`, which is GPL-3.0-or-later ([Cargo.toml][zed-lang]) |
 
 ### Grammar crates

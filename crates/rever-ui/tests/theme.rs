@@ -180,14 +180,12 @@ fn window_options_are_client_decorated(cx: &mut TestAppContext) {
 // THEN Palette::dark().add is oklch(0.79, 0.11, 155.) and Palette::light().add is oklch(0.43, 0.11, 155.)
 // AND after each call the theme's success is the palette add
 // AND after each call the theme's danger is the palette error
+// Superseded 2026-12-23 (E7): THEN after each call success is diff_add, danger is diff_del and danger_hover is the palette error
 #[gpui_kit::test]
 fn diff_colors_follow_the_palette(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
 
     cx.update(|cx| {
-        assert_eq!(Palette::dark().add, oklch(0.79, 0.11, 155.));
-        assert_eq!(Palette::light().add, oklch(0.43, 0.11, 155.));
-
         apply_theme(
             ThemeMode::Dark,
             Palette::dark(),
@@ -196,8 +194,9 @@ fn diff_colors_follow_the_palette(cx: &mut TestAppContext) {
             cx,
         );
 
-        assert_eq!(cx.theme().success, Palette::dark().add);
-        assert_eq!(cx.theme().danger, Palette::dark().error);
+        assert_eq!(cx.theme().success, Palette::dark().diff_add);
+        assert_eq!(cx.theme().danger, Palette::dark().diff_del);
+        assert_eq!(cx.theme().danger_hover, Palette::dark().error);
 
         apply_theme(
             ThemeMode::Light,
@@ -207,9 +206,53 @@ fn diff_colors_follow_the_palette(cx: &mut TestAppContext) {
             cx,
         );
 
-        assert_eq!(cx.theme().success, Palette::light().add);
-        assert_eq!(cx.theme().danger, Palette::light().error);
+        assert_eq!(cx.theme().success, Palette::light().diff_add);
+        assert_eq!(cx.theme().danger, Palette::light().diff_del);
+        assert_eq!(cx.theme().danger_hover, Palette::light().error);
     });
+}
+
+// E7, AC 8
+// GIVEN the dark palette and the light palette
+// WHEN the syntax, diff and add fields are read
+// THEN diff_add is oklch(0.685, 0.11, 155.) in dark and oklch(0.483, 0.12, 155.) in light
+// AND diff_del is oklch(0.71, 0.11, 20.) in dark and oklch(0.512, 0.12, 20.) in light
+// AND keyword is oklch(0.84, 0.09, 300.) in dark and oklch(0.415, 0.16, 300.) in light
+// AND string is oklch(0.825, 0.08, 140.) in dark and oklch(0.39, 0.1, 140.) in light
+// AND number is oklch(0.84, 0.08, 60.) in dark and oklch(0.405, 0.1, 60.) in light
+// AND type_name is oklch(0.83, 0.07, 210.) in dark and oklch(0.39, 0.07, 210.) in light
+// AND function is oklch(0.835, 0.08, 255.) in dark and oklch(0.4, 0.14, 255.) in light
+// AND comment is oklch(0.835, 0.01, 255.) in dark and oklch(0.4, 0.01, 255.) in light
+// AND macro_name is oklch(0.845, 0.08, 350.) in dark and oklch(0.415, 0.14, 350.) in light
+// AND add is oklch(0.79, 0.11, 155.) in dark and oklch(0.43, 0.11, 155.) in light
+// AND error is oklch(0.78, 0.11, 20.) in dark and oklch(0.46, 0.16, 20.) in light
+#[test]
+fn syntax_colors_follow_the_mockup() {
+    let dark = Palette::dark();
+    let light = Palette::light();
+
+    assert_eq!(dark.diff_add, oklch(0.685, 0.11, 155.));
+    assert_eq!(light.diff_add, oklch(0.483, 0.12, 155.));
+    assert_eq!(dark.diff_del, oklch(0.71, 0.11, 20.));
+    assert_eq!(light.diff_del, oklch(0.512, 0.12, 20.));
+    assert_eq!(dark.keyword, oklch(0.84, 0.09, 300.));
+    assert_eq!(light.keyword, oklch(0.415, 0.16, 300.));
+    assert_eq!(dark.string, oklch(0.825, 0.08, 140.));
+    assert_eq!(light.string, oklch(0.39, 0.1, 140.));
+    assert_eq!(dark.number, oklch(0.84, 0.08, 60.));
+    assert_eq!(light.number, oklch(0.405, 0.1, 60.));
+    assert_eq!(dark.type_name, oklch(0.83, 0.07, 210.));
+    assert_eq!(light.type_name, oklch(0.39, 0.07, 210.));
+    assert_eq!(dark.function, oklch(0.835, 0.08, 255.));
+    assert_eq!(light.function, oklch(0.4, 0.14, 255.));
+    assert_eq!(dark.comment, oklch(0.835, 0.01, 255.));
+    assert_eq!(light.comment, oklch(0.4, 0.01, 255.));
+    assert_eq!(dark.macro_name, oklch(0.845, 0.08, 350.));
+    assert_eq!(light.macro_name, oklch(0.415, 0.14, 350.));
+    assert_eq!(dark.add, oklch(0.79, 0.11, 155.));
+    assert_eq!(light.add, oklch(0.43, 0.11, 155.));
+    assert_eq!(dark.error, oklch(0.78, 0.11, 20.));
+    assert_eq!(light.error, oklch(0.46, 0.16, 20.));
 }
 
 // AC 83
