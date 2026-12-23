@@ -1668,6 +1668,8 @@ impl ReviewPane {
             .filter(|path| old.is_file_collapsed(path))
             .cloned()
             .collect();
+        // gpui drops the old diff only after this update, so both would be in memory
+        self.diff.update(cx, |diff, cx| diff.set_files([], cx));
         self.new_diff(parsed, collapsed, window, cx);
         self.keep_cursor(cx);
         if let Some(active) = &self.active

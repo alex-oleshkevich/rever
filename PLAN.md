@@ -482,7 +482,7 @@ ACP agents advertise their own options; rever doesn't hard-code model lists.
 - One file with 50k lines and one line with 20k characters.
 - 200 threads.
 
-Memory: ≤ 150 MB idle on a typical MR (a guess until measured), ≤ 1 GB on the stress fixture. E0 measured 829 MB peak; about half is the diff view's per-span style storage (about 167 bytes per span). The GUI uses mimalloc, which peaks at about 950 MB over repeated reloads where glibc with one arena peaked at about 805 MB; the user chose mimalloc anyway (2026-12-08). With syntax colors (E7, 2026-12-23) the stress fixture is over the limit: 1.12 to 1.24 GB after opening, 1.82 GB peak over repeated reloads.
+Memory: ≤ 150 MB idle on a typical MR (a guess until measured), ≤ 1 GB on the stress fixture. E0 measured 829 MB peak; about half is the diff view's per-span style storage (about 167 bytes per span). The GUI uses mimalloc, which peaks at about 950 MB over repeated reloads where glibc with one arena peaked at about 805 MB; the user chose mimalloc anyway (2026-12-08). With syntax colors (E7, 2026-12-23) the stress fixture is over the limit: 1.12 to 1.24 GB after opening, 1.57 GB peak over repeated reloads.
 
 ### Techniques
 

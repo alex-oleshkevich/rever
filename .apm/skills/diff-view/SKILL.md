@@ -57,7 +57,7 @@ Linux, release, headless bench, 2,000 files with highlights and word diff on:
 | Composer typing, p99 | 14.9 ms | over the 8.3 ms floor: laying out the textarea and the visible page |
 | Unified/split switch | about 105 ms | accepted (D27) |
 | All colors done (real window) | about 12 s on a busy machine, 10 s in the bench; the diff itself shows after about 1 s | about 8 s accepted; 100 ms on a typical MR (first file: 18 ms, 20 files: 76 ms) |
-| RSS (real window, E7) | 1.12 to 1.24 GB after opening, 1.36 to 1.55 GB between reloads, 1.82 GB peak | ≤ 1 GB: over, bead rever-iri |
+| RSS (real window, E7) | 1.12 to 1.24 GB after opening, the same between reloads, 1.57 GB peak | ≤ 1 GB: over |
 
 - The switch is about 22 ms in `set_mode`'s rebuild plus about 70 ms laying the list out again in
   the next frame (`keep_row_height_hint`, state.rs:1654). It scales with rows: 59 ms with 0 context
