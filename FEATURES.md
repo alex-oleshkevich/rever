@@ -105,6 +105,7 @@ Correct colors, never in the way. Needs: E6.
 - ✅ Markdown with its code fences, HTML with its scripts and styles, YAML and Python
 - 📋 The rest of the 23 curated, permissively licensed tree-sitter grammars, all listed in the asset manifest
 - ✅ Both sides colored through `Diff`'s highlighter hook with the core's `Highlights`
+- ✅ The same colors for a file opened from the Explorer
 - ✅ Plain text first, colors within 100 ms; a text that takes over 5 s stays plain
 - ✅ Diff tints and token colors at 4.5:1 on every surface, in both themes
 

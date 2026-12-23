@@ -3,7 +3,8 @@ use std::sync::Arc;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    TestSupportExt as _, Window,
     base::TestTextExt as _,
     component::{
         ActiveTheme as _, IconName,
@@ -13,7 +14,7 @@ use gpui_kit::{
     },
     div, px,
 };
-use rever_core::{FileLoad, FileText, OpenFile, ReviewId, UiMsg};
+use rever_core::{FileLoad, FileText, Highlights, OpenFile, ReviewId, Spans, UiMsg};
 use rever_ui::{
     Palette, empty_state, failed_state, hint, icon_button, kit_rem, menu, menu_entry,
     menu_entry_with_disabled, panel_head,
@@ -22,6 +23,7 @@ use rever_ui::{
 use crate::{
     review_pane::OpenInEditor,
     sidebar::SidebarEvent,
+    syntax::{language, text_colors},
     targets::{display_text, text_tooltip},
     workspace::CloseFile,
 };
@@ -35,6 +37,11 @@ pub struct FileView {
     editor: Entity<EditorState>,
     review_id: Option<ReviewId>,
     file: Option<OpenFile>,
+    highlights: Arc<Highlights>,
+    spans: Spans,
+    palette: Palette,
+    _palette: Subscription,
+    _colors: Option<Task<()>>,
 }
 
 impl EventEmitter<SidebarEvent> for FileView {}
@@ -48,11 +55,24 @@ fn text(file: &OpenFile) -> Option<&Arc<str>> {
 
 impl FileView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // the global is set on every settings change, font sizes included
+        let _palette = cx.observe_global::<Palette>(|view, cx| {
+            let palette = *cx.global::<Palette>();
+            if palette != view.palette {
+                view.palette = palette;
+                view.install_colors(cx);
+            }
+        });
         Self {
             // the kit's own menu takes no element rows
             editor: cx.new(|cx| EditorState::new(window, cx).context_menu(false)),
             review_id: None,
             file: None,
+            highlights: Arc::default(),
+            spans: Spans::default(),
+            palette: *cx.global::<Palette>(),
+            _palette,
+            _colors: None,
         }
     }
 
@@ -79,6 +99,9 @@ impl FileView {
             return;
         }
 
+        if self.review_id != Some(review_id) {
+            self.highlights = Arc::default();
+        }
         let new = text(file);
         let same = match (self.file.as_ref().and_then(text), new) {
             (Some(old), Some(new)) => Arc::ptr_eq(old, new),
@@ -86,11 +109,36 @@ impl FileView {
             _ => false,
         };
         if !same && let Some(new) = new {
+            // the old text's colors would split characters of the new one
+            self.spans = Spans::default();
+            self.install_colors(cx);
             self.editor
                 .update(cx, |editor, cx| editor.set_value(new.clone(), window, cx));
+            self.color(language(&file.path), new.clone(), cx);
         }
         self.review_id = Some(review_id);
         self.file = Some(file.clone());
+        cx.notify();
+    }
+
+    fn color(&mut self, language: SharedString, text: Arc<str>, cx: &mut Context<Self>) {
+        let highlights = self.highlights.clone();
+        self._colors = Some(cx.spawn(async move |this, cx| {
+            let spans = cx
+                .background_spawn(async move { highlights.highlight(&language, &text) })
+                .await;
+            this.update(cx, |view, cx| {
+                view.spans = spans;
+                view.install_colors(cx);
+            })
+            .ok();
+        }));
+    }
+
+    fn install_colors(&mut self, cx: &mut Context<Self>) {
+        let colors = text_colors(self.spans.clone(), self.palette);
+        self.editor
+            .update(cx, |editor, cx| editor.set_highlighter_factory(colors, cx));
         cx.notify();
     }
 }
