@@ -2,21 +2,25 @@ use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandSt
 use gpui_kit::component::diff::DiffMode;
 use std::sync::Arc;
 
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::{
     Action, App, Entity, InteractiveElement as _, SharedString, StatefulInteractiveElement as _,
     Window,
 };
+use rever_core::Anchor;
 use rever_ui::{command_row, file_row, key_text, palette, palette_footer, shortcut_row};
 
+use crate::drafts::{PlacedDraft, location};
 use crate::review_pane::{
-    NextChange, NextFile, NextLine, OpenInEditor, PreviousChange, PreviousFile, PreviousLine,
+    AddComment, CancelComment, Comment, NextChange, NextFile, NextLine, NextThread, OpenInEditor,
+    PreviousChange, PreviousFile, PreviousLine, PreviousThread, SuggestChange,
 };
 use crate::settings::OpenSettings;
 use crate::targets::{display_text, text_tooltip};
 use crate::workspace::{
-    FocusSidebar, GoToFile, MarkViewedAndNext, OpenCommandPalette, OpenFolder,
-    ShowKeyboardShortcuts, SwitchProject, SwitchReview, ToggleAssistant, ToggleDiffMode,
-    ToggleFileTree, ToggleSidebar, ToggleTerminal, ToggleTheme, ToggleViewedHidden,
+    ExportReview, FocusSidebar, GoToFile, GoToThread, MarkViewedAndNext, OpenCommandPalette,
+    OpenFolder, ShowKeyboardShortcuts, SwitchProject, SwitchReview, ToggleAssistant,
+    ToggleDiffMode, ToggleFileTree, ToggleSidebar, ToggleTerminal, ToggleTheme, ToggleViewedHidden,
     ToggleWhitespace, ToggleZen,
 };
 
@@ -29,22 +33,33 @@ pub enum Overlay {
     Commands(Entity<CommandState>),
     Shortcuts(Entity<CommandState>),
     Files(Entity<CommandState>),
+    Threads(Entity<CommandState>),
 }
 
 impl Overlay {
     pub fn state(&self) -> &Entity<CommandState> {
         match self {
-            Self::Commands(state) | Self::Shortcuts(state) | Self::Files(state) => state,
+            Self::Commands(state)
+            | Self::Shortcuts(state)
+            | Self::Files(state)
+            | Self::Threads(state) => state,
         }
     }
 }
 
+pub fn short_location(anchor: &Anchor) -> SharedString {
+    let location = location(anchor);
+    display_text(location.rsplit('/').next().unwrap_or_default())
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn view(
     overlay: &Overlay,
     mode: Option<DiffMode>,
     whitespace: Option<bool>,
     viewed: Option<bool>,
     files: &[Arc<str>],
+    drafts: &[PlacedDraft],
     window: &Window,
     cx: &App,
 ) -> Command {
@@ -80,6 +95,10 @@ pub fn view(
             let go_to_file = whitespace.map(|_| command_item("Go to file", Box::new(GoToFile)));
             let switch_review =
                 whitespace.map(|_| command_item("Switch review", Box::new(SwitchReview)));
+            let go_to_thread =
+                (!drafts.is_empty()).then(|| command_item("Go to thread…", Box::new(GoToThread)));
+            let export_review =
+                whitespace.map(|_| command_item("Export review", Box::new(ExportReview)));
 
             let command = command.placeholder("Search commands").items(
                 [
@@ -93,6 +112,7 @@ pub fn view(
                 .chain(diff_mode)
                 .chain(hide_whitespace)
                 .chain(hide_viewed)
+                .chain(go_to_thread)
                 .chain([command_item(
                     "Keyboard shortcuts",
                     Box::new(ShowKeyboardShortcuts),
@@ -101,8 +121,9 @@ pub fn view(
                 .chain(file_tree)
                 .chain(go_to_file)
                 .chain(switch_review)
+                .chain([command_item("Switch project", Box::new(SwitchProject))])
+                .chain(export_review)
                 .chain([
-                    command_item("Switch project", Box::new(SwitchProject)),
                     command_item("Open folder…", Box::new(OpenFolder)),
                     command_item("Toggle theme", Box::new(ToggleTheme)),
                     command_item("Settings", Box::new(OpenSettings)),
@@ -127,6 +148,19 @@ pub fn view(
                 }));
             palette_footer(command, "Open")
         }
+        Overlay::Threads(_) => {
+            let command = command
+                .placeholder("Search threads")
+                .items(drafts.iter().map(|placed| {
+                    let body = display_text(placed.draft.body.lines().next().unwrap_or_default());
+                    let location = short_location(&placed.draft.anchor);
+                    CommandItem::new().label(body.clone()).child(move |_, cx| {
+                        command_row(body.clone(), Some(location.clone()), cx)
+                            .test_text(body.clone())
+                    })
+                }));
+            palette_footer(command, "Open")
+        }
         Overlay::Shortcuts(_) => {
             let rows: [(&'static str, Box<dyn Action>); 8] = [
                 ("Command palette", Box::new(OpenCommandPalette)),
@@ -138,7 +172,7 @@ pub fn view(
                 ("Settings", Box::new(OpenSettings)),
                 ("Keyboard shortcuts", Box::new(ShowKeyboardShortcuts)),
             ];
-            let pairs: [KeyPair; 3] = [
+            let pairs: [KeyPair; 4] = [
                 (
                     "Next or previous line",
                     Box::new(NextLine),
@@ -148,6 +182,11 @@ pub fn view(
                     "Next or previous change",
                     Box::new(NextChange),
                     Box::new(PreviousChange),
+                ),
+                (
+                    "Next or previous thread",
+                    Box::new(NextThread),
+                    Box::new(PreviousThread),
                 ),
                 (
                     "Next or previous file",
@@ -161,13 +200,20 @@ pub fn view(
             ];
             let mut navigate_items = pair_items(pairs, cx);
             navigate_items.extend(shortcut_items(navigate, cx));
-            let review: [(&'static str, Box<dyn Action>); 2] = [
+            let review: [(&'static str, Box<dyn Action>); 4] = [
+                ("Comment", Box::new(Comment)),
+                ("Suggest change", Box::new(SuggestChange)),
                 ("Mark viewed and go to next", Box::new(MarkViewedAndNext)),
                 ("Unified or split", Box::new(ToggleDiffMode)),
+            ];
+            let comment_box: [(&'static str, Box<dyn Action>); 2] = [
+                ("Comment", Box::new(AddComment)),
+                ("Cancel", Box::new(CancelComment)),
             ];
             let command = [
                 ("Navigate", navigate_items),
                 ("Review", shortcut_items(review, cx)),
+                ("Comment box", shortcut_items(comment_box, cx)),
             ]
             .into_iter()
             .filter(|(_, items)| !items.is_empty())

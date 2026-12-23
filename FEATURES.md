@@ -160,13 +160,13 @@ One look for both apps. Needs: E26.
 
 Review a branch and hand it back to the coder. Needs: E6.
 
-- 📋 Hover "+" in the gutter, `c`, right-click Comment; line and range comments, inside hunks only
-- 📋 Suggest change (`s`) as a `suggestion` block
-- 📋 File-level comments from the file header's right-click menu
-- 📋 Edit and delete drafts; drafts look different from posted comments
-- 📋 Drafts saved in the review's state file, safe across crashes
-- 📋 `Shift+N` / `Shift+P` and "Go to thread…" over drafts
-- 📋 Export review: markdown, Copy or Save as; never written into the repository by itself
+- ✅ Hover "+" in the gutter, `c`, right-click Comment; line and range comments, inside hunks only
+- ✅ Suggest change (`s`) as a `suggestion` block; `c` and `s` take the lines you marked, by their numbers or their text
+- ✅ File-level comments from the file header's right-click menu
+- ✅ Edit and delete drafts, with the way back in the status bar; drafts look different from posted comments
+- ✅ Drafts saved in the review's state file, safe across crashes; a draft whose lines changed moves under the file header, never away
+- ✅ `Shift+N` / `Shift+P` and "Go to thread…" over drafts
+- ✅ Export review: markdown, Copy or Save as; never written into the repository by itself
 
 ## E12. Performance gate (M)
 

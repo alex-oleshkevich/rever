@@ -7,8 +7,8 @@ use std::{
 };
 
 use rever_core::{
-    Core, CoreConfig, FileDiff, Load, ProjectId, ProjectLoad, Review, Source, State, Target, UiMsg,
-    is_viewed,
+    Core, CoreConfig, FileDiff, Load, ProjectId, ProjectLoad, Review, Source, State, Stored,
+    Target, UiMsg, is_viewed,
 };
 use rever_testkit::{repo_with_changes, sidebar_repo};
 use serde_json::{Value, json};
@@ -264,7 +264,10 @@ async fn mark_writes_one_review_file_keyed_by_history() {
     let state_dir = root.path().join("state");
     let core = Core::start(config(root.path())).unwrap();
     open(&core, fixture.path()).await;
-    let review = review_where(&core, |review| review.target == Target::WorkingTree).await;
+    let review = review_where(&core, |review| {
+        review.target == Target::WorkingTree && review.stored == Stored::Loaded
+    })
+    .await;
 
     core.send(UiMsg::MarkViewed(
         review.review_id,
@@ -304,7 +307,10 @@ async fn mark_survives_restart() {
     let root = TempDir::new().unwrap();
     let core = Core::start(config(root.path())).unwrap();
     open(&core, fixture.path()).await;
-    let review = review_where(&core, |review| review.target == Target::WorkingTree).await;
+    let review = review_where(&core, |review| {
+        review.target == Target::WorkingTree && review.stored == Stored::Loaded
+    })
+    .await;
     core.send(UiMsg::MarkViewed(
         review.review_id,
         "README.md".into(),
@@ -331,7 +337,10 @@ async fn edited_file_is_not_viewed_after_restart() {
     let root = TempDir::new().unwrap();
     let core = Core::start(config(root.path())).unwrap();
     open(&core, fixture.path()).await;
-    let review = review_where(&core, |review| review.target == Target::WorkingTree).await;
+    let review = review_where(&core, |review| {
+        review.target == Target::WorkingTree && review.stored == Stored::Loaded
+    })
+    .await;
     core.send(UiMsg::MarkViewed(
         review.review_id,
         "README.md".into(),
@@ -355,14 +364,18 @@ async fn edited_file_is_not_viewed_after_restart() {
 // WHEN a new core opens the fixture
 // THEN viewed is empty
 // AND notices is empty
+// Superseded 2026-12-23 (E11): AND notices holds one notice, and the file is kept as .bad0 (AC 17)
 #[tokio::test]
-async fn unreadable_review_file_loads_empty_without_notice() {
+async fn unreadable_review_file_is_set_aside_with_a_notice() {
     let fixture = sidebar_repo();
     let root = TempDir::new().unwrap();
     let state_dir = root.path().join("state");
     let core = Core::start(config(root.path())).unwrap();
     open(&core, fixture.path()).await;
-    let review = review_where(&core, |review| review.target == Target::WorkingTree).await;
+    let review = review_where(&core, |review| {
+        review.target == Target::WorkingTree && review.stored == Stored::Loaded
+    })
+    .await;
     core.send(UiMsg::MarkViewed(
         review.review_id,
         "README.md".into(),
@@ -375,9 +388,9 @@ async fn unreadable_review_file_loads_empty_without_notice() {
     let core = Core::start(config(root.path())).unwrap();
     open(&core, fixture.path()).await;
     let review = review_where(&core, |review| review.target == Target::WorkingTree).await;
-    settle().await;
+    let state = wait_for(&core, |state| !state.notices.is_empty()).await;
     assert!(review.viewed.is_empty());
-    assert!(core.state().borrow().notices.is_empty());
+    assert_eq!(state.notices.len(), 1);
     core.shutdown();
 }
 
@@ -391,7 +404,10 @@ async fn review_file_for_another_repo_loads_empty() {
     let state_dir = root.path().join("state");
     let core = Core::start(config(root.path())).unwrap();
     open(&core, fixture.path()).await;
-    let review = review_where(&core, |review| review.target == Target::WorkingTree).await;
+    let review = review_where(&core, |review| {
+        review.target == Target::WorkingTree && review.stored == Stored::Loaded
+    })
+    .await;
     core.send(UiMsg::MarkViewed(
         review.review_id,
         "README.md".into(),
@@ -422,7 +438,10 @@ async fn failed_save_raises_one_notice_and_keeps_the_mark() {
     let root = TempDir::new().unwrap();
     let core = Core::start(config(root.path())).unwrap();
     open(&core, fixture.path()).await;
-    let review = review_where(&core, |review| review.target == Target::WorkingTree).await;
+    let review = review_where(&core, |review| {
+        review.target == Target::WorkingTree && review.stored == Stored::Loaded
+    })
+    .await;
     fs::create_dir_all(root.path().join("state")).unwrap();
     fs::write(root.path().join("state").join("reviews"), "").unwrap();
 
@@ -454,7 +473,10 @@ async fn branch_history_keeps_marks_when_checking_commits() {
     let state_dir = root.path().join("state");
     let core = Core::start(config(root.path())).unwrap();
     let project_id = open(&core, fixture.path()).await;
-    let worktree = review_where(&core, |review| review.target == Target::WorkingTree).await;
+    let worktree = review_where(&core, |review| {
+        review.target == Target::WorkingTree && review.stored == Stored::Loaded
+    })
+    .await;
     core.send(UiMsg::MarkViewed(
         worktree.review_id,
         "README.md".into(),
@@ -463,7 +485,10 @@ async fn branch_history_keeps_marks_when_checking_commits() {
     review_where(&core, |review| review.viewed.contains_key("README.md")).await;
 
     core.send(UiMsg::OpenReview(project_id, branch()));
-    let on_branch = review_where(&core, |review| review.target == branch()).await;
+    let on_branch = review_where(&core, |review| {
+        review.target == branch() && review.stored == Stored::Loaded
+    })
+    .await;
     core.send(UiMsg::MarkViewed(
         on_branch.review_id,
         "src/b.rs".into(),
@@ -480,7 +505,9 @@ async fn branch_history_keeps_marks_when_checking_commits() {
 
     core.send(UiMsg::CheckCommit(on_branch.review_id, add_c, false));
     let range = review_where(&core, |review| {
-        review.history == branch() && matches!(review.target, Target::Range { .. })
+        review.history == branch()
+            && matches!(review.target, Target::Range { .. })
+            && review.stored == Stored::Loaded
     })
     .await;
     core.send(UiMsg::MarkViewed(

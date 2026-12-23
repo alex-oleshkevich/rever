@@ -318,6 +318,7 @@ footer .tb { height: 20px; }
 .pop:has(> .filter) .opt { height: 31px; }
 .pop .filter { width: 100%; height: 32px; border: 0; border-bottom: 1px solid var(--line); background: transparent; padding: 0 8px; margin-bottom: 4px; }
 .pop.form { padding: 16px; width: 380px; display: flex; flex-direction: column; gap: 12px; }
+.pop.export { width: 520px; }
 .radio { display: flex; flex-direction: column; gap: 2px; }
 .radio label { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 6px; border-radius: 4px; }
 .radio label:hover { background: var(--hover); }
@@ -364,6 +365,10 @@ footer .tb { height: 20px; }
 .pop .dlist .opt { flex-direction: column; align-items: stretch; gap: 2px; height: auto; padding: 6px 10px; }
 .pop .dlist .dmeta { display: flex; gap: 8px; font-size: 12px; color: var(--faint); }
 .pop .dlist .out { color: var(--mod); }
+.pop .dlist .drow { flex-direction: row; align-items: center; gap: 8px; }
+.pop .dlist .drow .dtxt { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; text-align: left; }
+.opt:disabled { color: var(--faint); }
+.opt:disabled:hover { background: transparent; }
 .block .pend { background: var(--draft-bg); }
 .turn .tacts { visibility: hidden; margin-top: 4px; }
 .turn:hover .tacts { visibility: visible; }
@@ -527,6 +532,7 @@ const KEYS = [
   ["App", [["Command palette", "Ctrl+Shift+P"], ["Refresh the review", "Ctrl+Shift+R"], ["Files panel", "Ctrl+B"], ["Focus files panel", "Ctrl+Shift+E"], ["Assistant panel", "Ctrl+R"], ["Terminal panel", "Ctrl+`"], ["Zen mode", "Ctrl+K Z"], ["New terminal", "Ctrl+Shift+`"], ["Settings", "Ctrl+,"], ["Keyboard shortcuts", "?"]]],
 ];
 
+const keyRows = () => KEYS.map(([g, ks]) => [g, g === "Comment box" && !isMr() ? [["Comment", "Ctrl+Enter"], ["Cancel", "Esc"]] : ks]);
 const L = (s) => s.split("\n").map((l) => (l ? [l[0], l.slice(1)] : [" ", ""]));
 const FILES = [
   { path: "src/auth/refresh.rs", status: "M", lang: "rs", fresh: true, hunks: [
@@ -711,8 +717,10 @@ const S = {
   left: true, right: true, term: true, status: true, zen: false, theme: "dark", preview: null, openDirs: new Set(["src", "src/auth", "src/http", "tests", "docs"]),
   viewed: new Set([at("src/auth/token.rs")]), collapsed: new Set([at("src/auth/token.rs"), ...FILES.flatMap((f, i) => f.generated ? [i] : [])]), expanded: new Set(), resolved: new Set(),
   drafts: [{ id: 1, file: REFRESH, hunk: 1, start: 13, end: 13, body: "Holding the lock across the network call blocks every caller for up to REFRESH_TIMEOUT if the IdP is slow. Is that intended?", sugg: null },
-    { id: 2, file: null, outdated: "src/http/client.rs:41", body: "Stop retrying once the timeout is spent, not after five attempts.", sugg: null }],
-  nextDraft: 3, pushes: new Set(), hideRebase: true, hideViewed: false, summary: "", verdict: "Commented", composer: null, sel: null, cursor: { file: REFRESH, hunk: 1, idx: 11 }, side: null,
+    { id: 2, file: null, outdated: "src/http/client.rs:41", body: "Stop retrying once the timeout is spent, not after five attempts.", sugg: null },
+    { id: 3, file: REFRESH, hunk: null, old: "src/auth/refresh.rs:530", body: "Does this still need the lock after the retry moved?", sugg: null },
+    { id: 4, file: at("src/auth/token.rs"), hunk: 0, start: 2, end: 2, body: "Expiry is checked twice here. Keep one?", sugg: null }],
+  nextDraft: 5, pushes: new Set(), hideRebase: true, hideViewed: false, summary: "", verdict: "Commented", composer: null, sel: null, cursor: { file: REFRESH, hunk: 1, idx: 11 }, side: null,
   active: -1, chips: [], agent: AGENTS[0], busy: false, notices: [], load: null, exp: null, pv: null, failNext: false, offline: false, exited: false, empty: null,
   chgClosed: new Set(), sw: { scope: "user", page: "agent:claude", q: "", x: null, y: null },
   cfg: { user: { theme: "system", uiFont: "", codeFont: "", uiSize: 14, codeSize: 13, statusBar: true, shell: "", shellArgs: "", mode: "unified", ws: false, context: 3, generated: true, singleKeys: true, agent: "claude" }, project: {} },
@@ -899,6 +907,7 @@ function renderLeft() {
     });
     $("leftBody").querySelectorAll("[data-sha]").forEach((row) => {
       row.querySelector("input").onchange = (e) => {
+        if (keepComposer()) say("Comment kept as a draft");
         const shas = COMMITS.map((c) => c.sha), i = shas.indexOf(row.dataset.sha), on = shas.flatMap((s, k) => S.commits.has(s) ? [k] : []);
         const [lo, hi] = e.target.checked ? [Math.min(on[0] ?? i, i), Math.max(on.at(-1) ?? i, i)] : on.length === 1 ? (S.target.id === "wt" ? [0, -1] : [on[0], on[0]]) : i === on[0] ? [on[0] + 1, on.at(-1)] : [on[0], i - 1];
         S.commits = new Set(shas.slice(lo, hi + 1));
@@ -953,7 +962,7 @@ function threadHtml(t) {
     <div class="acts">${t.posting ? `<span class="faint">Posting…</span>` : r ? "" : `<input class="reply" placeholder="Reply" data-reply="${t.id}" value="${esc(t.replyText || "")}" aria-label="Reply" title="Enter replies now, Ctrl+Enter adds the reply to your review">`}<span class="spacer"></span>${t.posting ? "" : `<button class="tb" data-resolve="${t.id}">${r ? "Unresolve" : "Resolve"}</button>`}</div></div>`;
 }
 function draftHtml(d) {
-  return `<div class="block draft" data-draft="${d.id}"><div class="dh"><b>You</b><span class="pending">Pending</span><span class="spacer"></span><button class="tb" data-edit="${d.id}">Edit</button><button class="tb" data-del="${d.id}">Delete</button></div>
+  return `<div class="block draft" data-draft="${d.id}"><div class="dh"><b>You</b><span class="pending">Pending</span>${d.old ? `<span class="loc">${esc(d.old.split("/").pop())}</span>` : ""}<span class="spacer"></span><button class="tb" data-edit="${d.id}">Edit</button><button class="tb" data-del="${d.id}">Delete</button></div>
     <div class="m">${esc(d.body)}${d.sugg != null ? `<pre class="sugg">${esc(d.sugg)}</pre>` : ""}</div></div>`;
 }
 function composerHtml() {
@@ -1138,7 +1147,7 @@ function wireDiff() {
       const r = inSel ? S.sel : { file: fi, hunk: hi, a: idx, b: idx };
       menu(e, [
         ["Comment", "C", () => openComposer(fi, hi, r.a, r.b)],
-        ["Suggest change", "S", () => { openComposer(fi, hi, r.a, r.b); suggest(); }],
+        ["Suggest change", "S", () => { openComposer(fi, hi, r.a, r.b); suggest(); }, onlyDeleted(r)],
         ["Ask assistant", "Ctrl+Enter", () => askAbout(fi, hi, r.a, r.b)],
         null,
         ["Copy", "Ctrl+C", () => say("Copied")],
@@ -1156,7 +1165,7 @@ function wireDiff() {
     if (e.ctrlKey || e.metaKey) { S.drafts.push({ id: S.nextDraft++, thread: t.id, body }); renderDiff(); renderTitle(); }
     else postTo(t, body);
   });
-  D.querySelectorAll("[data-del]").forEach((b) => b.onclick = () => { S.drafts = S.drafts.filter((d) => d.id !== +b.dataset.del); renderDiff(); renderTitle(); });
+  D.querySelectorAll("[data-del]").forEach((b) => b.onclick = () => { const d = S.drafts.find((x) => x.id === +b.dataset.del); S.drafts = S.drafts.filter((x) => x !== d); S.undo = { text: "Draft deleted", draft: d }; renderDiff(); renderTitle(); renderNotices(); });
   D.querySelectorAll("[data-edit]").forEach((b) => b.onclick = () => {
     const d = S.drafts.find((x) => x.id === +b.dataset.edit);
     S.drafts = S.drafts.filter((x) => x !== d);
@@ -1174,7 +1183,12 @@ function wireDiff() {
   }
 }
 
-function openComposer(fi, hi, a, b, body = "") { S.collapsed.delete(fi); S.composer = { file: fi, hunk: hi, start: a, end: b, body }; renderDiff(); focusComposer(); }
+function openComposer(fi, hi, a, b, body = "") {
+  const c = S.composer;
+  if (c && c.file === fi && c.hunk === hi && c.start === a && c.end === b) return focusComposer();
+  keepComposer();
+  S.collapsed.delete(fi); S.composer = { file: fi, hunk: hi, start: a, end: b, body }; renderDiff(); focusComposer();
+}
 function focusComposer() { const t = $("composer"); if (t) { t.focus(); t.scrollIntoView({ block: "nearest" }); } }
 function suggest() {
   const c = S.composer; if (c.hunk == null) return;
@@ -1182,12 +1196,23 @@ function suggest() {
   const lines = rows.slice(c.start, c.end + 1).filter((r) => r.k !== "-").map((r) => r.t).join("\n");
   const t = $("composer"); t.value = (t.value ? t.value + "\n\n" : "") + "```suggestion\n" + lines + "\n```"; t.focus();
 }
+function draftOf(c, raw) {
+  const m = raw.match(/```suggestion\n([\s\S]*?)\n```/);
+  return { id: c.id || S.nextDraft++, file: c.file, hunk: c.hunk, start: c.start, end: c.end, body: raw.replace(/```suggestion\n[\s\S]*?\n```/, "").trim(), sugg: m ? m[1] : null };
+}
+function keepComposer() {
+  const c = S.composer;
+  if (!c) return false;
+  const raw = $("composer")?.value.trim();
+  S.composer = null;
+  if (raw) S.drafts.push(draftOf(c, raw));
+  return !!raw;
+}
 function saveDraft() {
   const c = S.composer, raw = $("composer").value.trim();
   if (!raw) return cancelComposer();
-  const m = raw.match(/```suggestion\n([\s\S]*?)\n```/);
-  S.drafts.push({ id: c.id || S.nextDraft++, file: c.file, hunk: c.hunk, start: c.start, end: c.end, body: raw.replace(/```suggestion\n[\s\S]*?\n```/, "").trim(), sugg: m ? m[1] : null });
-  S.composer = null; S.sel = null; renderDiff(); renderChips(); renderTitle();
+  S.drafts.push(draftOf(c, raw));
+  S.composer = null; S.sel = null; S.undo = null; renderDiff(); renderChips(); renderTitle(); renderNotices();
 }
 function postNow() {
   const c = S.composer, raw = $("composer").value.trim();
@@ -1212,10 +1237,11 @@ const host = () => S.project.forge ?? (S.project.kind === "ssh" ? "devbox" : "gi
 function notify(n) { const i = S.notices.findIndex((x) => x.key === n.key); i < 0 ? S.notices.push(n) : S.notices[i] = n; renderNotices(); }
 function clearNotice(key) { S.notices = S.notices.filter((x) => x.key !== key); renderNotices(); }
 function renderNotices() {
-  $("notices").innerHTML = S.notices.map((n, i) => n.act
+  $("notices").innerHTML = (S.undo ? `<button class="tb" data-undo title="Put it back">${esc(S.undo.text)}</button>` : "") + S.notices.map((n, i) => n.act
     ? `<button class="tb ${n.err ? "err" : ""}" data-n="${i}" ${n.tip ? `title="${esc(n.tip)}"` : ""}>${n.spin ? `<span class="spin"></span>` : ""}${esc(n.text)}</button>`
     : `<span class="note" ${n.tip ? `title="${esc(n.tip)}"` : ""}>${n.spin ? `<span class="spin"></span>` : ""}${esc(n.text)}</span>`).join("");
   $("notices").querySelectorAll("[data-n]").forEach((b) => b.onclick = (e) => S.notices[+b.dataset.n].act(e));
+  $("notices").querySelector("[data-undo]")?.addEventListener("click", restoreUndo);
 }
 function loadReview() {
   S.load = "loading"; renderDiff();
@@ -1290,7 +1316,13 @@ function moveThread(dir) {
   const n = dir > 0 ? a.find((x) => x.k > ck) || a[0] : [...a].reverse().find((x) => x.k < ck) || a.at(-1);
   goLine(n.file, n.hunk, n.idx);
 }
-function cancelComposer() { if (S.composer?.editing) { const { editing, ...d } = S.composer; S.drafts.push({ ...d, body: d.body.replace(/\n*```suggestion\n[\s\S]*?\n```/, "") }); } S.composer = null; renderDiff(); }
+function cancelComposer() {
+  const c = S.composer, raw = $("composer")?.value.trim();
+  if (c?.editing) { const { editing, ...d } = c; S.drafts.push({ ...d, body: d.body.replace(/\n*```suggestion\n[\s\S]*?\n```/, "") }); }
+  else if (raw) S.undo = { text: "Comment discarded", draft: draftOf(c, raw) };
+  S.composer = null; renderDiff(); renderNotices();
+}
+function restoreUndo() { S.drafts.push(S.undo.draft); S.undo = null; renderDiff(); renderTitle(); renderNotices(); }
 function toggleFile(fi) { if (S.hideViewed && S.viewed.has(fi)) return; S.collapsed.has(fi) ? S.collapsed.delete(fi) : S.collapsed.add(fi); renderDiff(); }
 function setViewed(fi, on) { if (on) { S.viewed.add(fi); S.collapsed.add(fi); } else { S.viewed.delete(fi); S.collapsed.delete(fi); } renderDiff(); renderLeft(); }
 function setMode(m, asked) {
@@ -1412,7 +1444,7 @@ function applyPanels() {
 }
 function togglePanel(w) { S[w] = !S[w]; S.zen = false; applyPanels(); if (w === "right") clearNotice("split"); }
 function toggleZen() { S.zen = !S.zen; applyPanels(); }
-function renderAll() { renderTitle(); renderToolbar(); renderLeft(); renderDiff(); renderChat(); renderChips(); renderFlags(); renderTerm(); applyPanels(); }
+function renderAll() { renderTitle(); renderToolbar(); renderLeft(); renderDiff(); renderChat(); renderChips(); renderFlags(); renderTerm(); applyPanels(); renderNotices(); }
 
 const TERMS = [
   { id: 1, title: "~/src/api", cwd: "~/src/api", input: "", lines: [
@@ -1507,7 +1539,7 @@ function popup(anchor, html, wire, alignRight, cls) {
 function menu(e, items) {
   e.preventDefault(); closePop();
   pop = document.createElement("div"); pop.className = "pop"; pop.setAttribute("role", "menu");
-  pop.innerHTML = items.map((it, i) => it ? `<button class="opt" role="menuitem" data-i="${i}"><span class="title">${esc(it[0])}</span>${it[1] ? `<span class="k">${esc(it[1])}</span>` : ""}</button>` : "<hr>").join("");
+  pop.innerHTML = items.map((it, i) => it ? `<button class="opt" role="menuitem" data-i="${i}"${it[3] ? " disabled" : ""}><span class="title">${esc(it[0])}</span>${it[1] ? `<span class="k">${esc(it[1])}</span>` : ""}</button>` : "<hr>").join("");
   place(pop, e.clientX, e.clientY);
   pop.querySelectorAll("[data-i]").forEach((b) => b.onclick = () => { closePop(); items[+b.dataset.i][2](); });
 }
@@ -1530,7 +1562,7 @@ $("projectPicker").onclick = (e) => popup(e.currentTarget,
     filterList(p);
     p.querySelectorAll("[data-p]").forEach((b) => b.onclick = () => {
       useProject(b.dataset.p); S.empty = null;
-      S.target = S.project.forge ? MRS[0] : BRANCHES[1]; S.composer = null; S.active = isMr() ? -1 : 0;
+      keepComposer(); S.undo = null; S.target = S.project.forge ? MRS[0] : BRANCHES[1]; S.active = isMr() ? -1 : 0;
       resetCommits(); closePop(); renderAll();
     });
     const add = { folder: () => { closePop(); openFolder(); }, ssh: () => { closePop(); openSettings({ scope: "user", page: "remotes" }); } };
@@ -1539,7 +1571,7 @@ $("projectPicker").onclick = (e) => popup(e.currentTarget,
 
 $("targetPicker").onclick = (e) => popup(e.currentTarget,
   `<input class="filter" aria-label="Find">` + targets().map((t, i, a) => `${t.group && t.group !== a[i - 1]?.group ? `<div class="group">${t.group}</div>` : ""}<button class="opt ${t.id === S.target.id ? "current" : ""}" data-t="${t.id}"><span class="title">${esc(t.label)}</span></button>`).join(""),
-  (p) => { filterList(p); p.querySelectorAll("[data-t]").forEach((b) => b.onclick = () => { S.target = targets().find((t) => t.id === b.dataset.t); S.empty = null; S.composer = null; S.active = isMr() ? -1 : 0; resetCommits(); closePop(); renderAll(); }); });
+  (p) => { filterList(p); p.querySelectorAll("[data-t]").forEach((b) => b.onclick = () => { S.target = targets().find((t) => t.id === b.dataset.t); S.empty = null; if (keepComposer()) say("Comment kept as a draft"); S.undo = null; S.active = isMr() ? -1 : 0; resetCommits(); closePop(); renderAll(); }); });
 function optLabel(o) { const x = o.options.find(([v]) => v === o.value), l = x ? x[2] ?? x[1] : o.value; return o.cat === "thought_level" ? `Effort: ${l}` : l; }
 function newChat() { S.transcript = []; S.token++; S.busy = false; renderChat(); }
 function renderCbar() {
@@ -1565,6 +1597,7 @@ const agentMenu = (anchor) => popup(anchor,
   });
 
 function draftLoc(d) {
+  if (d.old) return d.old;
   if (d.outdated) return d.outdated;
   if (d.general) return "Overview";
   if (d.thread) { const t = THREADS.find((x) => x.id === d.thread); return t.hunk == null ? FILES[t.file].path : `${FILES[t.file].path}:${lineNo(t.file, t.hunk, t.idx)}`; }
@@ -1573,6 +1606,11 @@ function draftLoc(d) {
 }
 function draftList() {
   return S.drafts.length ? `<div class="dlist">${S.drafts.map((d) => `<button class="opt" data-goto="${d.id}" title="${esc(d.body)}"><span class="title">${esc(d.body)}</span><span class="dmeta">${esc(draftLoc(d).split("/").pop())}${d.outdated ? `<span class="out">Outdated</span>` : ""}</span></button>`).join("")}</div>` : "";
+}
+const goneOf = (d) => !isMr() && !S.load && d.file != null && !diffFiles().includes(d.file);
+function goneList() {
+  const gone = S.drafts.filter(goneOf);
+  return gone.length ? `<div class="dlist">${gone.map((d) => `<div class="opt drow"><span class="dtxt"><span class="title">${esc(d.body.split("\n")[0])}</span><span class="dmeta">${esc(draftLoc(d).split("/").pop())}<span class="out">Not in this diff</span></span></span><button class="tb" data-gdel="${d.id}">Delete</button></div>`).join("")}</div>` : "";
 }
 function wireDraftList(p) {
   p.querySelectorAll("[data-goto]").forEach((b) => b.onclick = (e) => {
@@ -1623,12 +1661,13 @@ $("submitBtn").onclick = (e) => {
         }, 700);
       };
     }, true, "form");
-  else popup(anchor, `<pre>${esc(exportMd())}</pre><div class="row-btns"><button class="tb" id="doWrite">Save as…</button><button class="primary" id="doCopy">Copy</button></div>`,
+  else if (!S.drafts.length) popup(anchor, `<div class="muted" style="padding: 6px 10px">No comments to export</div>`, () => {}, true);
+  else popup(anchor, `<pre>${esc(exportMd())}</pre>${goneList()}<div class="row-btns"><button class="tb outline" id="doWrite">Save as…</button><button class="primary" id="doCopy">Copy</button></div>`,
     (p) => {
-      p.style.width = "520px";
       p.querySelector("#doCopy").onclick = () => { navigator.clipboard?.writeText(exportMd()).catch(() => {}); closePop(); say("Review copied"); };
-      p.querySelector("#doWrite").onclick = () => { closePop(); say("Saved review.md"); };
-    }, true, "form");
+      p.querySelector("#doWrite").onclick = () => { closePop(); say("Saving review.md"); if (S.failNext) { S.failNext = false; notify({ key: "export", err: true, text: "Couldn't save review.md: Permission denied", act: () => clearNotice("export") }); } };
+      p.querySelectorAll("[data-gdel]").forEach((b) => b.onclick = () => { const d = S.drafts.find((x) => x.id === +b.dataset.gdel); S.drafts = S.drafts.filter((x) => x !== d); S.undo = { text: "Draft deleted", draft: d }; renderTitle(); renderNotices(); if (S.drafts.length) $("submitBtn").click(); else closePop(); });
+    }, true, "form export");
 };
 
 const ACTIONS = () => [
@@ -1667,7 +1706,7 @@ const ACTIONS = () => [
   ["Mockup: ssh host key unknown", "", () => notify({ key: "hostkey", err: true, text: "devbox: unknown host key", tip: "Connect once with ssh devbox in a terminal to trust the host key", act: () => { clearNotice("hostkey"); newTerm(); curTerm().input = "ssh devbox"; renderTerm(); } })],
   ["Mockup: review loading", "", loadReview],
   ["Mockup: review fails to load", "", () => { S.load = "failed"; renderDiff(); }],
-  ["Mockup: next comment or submit fails", "", () => { S.failNext = true; say("The next comment or submit will fail"); }],
+  ["Mockup: next comment, save or submit fails", "", () => { S.failNext = true; say("The next comment, save or submit will fail"); }],
   ["Mockup: agent exits", "", agentExits],
   ["Mockup: agent asks to run a command", "", agentAsks],
   ["Mockup: git missing", "", () => { $("blocker").hidden = false; $("retryGit").focus(); }],
@@ -1693,7 +1732,7 @@ let palItems = [], palHl = 0, palMode = "";
 function openPalette(mode) {
   palMode = mode;
   palItems = mode === "files" ? visible().map((i) => [FILES[i].path, "", () => jump(i)])
-    : mode === "keys" ? KEYS.flatMap(([g, ks]) => ks.map(([l, k]) => [l, k, KEY_ACTIONS[l], g]))
+    : mode === "keys" ? keyRows().flatMap(([g, ks]) => ks.map(([l, k]) => [l, k, KEY_ACTIONS[l], g]))
     : mode === "threads" ? THREADS.filter((t) => isMr() && !S.resolved.has(t.id)).map((t) => [t.msgs[0]?.body ?? "", t.hunk == null ? FILES[t.file].path : `${FILES[t.file].path}:${lineNo(t.file, t.hunk, t.idx)}`, () => goLine(t.file, t.hunk, t.idx)])
         .concat(S.drafts.map((d) => [d.body, draftLoc(d), () => d.outdated ? say("Outdated: post it as a general comment or delete it from Submit") : goToDraft(d)]))
     : ACTIONS();
@@ -1940,6 +1979,15 @@ document.addEventListener("mousedown", (e) => {
   const i = sideRows().indexOf(row); S.side = i < 0 ? null : i; drawSide();
 });
 const cursorRange = () => S.sel || (S.cursor?.idx >= 0 && { file: S.cursor.file, hunk: S.cursor.hunk, a: S.cursor.idx, b: S.cursor.idx });
+const onlyDeleted = (r) => numbered(FILES[r.file].hunks[r.hunk]).slice(r.a, r.b + 1).every((x) => x.k === "-");
+function startComment(wantSuggestion) {
+  const at = cursorRange();
+  if (!at && S.cursor?.idx < 0) return openComposer(S.cursor.file, null, null, null);
+  if (!at) return say("No line to comment on");
+  if (wantSuggestion && onlyDeleted(at)) return say("Suggestions go on new or unchanged lines");
+  openComposer(at.file, at.hunk, at.a, at.b);
+  if (wantSuggestion) suggest();
+}
 function openEditor() {
   if (!S.cursor) return;
   const { file, hunk } = S.sel || S.cursor, idx = S.sel ? Math.min(S.sel.a, S.sel.b) : S.cursor.idx;
@@ -1973,7 +2021,7 @@ document.addEventListener("keydown", (e) => {
   if (mod && e.shiftKey && k.toLowerCase() === "e") { e.preventDefault(); return focusSide(); }
   if (mod && k === "Enter" && S.sel && !typing) { e.preventDefault(); return askAbout(S.sel.file, S.sel.hunk, S.sel.a, S.sel.b); }
   if (typing || mod || !$("palette").hidden || e.target.closest("#swin") || pop) return;
-  const at = cursorRange(), row = S.side == null ? null : sideRows()[S.side];
+  const row = S.side == null ? null : sideRows()[S.side];
   if (row && k === "ArrowDown") moveSide(1); else if (row && k === "ArrowUp") moveSide(-1);
   else if (row && k === "Enter" && row.matches(".node")) row.click(); else if (row && k === " " && row.matches(".commit")) row.querySelector("input").click();
   else if (!eff("singleKeys")) return;
@@ -1984,7 +2032,7 @@ document.addEventListener("keydown", (e) => {
   else if (k === "]") moveFile(1); else if (k === "[") moveFile(-1);
   else if (k === "u") setMode(effMode() === "split" ? "unified" : "split", true);
   else if (k === "v") viewAndNext();
-  else if ((k === "c" || k === "s") && at) { e.preventDefault(); openComposer(at.file, at.hunk, at.a, at.b); if (k === "s") suggest(); }
+  else if (k === "c" || k === "s") startComment(k === "s");
   else return;
   e.preventDefault();
 });

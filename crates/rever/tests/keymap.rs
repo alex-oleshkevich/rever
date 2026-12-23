@@ -4,11 +4,14 @@ use gpui_kit::{Action, AnyWindowHandle, App, AppContext as _, TestAppContext};
 use rever::commands::TOOLTIP_CONTEXT;
 use rever::keymap::bind;
 use rever::review_pane::{
-    NextChange, NextFile, NextLine, OpenInEditor, PreviousChange, PreviousFile, PreviousLine,
+    AddComment, CancelComment, Comment, NextChange, NextFile, NextLine, NextThread, OpenInEditor,
+    PreviousChange, PreviousFile, PreviousLine, PreviousThread, SuggestChange,
 };
+use rever::settings::{CloseSettings, OpenSettings};
 use rever::workspace::{
-    CloseFile, ClosePalette, MarkViewedAndNext, OpenCommandPalette, ShowKeyboardShortcuts,
-    ToggleAssistant, ToggleDiffMode, ToggleSidebar, ToggleTerminal, ToggleZen, bind_keys,
+    CloseFile, ClosePalette, FocusSidebar, GoToFile, MarkViewedAndNext, OpenCommandPalette,
+    ShowKeyboardShortcuts, ToggleAssistant, ToggleCommit, ToggleDiffMode, ToggleSidebar,
+    ToggleTerminal, ToggleZen, bind_keys,
 };
 use rever_core::Binding;
 use rever_ui::key_text;
@@ -50,18 +53,65 @@ fn tooltip_bound(cx: &mut TestAppContext, window: AnyWindowHandle, action: &dyn 
 // WHEN bind_keys is called
 // THEN each of ToggleSidebar, ToggleAssistant, ToggleTerminal, ToggleZen, OpenCommandPalette,
 // ShowKeyboardShortcuts and ClosePalette has a key binding
+// Superseded 2026-12-23 (E11): THEN each of the 28 default rows has a key binding
 #[gpui_kit::test]
 fn defaults_bind_cleanly(cx: &mut TestAppContext) {
     start(cx);
 
+    let defaults: [&dyn Action; 28] = [
+        &ToggleSidebar,
+        &ToggleAssistant,
+        &ToggleTerminal,
+        &ToggleZen,
+        &OpenCommandPalette,
+        &ShowKeyboardShortcuts,
+        &ClosePalette,
+        &OpenSettings,
+        &CloseSettings,
+        &ToggleDiffMode,
+        &GoToFile,
+        &MarkViewedAndNext,
+        &CloseFile,
+        &NextLine,
+        &PreviousLine,
+        &NextChange,
+        &PreviousChange,
+        &NextFile,
+        &PreviousFile,
+        &OpenInEditor,
+        &FocusSidebar,
+        &ToggleCommit,
+        &Comment,
+        &SuggestChange,
+        &NextThread,
+        &PreviousThread,
+        &AddComment,
+        &CancelComment,
+    ];
+
     cx.update(|cx| {
-        assert!(bound(&ToggleSidebar, cx) > 0);
-        assert!(bound(&ToggleAssistant, cx) > 0);
-        assert!(bound(&ToggleTerminal, cx) > 0);
-        assert!(bound(&ToggleZen, cx) > 0);
-        assert!(bound(&OpenCommandPalette, cx) > 0);
-        assert!(bound(&ShowKeyboardShortcuts, cx) > 0);
-        assert!(bound(&ClosePalette, cx) > 0);
+        assert!(defaults.iter().all(|action| bound(*action, cx) > 0));
+    });
+}
+
+// AC 82
+// GIVEN gpui_kit is initialized and bind_keys has run
+// WHEN bind(&[], false, cx) is called
+// THEN Comment, SuggestChange, NextThread and PreviousThread have no key binding
+// AND AddComment and CancelComment still have one
+#[gpui_kit::test]
+fn single_keys_off_drops_the_diff_comment_keys(cx: &mut TestAppContext) {
+    start(cx);
+
+    cx.update(|cx| {
+        bind(&[], false, cx);
+
+        assert_eq!(bound(&Comment, cx), 0);
+        assert_eq!(bound(&SuggestChange, cx), 0);
+        assert_eq!(bound(&NextThread, cx), 0);
+        assert_eq!(bound(&PreviousThread, cx), 0);
+        assert!(bound(&AddComment, cx) > 0);
+        assert!(bound(&CancelComment, cx) > 0);
     });
 }
 

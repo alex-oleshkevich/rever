@@ -15,7 +15,7 @@ use gpui_kit::{
 use rever::review_pane::{Cursor, PaneEvent, ReviewPane, shown_mode};
 use rever_core::{
     DiffView, FileDiff, FileKind, FileStatus, Listing, Load, ProjectId, Review, ReviewId, Settings,
-    Target, UiMsg,
+    Stored, Target, UiMsg,
 };
 use rever_ui::Metrics;
 
@@ -413,6 +413,8 @@ fn review(id: u64, files: Vec<FileDiff>) -> Review {
         viewed: Arc::default(),
         listing: Listing::Idle,
         open_file: None,
+        drafts: Arc::default(),
+        stored: Stored::Loaded,
     }
 }
 
@@ -759,6 +761,7 @@ async fn context_lines_setting_applies_at_once(cx: &mut TestAppContext) {
 // AND it is shown with context_lines 99
 // WHEN review-pane is hovered and right-clicked
 // THEN the labels "Copy" and "Hide whitespace changes" exist
+// Superseded 2026-12-23 (E11): THEN the labels "Comment", "Suggest change", "Copy" and "Hide whitespace changes" exist
 // WHEN "Copy" is clicked
 // THEN the clipboard holds one line of the new side plus exactly one trailing newline
 // WHEN it is shown with hide_whitespace and review-pane is right-clicked again
@@ -788,6 +791,8 @@ async fn right_click_copies_the_hovered_line(cx: &mut TestAppContext) {
 
     harness.right_click_label(cx, "Select Modified line 30");
 
+    assert!(harness.has_label(cx, "Comment"));
+    assert!(harness.has_label(cx, "Suggest change"));
     assert!(harness.has_label(cx, "Copy"));
     assert!(harness.has_label(cx, "Hide whitespace changes"));
 

@@ -281,6 +281,7 @@ async fn question_mark_opens_the_shortcut_list(cx: &mut TestAppContext) {
 // GIVEN a rever window with the palette open
 // WHEN "keyboard" is typed and enter is pressed
 // THEN the palette holds the row "Files panel" (the shortcut list stayed open)
+// Superseded 2026-12-23 (E11): with the comment rows the list is longer than the window, so "files" is typed first
 #[gpui_kit::test]
 async fn palette_opens_the_shortcut_list(cx: &mut TestAppContext) {
     let (_root, window, _state) = harness(cx, None, None, Core::state).await;
@@ -289,8 +290,9 @@ async fn palette_opens_the_shortcut_list(cx: &mut TestAppContext) {
 
     input(cx, window, "keyboard");
     press(cx, window, "enter");
-
     assert!(is_open(cx, window));
+    input(cx, window, "files");
+
     assert!(has_row(cx, window, "Files panel"));
 }
 

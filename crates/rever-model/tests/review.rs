@@ -6,8 +6,8 @@ use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
 use rever_model::{
     Branch, Commit, Effect, FileDiff, FileKind, FileStatus, GitCheck, GitJob, GitOutput, JobId,
-    Listing, Load, Msg, Project, ProjectId, ProjectLoad, Repo, Review, ReviewId, Source, State,
-    Target, UiMsg, default_target, target_choices, tree_order, update,
+    Listing, Load, Msg, Project, ProjectId, ProjectLoad, Repo, Review, ReviewId, SavedReview,
+    Source, State, Stored, Target, UiMsg, default_target, target_choices, tree_order, update,
 };
 
 fn sample_repo(dirty: bool, head: Option<&str>, base: Option<&str>) -> Repo {
@@ -94,6 +94,10 @@ fn review_loaded() -> State {
         commits: Some(commits()),
     };
     update(&mut state, Msg::Git(JobId(3), Ok(output)));
+    update(
+        &mut state,
+        Msg::ReviewState(ReviewId(2), SavedReview::default()),
+    );
     state
 }
 
@@ -179,6 +183,8 @@ fn ready_project_opens_default_target() {
             viewed: Arc::default(),
             listing: Listing::Idle,
             open_file: None,
+            drafts: Arc::default(),
+            stored: Stored::Loading,
         }
     );
     assert_eq!(

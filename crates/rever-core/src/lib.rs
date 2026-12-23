@@ -11,7 +11,7 @@ use std::{
     ffi::OsString,
     fs::{File, OpenOptions, TryLockError, create_dir_all},
     ops::Range,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -27,12 +27,13 @@ use tokio::{
 use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
 
 pub use rever_model::{
-    Appearance, Binding, Branch, Commit, Control, DiffView, FileDiff, FileKind, FileLoad,
-    FileStatus, FileText, GitCheck, JobId, Layout, Listing, Load, Notice, NoticeId, NoticeSource,
-    OpenFile, Page, PanelLayout, Project, ProjectId, ProjectLoad, ProjectSettings, REGISTRY, Repo,
-    Review, ReviewId, Scope, Setting, SettingKey, SettingSpec, Settings, Source, State, Target,
-    Theme, UiMsg, WindowLayout, active_settings, commit_span, is_shown, is_viewed, settings_pages,
-    settings_rows, starts_collapsed, target_choices,
+    Anchor, Appearance, Binding, Branch, Commit, Control, DiffView, Draft, DraftId, DraftInput,
+    FileDiff, FileKind, FileLoad, FileStatus, FileText, GitCheck, JobId, Layout, LineRef, LineSide,
+    Listing, Load, Notice, NoticeId, NoticeSource, OpenFile, Page, PanelLayout, Project, ProjectId,
+    ProjectLoad, ProjectSettings, REGISTRY, Repo, Review, ReviewId, Scope, Setting, SettingKey,
+    SettingSpec, Settings, Source, State, Stored, Target, Theme, UiMsg, WindowLayout,
+    active_settings, commit_span, is_shown, is_viewed, settings_pages, settings_rows,
+    starts_collapsed, target_choices,
 };
 
 const HIGHLIGHT_NAMES: [&str; 10] = [
@@ -103,6 +104,7 @@ pub struct Core {
     state: watch::Receiver<Arc<State>>,
     stop: Mutex<Option<oneshot::Sender<()>>>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    home_dir: Option<PathBuf>,
 }
 
 impl Core {
@@ -151,7 +153,7 @@ impl Core {
             .enable_time()
             .build()?;
         let search_path = config.search_path.clone();
-        let git = Git::new(config.search_path, config.home_dir);
+        let git = Git::new(config.search_path, config.home_dir.clone());
         state.git = thread::scope(|scope| scope.spawn(|| runtime.block_on(git.check())).join())
             .unwrap_or(GitCheck::Missing);
 
@@ -180,6 +182,7 @@ impl Core {
             state: state_rx,
             stop: Mutex::new(Some(stop_tx)),
             thread: Mutex::new(Some(thread)),
+            home_dir: config.home_dir,
         })
     }
 
@@ -189,6 +192,10 @@ impl Core {
 
     pub fn state(&self) -> watch::Receiver<Arc<State>> {
         self.state.clone()
+    }
+
+    pub fn home_dir(&self) -> Option<&Path> {
+        self.home_dir.as_deref()
     }
 
     pub fn shutdown(&self) {

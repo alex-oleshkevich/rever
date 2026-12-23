@@ -25,11 +25,13 @@ const WINDOW_CONTROL_SIZE: f32 = 22.;
 const WINDOW_CONTROL_ICON_SIZE: f32 = 12.;
 const WINDOW_CONTROLS_PADDING: f32 = 10.;
 const WINDOW_CONTROLS_GAP: f32 = 8.;
+const NO_CONTROLS_WIDTH: f32 = 6.;
 const PICKER_PADDING: f32 = 8.;
 const PICKER_GAP: f32 = 6.;
 const PICKER_TRIGGER_MAX_WIDTH: f32 = 360.;
 pub(crate) const PICKER_MAX_WIDTH: f32 = 640.;
 const TEXT_BUTTON_PADDING: f32 = 10.;
+const PRIMARY_PADDING: f32 = 12.;
 const TAB_HEIGHT: f32 = 24.;
 const TAB_PADDING: f32 = 9.;
 const SEGMENT_HEIGHT: f32 = 24.;
@@ -145,44 +147,46 @@ pub fn window_controls(window: &Window, cx: &App) -> Div {
 
     let supported = window.window_controls();
 
-    h_flex().when(!hidden, |controls| {
-        controls
-            .map(|controls| {
-                if cfg!(target_os = "windows") {
-                    controls.ml(px(WINDOW_CONTROLS_MARGIN))
-                } else {
-                    controls
-                        .px(px(WINDOW_CONTROLS_PADDING))
-                        .gap(px(WINDOW_CONTROLS_GAP))
-                }
-            })
-            .when(supported.minimize, |controls| {
-                controls.child(
-                    control("window-minimize", IconName::WindowMinimize, "Minimize")
-                        .window_control_area(WindowControlArea::Min)
-                        .on_click(|_, window, _| window.minimize_window()),
+    h_flex()
+        .when(hidden, |controls| controls.w(px(NO_CONTROLS_WIDTH)))
+        .when(!hidden, |controls| {
+            controls
+                .map(|controls| {
+                    if cfg!(target_os = "windows") {
+                        controls.ml(px(WINDOW_CONTROLS_MARGIN))
+                    } else {
+                        controls
+                            .px(px(WINDOW_CONTROLS_PADDING))
+                            .gap(px(WINDOW_CONTROLS_GAP))
+                    }
+                })
+                .when(supported.minimize, |controls| {
+                    controls.child(
+                        control("window-minimize", IconName::WindowMinimize, "Minimize")
+                            .window_control_area(WindowControlArea::Min)
+                            .on_click(|_, window, _| window.minimize_window()),
+                    )
+                })
+                .when(supported.maximize, |controls| {
+                    controls.child(
+                        control("window-maximize", maximize_icon, maximize_label)
+                            .window_control_area(WindowControlArea::Max)
+                            .on_click(|_, window, _| window.zoom_window()),
+                    )
+                })
+                .child(
+                    window_control(
+                        "window-close",
+                        IconName::WindowClose,
+                        "Close",
+                        palette.close_hover,
+                        palette.on_close_hover,
+                        cx,
+                    )
+                    .window_control_area(WindowControlArea::Close)
+                    .on_click(|_, window, _| window.remove_window()),
                 )
-            })
-            .when(supported.maximize, |controls| {
-                controls.child(
-                    control("window-maximize", maximize_icon, maximize_label)
-                        .window_control_area(WindowControlArea::Max)
-                        .on_click(|_, window, _| window.zoom_window()),
-                )
-            })
-            .child(
-                window_control(
-                    "window-close",
-                    IconName::WindowClose,
-                    "Close",
-                    palette.close_hover,
-                    palette.on_close_hover,
-                    cx,
-                )
-                .window_control_area(WindowControlArea::Close)
-                .on_click(|_, window, _| window.remove_window()),
-            )
-    })
+        })
 }
 
 fn picker_trigger(
@@ -282,6 +286,22 @@ pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx:
     .px(px(TEXT_BUTTON_PADDING))
     .accessibility_label(label.clone())
     .child(div().text_base().child(label))
+}
+
+pub fn primary_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Button {
+    let label = label.into();
+
+    Button::new(id)
+        .primary()
+        .rounded(px(RADIUS))
+        .px(px(PRIMARY_PADDING))
+        .h(cx.global::<Metrics>().control)
+        .accessibility_label(label.clone())
+        .child(div().text_base().child(label))
 }
 
 pub fn outline_button(

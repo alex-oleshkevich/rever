@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use rever_model::{
     Branch, Effect, FileDiff, FileKind, FileStatus, GitJob, GitOutput, JobId, Load, Msg, ProjectId,
-    Repo, ReviewId, Setting, Settings, Source, State, Target, UiMsg, active_settings,
+    Repo, ReviewId, SavedReview, Setting, Settings, Source, State, Target, UiMsg, active_settings,
     starts_collapsed, update,
 };
 
@@ -580,6 +580,10 @@ fn active_settings_follow_the_ready_project() {
 #[test]
 fn retry_keeps_hidden_whitespace() {
     let mut state = ready();
+    update(
+        &mut state,
+        Msg::ReviewState(ReviewId(2), SavedReview::default()),
+    );
     update(&mut state, Msg::Ui(UiMsg::HideWhitespace(true)));
     update(&mut state, Msg::Git(JobId(4), Err("git: fatal: x".into())));
     assert_eq!(

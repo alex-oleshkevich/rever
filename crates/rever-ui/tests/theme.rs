@@ -212,6 +212,27 @@ fn diff_colors_follow_the_palette(cx: &mut TestAppContext) {
     });
 }
 
+// AC 83
+// GIVEN the dark palette and the light palette
+// WHEN draft and suggestion are read
+// THEN Palette::dark().draft is oklch(0.78, 0.09, 80.) with alpha 0.07
+// AND Palette::light().draft is oklch(0.8, 0.1, 80.) with alpha 0.12
+// AND Palette::dark().suggestion is oklch(0.72, 0.1, 155.) with alpha 0.09
+// AND Palette::light().suggestion is oklch(0.6, 0.12, 155.) with alpha 0.08
+#[test]
+fn draft_and_suggestion_colors_follow_the_palette() {
+    assert_eq!(Palette::dark().draft, oklch(0.78, 0.09, 80.).alpha(0.07));
+    assert_eq!(Palette::light().draft, oklch(0.8, 0.1, 80.).alpha(0.12));
+    assert_eq!(
+        Palette::dark().suggestion,
+        oklch(0.72, 0.1, 155.).alpha(0.09)
+    );
+    assert_eq!(
+        Palette::light().suggestion,
+        oklch(0.6, 0.12, 155.).alpha(0.08)
+    );
+}
+
 // AC 1
 // GIVEN the dark palette and the light palette
 // THEN dark raised is oklch(0.25, 0.009, 255.)

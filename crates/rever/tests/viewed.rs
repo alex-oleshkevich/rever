@@ -20,7 +20,7 @@ use rever::review_pane::{PaneEvent, ReviewPane};
 use rever::workspace::{Workspace, apply_settings, bind_keys};
 use rever_core::{
     Core, CoreConfig, FileDiff, FileKind, FileStatus, Listing, Load, ProjectId, ProjectLoad,
-    Review, ReviewId, Settings, Source, State, Target, UiMsg,
+    Review, ReviewId, Settings, Source, State, Stored, Target, UiMsg,
 };
 use rever_testkit::{clean_repo, sidebar_repo};
 use rever_ui::Metrics;
@@ -830,6 +830,8 @@ fn pane_review(files: Vec<FileDiff>, viewed: &Arc<BTreeMap<Arc<str>, Arc<str>>>)
         viewed: viewed.clone(),
         listing: Listing::Idle,
         open_file: None,
+        drafts: Arc::default(),
+        stored: Stored::Loaded,
     }
 }
 
@@ -985,6 +987,7 @@ async fn a_mark_survives_a_restart(cx: &mut TestAppContext) {
 // THEN the clipboard holds "src/b.rs"
 // AND the status message is "Path copied"
 // Superseded 2026-12-23 (E27, Changed): the hint reads "V" and is the key text
+// Superseded 2026-12-23 (E11): "Comment on file" comes above "Mark as viewed"
 #[gpui_kit::test]
 async fn the_header_menu_marks_and_copies_the_path(cx: &mut TestAppContext) {
     let fixture = sidebar_repo();
@@ -1006,16 +1009,17 @@ async fn the_header_menu_marks_and_copies_the_path(cx: &mut TestAppContext) {
         Point::new(toggle.x - px(HEADER_OFFSET), toggle.y),
     );
 
-    let (mark_y, open_y, copy_y) = cx
+    let (comment_y, mark_y, open_y, copy_y) = cx
         .update_window(env.window, |_, window, _| {
             (
+                window.find_by_label("Comment on file").bounds().center().y,
                 window.find_by_label("Mark as viewed").bounds().center().y,
                 window.find_by_label("Open in editor").bounds().center().y,
                 window.find_by_label("Copy path").bounds().center().y,
             )
         })
         .unwrap();
-    assert!(mark_y < open_y && open_y < copy_y);
+    assert!(comment_y < mark_y && mark_y < open_y && open_y < copy_y);
     assert!(has_text(cx, env.window, "V"));
 
     click_label(cx, env.window, "Copy path");
@@ -1846,6 +1850,7 @@ async fn go_to_file_needs_a_review(cx: &mut TestAppContext) {
 // (the group headings "Navigate" and "Review" are not observable)
 // Superseded 2026-12-22 (E10, AC 40): the three pairs come before "Go to file"
 // Superseded 2026-12-23 (E27, Changed): the keys read "Ctrl+P" and "V"
+// Superseded 2026-12-23 (E11): the pairs are line, change, thread, file; then "Comment" and "Suggest change" come before "Mark viewed and go to next"
 #[cfg(target_os = "linux")]
 #[gpui_kit::test]
 async fn the_shortcut_sheet_lists_go_to_file_and_mark_viewed(cx: &mut TestAppContext) {
@@ -1855,13 +1860,16 @@ async fn the_shortcut_sheet_lists_go_to_file_and_mark_viewed(cx: &mut TestAppCon
 
     let rows = overlay_rows(cx, env.window);
     assert_eq!(
-        rows[..7],
+        rows[..10],
         [
             "Next or previous line",
             "Next or previous change",
+            "Next or previous thread",
             "Next or previous file",
             "Go to file",
             "Open in editor",
+            "Comment",
+            "Suggest change",
             "Mark viewed and go to next",
             "Unified or split"
         ]

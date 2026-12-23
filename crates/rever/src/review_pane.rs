@@ -7,22 +7,22 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, ClickEvent, ClipboardItem, Context, Div, Entity,
-    EventEmitter, FocusHandle, Focusable as _, InputEvent as _, InteractiveElement as _,
-    IntoElement, MouseButton, MouseMoveEvent, ParentElement as _, Pixels, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _,
-    WeakEntity, Window,
+    AnyElement, App, AppContext as _, Bounds, ClickEvent, ClipboardItem, Context, Div, ElementId,
+    Entity, EventEmitter, FocusHandle, Focusable as _, InputEvent as _, InteractiveElement as _,
+    IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement as _,
+    Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, TestSupportExt as _, WeakEntity, Window,
     base::TestTextExt as _,
     canvas,
     component::{
         ActiveTheme as _, IconName,
         diff::{
-            Diff, DiffDecoration, DiffEvent, DiffFile, DiffFileStatus, DiffGutterMarker,
-            DiffInlineUnit, DiffLinePosition, DiffLineRange, DiffMode, DiffParseOptions, DiffSide,
-            DiffState,
+            Diff, DiffAnnotation, DiffDecoration, DiffEvent, DiffFile, DiffFileStatus,
+            DiffGutterMarker, DiffInlineUnit, DiffLinePosition, DiffLineRange, DiffMode,
+            DiffParseOptions, DiffSide, DiffState,
         },
         h_flex,
-        input::Copy,
+        input::{Copy, InputEvent, TextareaState},
         menu::{ContextMenuExt as _, PopupMenuItem},
         v_flex,
     },
@@ -31,7 +31,8 @@ use gpui_kit::{
     px, rems,
 };
 use rever_core::{
-    DiffView, FileDiff, Review, ReviewId, Settings, UiMsg, is_viewed, starts_collapsed,
+    Anchor, DiffView, Draft, DraftId, DraftInput, FileDiff, Review, ReviewId, Settings, Stored,
+    UiMsg, is_viewed, starts_collapsed,
 };
 use rever_ui::{
     MENU_ROW_HEIGHT, Palette, disabled_option_row, icon_button, key_text, menu, menu_entry,
@@ -41,6 +42,11 @@ use tracing::{info, warn};
 
 use crate::{
     commands::TOOLTIP_CONTEXT,
+    comment_view::{composer_block, draft_block},
+    drafts::{
+        HUNK_CONTEXT, Place, PlacedDraft, can_comment, pick, pick_new, place_drafts, restore_input,
+        suggestion,
+    },
     nav::{NavLine, is_stop, nav_lines},
     targets::display_text,
     workspace::{MarkViewedAndNext, ToggleDiffMode, ToggleWhitespace},
@@ -64,6 +70,8 @@ const MARGIN_ROWS: usize = 2;
 // the kit's row height, which it keeps private
 const ROW_FONT_BASE: f32 = 16.;
 const ROW_HEIGHT_RATIO: f32 = 1.6;
+const COMPOSER_MIN_ROWS: usize = 3;
+const COMPOSER_MAX_ROWS: usize = 12;
 
 gpui_kit::actions!(
     rever,
@@ -74,7 +82,13 @@ gpui_kit::actions!(
         PreviousChange,
         NextFile,
         PreviousFile,
-        OpenInEditor
+        OpenInEditor,
+        Comment,
+        SuggestChange,
+        AddComment,
+        CancelComment,
+        NextThread,
+        PreviousThread
     ]
 );
 
@@ -104,6 +118,11 @@ pub struct ReviewPane {
     hide_whitespace: bool,
     width: Rc<Cell<Pixels>>,
     hovered: Option<DiffLinePosition>,
+    // the line the pointer last entered; the kit keeps the lines of a text selection to itself,
+    // so a press and its release take them from here
+    pointed: Option<DiffLinePosition>,
+    pressing: Option<Press>,
+    marked: Option<(DiffLinePosition, DiffLinePosition)>,
     ready: bool,
     viewed: Arc<BTreeSet<Arc<str>>>,
     viewed_map: Arc<BTreeMap<Arc<str>, Arc<str>>>,
@@ -119,8 +138,33 @@ pub struct ReviewPane {
     paths: HashMap<SharedString, usize>,
     visible_rows: Rc<Cell<usize>>,
     workspace_focus: FocusHandle,
+    drafts: Arc<[PlacedDraft]>,
+    composer: Option<Composer>,
+    writing: bool,
+    away: FocusHandle,
+    can_comment: bool,
+    hunks: HashMap<SharedString, Arc<[NavLine]>>,
+    stored: Stored,
     _parse: Option<Task<()>>,
     _diff_subscriptions: Vec<Subscription>,
+}
+
+struct Press {
+    at: Point<Pixels>,
+    from: DiffLinePosition,
+    to: DiffLinePosition,
+}
+
+struct Composer {
+    review_id: ReviewId,
+    draft_id: Option<DraftId>,
+    anchor: Anchor,
+    quote: Arc<str>,
+    place: Place,
+    before: SharedString,
+    text: Entity<TextareaState>,
+    scroll_in: Rc<Cell<bool>>,
+    _subscriptions: Vec<Subscription>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -147,6 +191,7 @@ enum Check {
 pub enum PaneEvent {
     Active(Option<SharedString>),
     Say(&'static str),
+    Discarded(&'static str, UiMsg),
 }
 
 impl EventEmitter<UiMsg> for ReviewPane {}
@@ -175,6 +220,9 @@ impl ReviewPane {
             hide_whitespace: false,
             width: Rc::new(Cell::new(px(0.))),
             hovered: None,
+            pointed: None,
+            pressing: None,
+            marked: None,
             ready: false,
             viewed: Arc::default(),
             viewed_map: Arc::default(),
@@ -190,6 +238,13 @@ impl ReviewPane {
             paths: HashMap::new(),
             visible_rows: Rc::default(),
             workspace_focus,
+            drafts: Arc::from([]),
+            composer: None,
+            writing: false,
+            away: cx.focus_handle(),
+            can_comment: false,
+            hunks: HashMap::new(),
+            stored: Stored::Loading,
             _parse: None,
             _diff_subscriptions: Vec::new(),
         };
@@ -228,7 +283,15 @@ impl ReviewPane {
         let hide_changed = self.hide_viewed != hide_viewed;
         self.hide_viewed = hide_viewed;
 
+        // before the early return: the state file's answer arrives without new files
+        let stored_changed = self.stored != review.stored;
+        self.stored = review.stored;
+
         if !new_files {
+            if stored_changed {
+                self.refresh_can_comment(cx);
+                cx.notify();
+            }
             if viewed_changed || hide_changed {
                 cx.notify();
                 if self.ready {
@@ -239,6 +302,10 @@ impl ReviewPane {
         }
 
         let fresh = new_review || !self.ready;
+        // its anchor belongs to the review that is going away
+        if new_review && let Some(message) = self.take_comment(cx) {
+            cx.emit(message);
+        }
         self.review_id = Some(review.review_id);
         self.files = review.files.clone();
         self.paths = self
@@ -248,6 +315,7 @@ impl ReviewPane {
             .map(|(ix, file)| (SharedString::from(&file.new_path), ix))
             .collect();
         self.nav.clear();
+        self.hunks.clear();
         self.totals = self.files.iter().fold((0, 0), |(added, removed), file| {
             (
                 added + u64::from(file.added),
@@ -261,7 +329,10 @@ impl ReviewPane {
             self.cursor = None;
             self.jump_to = None;
             self.new_diff(Vec::new(), Vec::new(), window, cx);
+        } else {
+            self.keep_composer(cx);
         }
+        self.refresh_can_comment(cx);
         cx.notify();
 
         let files = review.files.clone();
@@ -341,6 +412,7 @@ impl ReviewPane {
             return;
         };
 
+        self.clear_selection(cx);
         if self.hide_viewed && self.viewed.contains(path) {
             self.hide_viewed = false;
             cx.emit(UiMsg::HideViewed(false));
@@ -492,8 +564,6 @@ impl ReviewPane {
             return;
         };
 
-        self.diff
-            .update(cx, |diff, cx| diff.set_selected_lines(None, cx));
         self.jump(&target, cx);
         if let Some(Cursor::Line(position)) = self.cursor.clone()
             && let Some(target) = self.locate(&position, cx)
@@ -511,7 +581,7 @@ impl ReviewPane {
             Some(Cursor::Line(position))
                 if !self.diff.read(cx).is_file_collapsed(position.path()) =>
             {
-                let selected = self.diff.read(cx).selected_lines();
+                let selected = self.selected_range(cx);
                 let first = selected.and_then(|range| self.selection_start(&range, &position, cx));
                 self.open_line(&first.unwrap_or(position), cx)
             }
@@ -541,6 +611,467 @@ impl ReviewPane {
             let path = self.files[ix].new_path.clone();
             cx.emit(UiMsg::OpenInEditor(review_id, path, line));
         }
+    }
+
+    pub fn show_drafts(&mut self, drafts: Arc<[PlacedDraft]>, cx: &mut Context<Self>) {
+        if !Arc::ptr_eq(&self.drafts, &drafts) {
+            self.drafts = drafts;
+            cx.notify();
+        }
+    }
+
+    pub fn composer_text(&self) -> Option<&Entity<TextareaState>> {
+        self.composer.as_ref().map(|composer| &composer.text)
+    }
+
+    pub fn take_comment(&mut self, cx: &mut Context<Self>) -> Option<UiMsg> {
+        let composer = self.composer.take()?;
+        cx.notify();
+
+        let text = composer.text.read(cx).value();
+        let body = text.trim();
+        if body.is_empty() || body == &*composer.before {
+            return None;
+        }
+        Some(UiMsg::SaveDraft(
+            composer.review_id,
+            DraftInput {
+                draft_id: composer.draft_id,
+                anchor: composer.anchor,
+                quote: composer.quote,
+                body: Arc::from(body),
+            },
+        ))
+    }
+
+    pub fn comment(&mut self, suggest: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.ready {
+            return;
+        }
+        let range = match (self.selected_range(cx), self.cursor.clone()) {
+            (Some(range), _) => range,
+            (None, Some(Cursor::Line(position)))
+                if !self.diff.read(cx).is_file_collapsed(position.path()) =>
+            {
+                line_range(&position)
+            }
+            (None, Some(cursor)) => {
+                if suggest {
+                    cx.emit(PaneEvent::Say("Suggestions go on new or unchanged lines"));
+                } else {
+                    let path = cursor.path().clone();
+                    self.diff
+                        .update(cx, |diff, cx| diff.scroll_to_file(&path, cx));
+                    self.comment_file(&path, window, cx);
+                }
+                return;
+            }
+            (None, None) => {
+                cx.emit(PaneEvent::Say("No line to comment on"));
+                return;
+            }
+        };
+
+        let end = DiffLinePosition::new(range.path().clone(), range.end_side(), range.end());
+        if let Some(target) = self.locate(&end, cx) {
+            self.reveal(target, false, cx);
+        }
+        self.comment_on(&range, suggest, window, cx);
+    }
+
+    pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.composer {
+            Some(composer) if self.writing => {
+                composer.text.read(cx).focus_handle(cx).focus(window, cx);
+            }
+            _ => self.diff.read(cx).focus_handle(cx).focus(window, cx),
+        }
+    }
+
+    pub fn focus_away(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let away = self.composer.is_some() && self.writing;
+        if away {
+            self.away.focus(window, cx);
+        }
+        away
+    }
+
+    pub fn move_thread(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if !self.ready {
+            return;
+        }
+        let from = self.cursor.clone().map(|cursor| self.place(&cursor, cx));
+        let mut drawn = self
+            .drafts
+            .iter()
+            .filter(|draft| draft.place != Place::Gone);
+        let target = if forward {
+            drawn
+                .clone()
+                .find(|draft| from.is_none_or(|from| draft.order > from))
+                .or_else(|| drawn.next())
+        } else {
+            drawn
+                .clone()
+                .rfind(|draft| from.is_none_or(|from| draft.order < from))
+                .or_else(|| drawn.next_back())
+        };
+
+        match target.map(|draft| draft.place.clone()) {
+            Some(place) => self.scroll_to(&place, cx),
+            None => cx.emit(PaneEvent::Say("No comments in this diff")),
+        }
+    }
+
+    pub fn go_to_draft(&mut self, draft_id: DraftId, cx: &mut Context<Self>) {
+        if let Some(place) = self.placed(draft_id).map(|placed| placed.place.clone()) {
+            self.scroll_to(&place, cx);
+        }
+    }
+
+    pub(crate) fn add_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(message) = self.take_comment(cx) {
+            cx.emit(message);
+        }
+        self.diff.read(cx).focus_handle(cx).focus(window, cx);
+    }
+
+    pub(crate) fn cancel_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(message) = self.take_comment(cx) {
+            cx.emit(PaneEvent::Discarded("Comment discarded", message));
+        }
+        self.diff.read(cx).focus_handle(cx).focus(window, cx);
+    }
+
+    pub(crate) fn edit_draft(
+        &mut self,
+        draft_id: DraftId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(placed) = self.placed(draft_id).cloned() {
+            self.open(Some(draft_id), placed.draft, placed.place, window, cx);
+        }
+    }
+
+    pub(crate) fn delete_draft(
+        &mut self,
+        draft_id: DraftId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(review_id), Some(placed)) = (self.review_id, self.placed(draft_id)) else {
+            return;
+        };
+        let undo = restore_input(&placed.draft);
+
+        cx.emit(UiMsg::DeleteDraft(review_id, draft_id));
+        cx.emit(PaneEvent::Discarded(
+            "Draft deleted",
+            UiMsg::SaveDraft(review_id, undo),
+        ));
+        self.diff.read(cx).focus_handle(cx).focus(window, cx);
+    }
+
+    fn placed(&self, draft_id: DraftId) -> Option<&PlacedDraft> {
+        self.drafts
+            .iter()
+            .find(|placed| placed.draft.draft_id == draft_id)
+    }
+
+    fn comment_on(
+        &mut self,
+        range: &DiffLineRange,
+        suggest: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(&ix) = self.paths.get(range.path()) else {
+            return;
+        };
+        let lines = self.hunk_lines(range.path());
+        let patch = &self.files[ix].patch;
+        let picked = if suggest {
+            pick_new(&lines, patch, range)
+        } else {
+            pick(&lines, patch, range)
+        };
+        let Some(picked) = picked else {
+            cx.emit(PaneEvent::Say(
+                if suggest && pick(&lines, patch, range).is_some() {
+                    "Suggestions go on new or unchanged lines"
+                } else {
+                    "Comments go on changed lines and the 3 lines around them"
+                },
+            ));
+            return;
+        };
+
+        let block = suggest.then(|| suggestion(&picked.quote));
+        let draft = Draft {
+            draft_id: DraftId::default(),
+            anchor: picked.anchor,
+            quote: picked.quote.into(),
+            body: Arc::from(""),
+        };
+        self.open(None, draft, Place::Line(picked.end), window, cx);
+
+        if let (Some(block), Some(composer)) = (block, &self.composer) {
+            composer.text.update(cx, |text, cx| {
+                let end = text.value().len();
+                text.set_selected_range(end..end, cx);
+                let gap = if end == 0 { "" } else { "\n\n" };
+                text.insert(format!("{gap}{block}"), window, cx);
+            });
+        }
+    }
+
+    fn comment_file(&mut self, path: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(&ix) = self.paths.get(path) else {
+            return;
+        };
+        let draft = Draft {
+            draft_id: DraftId::default(),
+            anchor: Anchor::File {
+                path: self.files[ix].new_path.clone(),
+            },
+            quote: Arc::from(""),
+            body: Arc::from(""),
+        };
+        self.open(None, draft, Place::File(path.clone()), window, cx);
+    }
+
+    // `draft.body` is the text the composer starts with
+    fn open(
+        &mut self,
+        draft_id: Option<DraftId>,
+        draft: Draft,
+        place: Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(review_id) = self.review_id.filter(|_| self.stored == Stored::Loaded) else {
+            return;
+        };
+        if let Some(composer) = &self.composer
+            && composer.anchor == draft.anchor
+            && composer.quote == draft.quote
+            && (draft_id.is_none() || composer.draft_id == draft_id)
+        {
+            composer.scroll_in.set(true);
+            composer.text.read(cx).focus_handle(cx).focus(window, cx);
+            self.writing = true;
+            cx.notify();
+            return;
+        }
+        if let Some(message) = self.take_comment(cx) {
+            cx.emit(message);
+        }
+
+        let before = SharedString::from(&draft.body);
+        let text = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(COMPOSER_MIN_ROWS, COMPOSER_MAX_ROWS)
+                .default_value(before.clone())
+        });
+        text.update(cx, |text, cx| {
+            let end = text.value().len();
+            text.set_selected_range(end..end, cx);
+        });
+        let scroll_in = Rc::new(Cell::new(true));
+        let changed = scroll_in.clone();
+        let handle = text.read(cx).focus_handle(cx);
+        let subscriptions = vec![
+            // the pane is cached, so typing is drawn only if the pane is told
+            cx.observe(&text, |_, _, cx| cx.notify()),
+            cx.subscribe(&text, move |_, _, event: &InputEvent, _| {
+                if matches!(event, InputEvent::Change) {
+                    changed.set(true);
+                }
+            }),
+            cx.on_focus(&handle, window, |pane, _, _| pane.writing = true),
+        ];
+        handle.focus(window, cx);
+        // `on_focus` alone misses this: its subscription starts after this update
+        self.writing = true;
+        self.composer = Some(Composer {
+            review_id,
+            draft_id,
+            anchor: draft.anchor,
+            quote: draft.quote,
+            place,
+            before,
+            text,
+            scroll_in,
+            _subscriptions: subscriptions,
+        });
+        cx.notify();
+    }
+
+    fn keep_composer(&mut self, cx: &mut Context<Self>) {
+        let Some(composer) = &self.composer else {
+            return;
+        };
+        let draft = Draft {
+            draft_id: DraftId::default(),
+            anchor: composer.anchor.clone(),
+            quote: composer.quote.clone(),
+            body: Arc::from(""),
+        };
+        if place_drafts(&self.files, &[draft])
+            .first()
+            .is_some_and(|placed| placed.place == composer.place)
+        {
+            return;
+        }
+        if let Some(message) = self.take_comment(cx) {
+            cx.emit(message);
+            cx.emit(PaneEvent::Say("Comment kept as a draft"));
+        }
+    }
+
+    fn scroll_to(&mut self, place: &Place, cx: &mut Context<Self>) {
+        let path = match place {
+            Place::Line(position) => position.path(),
+            Place::File(path) => path,
+            Place::Gone => return,
+        };
+        self.jump(path, cx);
+        if !self.ready {
+            return;
+        }
+        match place {
+            Place::Line(position) => self.move_to(position.clone(), true, cx),
+            _ => self.cursor = Some(Cursor::File(path.clone())),
+        }
+    }
+
+    // `away` has the keys while the composer is scrolled out of the frame
+    fn away_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(composer) = &self.composer else {
+            return;
+        };
+        let text = composer.text.clone();
+        let scroll_in = composer.scroll_in.clone();
+        let place = composer.place.clone();
+
+        let modifiers = event.keystroke.modifiers;
+        if let Some(typed) = event.keystroke.key_char.clone()
+            && !modifiers.control
+            && !modifiers.platform
+            && !typed.chars().any(char::is_control)
+        {
+            text.update(cx, |text, cx| text.insert(typed, window, cx));
+        }
+        self.scroll_to(&place, cx);
+        scroll_in.set(true);
+        text.read(cx).focus_handle(cx).focus(window, cx);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn hunk_lines(&mut self, path: &SharedString) -> Arc<[NavLine]> {
+        if let Some(lines) = self.hunks.get(path) {
+            return lines.clone();
+        }
+        let lines: Arc<[NavLine]> = self
+            .paths
+            .get(path)
+            .map(|&ix| nav_lines(path, &self.files[ix].patch, Some(HUNK_CONTEXT), 0))
+            .unwrap_or_default()
+            .into();
+        self.hunks.insert(path.clone(), lines.clone());
+        lines
+    }
+
+    fn hover(&mut self, position: Option<DiffLinePosition>, cx: &mut Context<Self>) {
+        self.hovered = position;
+        self.refresh_can_comment(cx);
+    }
+
+    // the kit offers "+" on every line, so its handler is set only while this is true
+    fn refresh_can_comment(&mut self, cx: &mut Context<Self>) {
+        let can = self.stored == Stored::Loaded
+            && self
+                .hovered
+                .clone()
+                .is_some_and(|at| can_comment(&self.hunk_lines(at.path()), &at));
+        if can != self.can_comment {
+            self.can_comment = can;
+            cx.notify();
+        }
+    }
+
+    fn pickable(&mut self, range: &DiffLineRange) -> (bool, bool) {
+        let Some(&ix) = self
+            .paths
+            .get(range.path())
+            .filter(|_| self.stored == Stored::Loaded)
+        else {
+            return (false, false);
+        };
+        let lines = self.hunk_lines(range.path());
+        let patch = &self.files[ix].patch;
+        (
+            pick(&lines, patch, range).is_some(),
+            pick_new(&lines, patch, range).is_some(),
+        )
+    }
+
+    // the kit's line selection, else the lines of its text selection
+    fn selected_range(&self, cx: &App) -> Option<DiffLineRange> {
+        let diff = self.diff.read(cx);
+        if let Some(range) = diff.selected_lines() {
+            return Some(range);
+        }
+        let (from, to) = self.marked.as_ref()?;
+        if diff.selected_text(cx).is_empty() {
+            return None;
+        }
+
+        let from = if from.path() == to.path() { from } else { to };
+        let range = DiffLineRange::new(to.path().clone(), from.side(), from.line(), to.line());
+        Some(range.with_end_side(to.side()))
+    }
+
+    fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.marked = None;
+        self.diff
+            .update(cx, |diff, cx| diff.set_selected_lines(None, cx));
+    }
+
+    fn press(&mut self, at: Point<Pixels>) {
+        self.pressing = self.pointed.clone().map(|line| Press {
+            at,
+            from: line.clone(),
+            to: line,
+        });
+    }
+
+    fn release(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        let Some(press) = self.pressing.take() else {
+            return;
+        };
+        // a press on a header or a button leaves the text selection be
+        let selects = self.hovered.is_some()
+            || event.click_count > 1
+            || (event.position - press.at).magnitude() > DRAG_THRESHOLD;
+        if !selects {
+            return;
+        }
+
+        let anchor = self.marked.take().filter(|_| event.modifiers.shift);
+        let from = anchor.map_or(press.from, |(from, _)| from);
+        self.marked = Some((from, press.to.clone()));
+
+        let diff = self.diff.read(cx);
+        if diff.selected_lines().is_none() && !diff.selected_text(cx).is_empty() {
+            self.set_cursor(press.to, cx);
+        }
+    }
+
+    pub fn stop_writing(&mut self) {
+        self.writing = false;
     }
 
     fn lines(&mut self, path: &SharedString, cx: &App) -> Arc<[NavLine]> {
@@ -704,8 +1235,7 @@ impl ReviewPane {
 
     fn move_to(&mut self, position: DiffLinePosition, center: bool, cx: &mut Context<Self>) {
         self.set_cursor(position.clone(), cx);
-        self.diff
-            .update(cx, |diff, cx| diff.set_selected_lines(None, cx));
+        self.clear_selection(cx);
         if let Some(target) = self.locate(&position, cx) {
             self.reveal(target, center, cx);
             self.check = Some(Check::Estimate);
@@ -1058,6 +1588,11 @@ impl ReviewPane {
                 },
             ),
             cx.observe(&self.diff, |_, _, cx| cx.notify()),
+            cx.on_focus(
+                &self.diff.read(cx).focus_handle(cx),
+                window,
+                |pane, _, _| pane.writing = false,
+            ),
         ];
     }
 
@@ -1217,8 +1752,41 @@ impl Render for ReviewPane {
             .child(segment_group("diff-mode", vec![unified, split], cx));
 
         let hover_pane = pane.clone();
+        let add_pane = self.can_comment.then(|| pane.clone());
+        let editing = self
+            .composer
+            .as_ref()
+            .and_then(|composer| composer.draft_id);
+        let annotations = self
+            .drafts
+            .iter()
+            .filter(|placed| editing != Some(placed.draft.draft_id))
+            .filter_map(|placed| annotation(("draft", placed.draft.draft_id.0), &placed.place))
+            .chain(
+                self.composer
+                    .as_ref()
+                    .and_then(|composer| annotation("composer", &composer.place)),
+            )
+            .collect::<Vec<_>>();
+        let block_pane = pane.clone();
+        let drafts = self.drafts.clone();
+        let composer = self
+            .composer
+            .as_ref()
+            .map(|composer| (composer.text.clone(), composer.scroll_in.clone()));
+        let away = self.composer.is_some().then(|| {
+            div()
+                .absolute()
+                .size_0()
+                // "Input" keeps the bindings for outside inputs away from typed characters
+                .key_context("Composer Input")
+                .track_focus(&self.away)
+                .on_key_down(cx.listener(Self::away_key))
+        });
         let menu_pane = pane.clone();
         let press_pane = pane.clone();
+        let release_pane = pane.clone();
+        let release_out_pane = pane.clone();
         let click_pane = pane.clone();
         let cursor = match &self.cursor {
             Some(Cursor::Line(position)) => Some(position.clone()),
@@ -1263,9 +1831,50 @@ impl Render for ReviewPane {
                 )
             })
             .on_line_hover(move |position, _, cx| {
+                let Some(position) = position.cloned() else {
+                    hover_pane.update(cx, |pane, cx| pane.hover(None, cx)).ok();
+                    return;
+                };
+                // at once for the menu of a right click, and again after the old line's `None`,
+                // which on a move down comes later
                 hover_pane
-                    .update(cx, |pane, _| pane.hovered = position.cloned())
+                    .update(cx, |pane, _| {
+                        pane.hovered = Some(position.clone());
+                        pane.pointed = Some(position.clone());
+                        if let Some(press) = &mut pane.pressing {
+                            press.to = position.clone();
+                        }
+                    })
                     .ok();
+                let pane = hover_pane.clone();
+                cx.defer(move |cx| {
+                    pane.update(cx, |pane, cx| pane.hover(Some(position), cx))
+                        .ok();
+                });
+            })
+            .when_some(add_pane, |diff, add_pane| {
+                diff.on_add_annotation(move |range, window, cx| {
+                    add_pane
+                        .update(cx, |pane, cx| pane.comment_on(range, false, window, cx))
+                        .ok();
+                })
+            })
+            .annotations(annotations)
+            .render_annotation(move |annotation, _, cx| {
+                if let Some((text, scroll_in)) = &composer
+                    && *annotation.id() == ElementId::from("composer")
+                {
+                    return composer_block(text, scroll_in.clone(), block_pane.clone(), cx);
+                }
+                drafts
+                    .iter()
+                    .find(|placed| {
+                        *annotation.id() == ElementId::from(("draft", placed.draft.draft_id.0))
+                    })
+                    .map_or_else(
+                        || div().into_any_element(),
+                        |placed| draft_block(placed, block_pane.clone(), cx),
+                    )
             })
             .decorations(decoration)
             .gutter_markers([DiffGutterMarker::new("cursor", marker_at)])
@@ -1356,6 +1965,7 @@ impl Render for ReviewPane {
             .mt(px(-LINE_WIDTH))
             .child(diff)
             .child(measure)
+            .children(away)
             // the toolbar's line, drawn over the diff so a pinned header's top border can't double it
             .child(
                 div()
@@ -1373,6 +1983,9 @@ impl Render for ReviewPane {
                         pane.check = None;
                         if right {
                             pane.hovered = None;
+                        }
+                        if event.button == MouseButton::Left {
+                            pane.press(event.position);
                         }
                     })
                     .ok();
@@ -1393,6 +2006,18 @@ impl Render for ReviewPane {
                     }
                 });
             })
+            .capture_any_mouse_up(move |event, _, cx| {
+                if event.button == MouseButton::Left {
+                    release_pane
+                        .update(cx, |pane, cx| pane.release(event, cx))
+                        .ok();
+                }
+            })
+            .on_mouse_up_out(MouseButton::Left, move |event, _, cx| {
+                release_out_pane
+                    .update(cx, |pane, cx| pane.release(event, cx))
+                    .ok();
+            })
             .test_support()
             .context_menu(move |popup, window, cx| {
                 let line = menu_pane
@@ -1411,7 +2036,11 @@ impl Render for ReviewPane {
                     })
                     .ok()
                     .flatten();
-                let selected = state.read(cx).selected_lines();
+                let lines = state.read(cx).selected_lines();
+                let selected = menu_pane
+                    .update(cx, |pane, cx| pane.selected_range(cx))
+                    .ok()
+                    .flatten();
                 let first = line
                     .as_ref()
                     .zip(selected.as_ref())
@@ -1421,18 +2050,21 @@ impl Render for ReviewPane {
                             .ok()
                             .flatten()
                     });
+                // read while the menu is built: the click on it clears the selection
+                let range = match (&first, &selected) {
+                    (Some(_), Some(selected)) => Some(selected.clone()),
+                    _ => line.as_ref().map(line_range),
+                };
+                let (can_pick, can_suggest) = range
+                    .as_ref()
+                    .and_then(|range| menu_pane.update(cx, |pane, _| pane.pickable(range)).ok())
+                    .unwrap_or_default();
                 let copied = state.update(cx, |diff, cx| {
                     if let Some(position) = line.as_ref()
                         && first.is_none()
-                        && (selected.is_some() || diff.selected_text(cx).is_empty())
+                        && (lines.is_some() || diff.selected_text(cx).is_empty())
                     {
-                        let range = DiffLineRange::new(
-                            position.path().clone(),
-                            position.side(),
-                            position.line(),
-                            position.line(),
-                        );
-                        diff.set_selected_lines(Some(range), cx);
+                        diff.set_selected_lines(Some(line_range(position)), cx);
                     }
                     diff.selected_text(cx)
                 });
@@ -1441,12 +2073,7 @@ impl Render for ReviewPane {
                 let disabled = copied.is_empty();
                 // the click on the menu clears the diff's selection before an action could read it
                 let copy = PopupMenuItem::element(move |_, cx| {
-                    let row = if disabled {
-                        disabled_option_row("Copy", key_text(&Copy, cx), cx)
-                    } else {
-                        option_row("Copy", key_text(&Copy, cx), cx)
-                    };
-                    row.h(px(MENU_ROW_HEIGHT))
+                    menu_row("Copy", key_text(&Copy, cx), disabled, cx)
                 })
                 .accessibility_label("Copy")
                 .disabled(disabled)
@@ -1456,13 +2083,7 @@ impl Render for ReviewPane {
                 let no_line = line.is_none();
                 let open_pane = menu_pane.clone();
                 let open = PopupMenuItem::element(move |_, cx| {
-                    let key = key_text(&OpenInEditor, cx);
-                    let row = if no_line {
-                        disabled_option_row("Open in editor", key, cx)
-                    } else {
-                        option_row("Open in editor", key, cx)
-                    };
-                    row.h(px(MENU_ROW_HEIGHT))
+                    menu_row("Open in editor", key_text(&OpenInEditor, cx), no_line, cx)
                 })
                 .accessibility_label("Open in editor")
                 .disabled(no_line)
@@ -1473,17 +2094,81 @@ impl Render for ReviewPane {
                             .ok();
                     }
                 });
-                let popup = popup.item(copy).item(open).separator();
+                let comment_pane = menu_pane.clone();
+                let comment_range = range.clone();
+                let comment = PopupMenuItem::element(move |_, cx| {
+                    menu_row("Comment", key_text(&Comment, cx), !can_pick, cx)
+                })
+                .accessibility_label("Comment")
+                .disabled(!can_pick)
+                .on_click(move |_, window, cx| {
+                    if let Some(range) = &comment_range {
+                        comment_pane
+                            .update(cx, |pane, cx| pane.comment_on(range, false, window, cx))
+                            .ok();
+                    }
+                });
+                let suggest_pane = menu_pane.clone();
+                let suggest = PopupMenuItem::element(move |_, cx| {
+                    let key = key_text(&SuggestChange, cx);
+                    menu_row("Suggest change", key, !can_suggest, cx)
+                })
+                .accessibility_label("Suggest change")
+                .disabled(!can_suggest)
+                .on_click(move |_, window, cx| {
+                    if let Some(range) = &range {
+                        suggest_pane
+                            .update(cx, |pane, cx| pane.comment_on(range, true, window, cx))
+                            .ok();
+                    }
+                });
+                let popup = popup
+                    .item(comment)
+                    .item(suggest)
+                    .separator()
+                    .item(copy)
+                    .item(open)
+                    .separator();
                 menu_entry(popup, whitespace_label, Box::new(ToggleWhitespace))
             });
 
         v_flex()
             .id("review-pane")
             .size_full()
+            .on_action(cx.listener(|pane, _: &AddComment, window, cx| pane.add_comment(window, cx)))
+            .on_action(
+                cx.listener(|pane, _: &CancelComment, window, cx| pane.cancel_comment(window, cx)),
+            )
             .child(toolbar)
             .child(body)
             .test_support()
     }
+}
+
+fn annotation(id: impl Into<ElementId>, place: &Place) -> Option<DiffAnnotation> {
+    match place {
+        Place::Line(position) => Some(DiffAnnotation::line(id, position.clone())),
+        Place::File(path) => Some(DiffAnnotation::file(id, path.clone())),
+        Place::Gone => None,
+    }
+}
+
+fn line_range(position: &DiffLinePosition) -> DiffLineRange {
+    DiffLineRange::new(
+        position.path().clone(),
+        position.side(),
+        position.line(),
+        position.line(),
+    )
+}
+
+fn menu_row(label: &'static str, keys: Option<SharedString>, disabled: bool, cx: &App) -> Div {
+    let row = if disabled {
+        disabled_option_row(label, keys, cx)
+    } else {
+        option_row(label, keys, cx)
+    };
+    row.h(px(MENU_ROW_HEIGHT))
 }
 
 fn cursor_bar(palette: Palette) -> Div {
@@ -1639,7 +2324,22 @@ fn header(
                 .ok();
         })
         .test_support()
-        .context_menu(move |popup, _, _| {
+        .context_menu(move |popup, _, cx| {
+            let loaded = pane
+                .read_with(cx, |pane, _| pane.stored == Stored::Loaded)
+                .unwrap_or_default();
+            let comment_pane = pane.clone();
+            let comment_path = file_path.clone();
+            let comment =
+                PopupMenuItem::element(move |_, cx| menu_row("Comment on file", None, !loaded, cx))
+                    .accessibility_label("Comment on file")
+                    .disabled(!loaded)
+                    .on_click(move |_, window, cx| {
+                        comment_pane
+                            .update(cx, |pane, cx| pane.comment_file(&comment_path, window, cx))
+                            .ok();
+                    });
+
             let mark_pane = pane.clone();
             let mark_path = file_path.clone();
             let mark = PopupMenuItem::element(move |_, cx| {
@@ -1678,7 +2378,12 @@ fn header(
                     .ok();
             });
 
-            menu(popup).item(mark).separator().item(open).item(copy)
+            menu(popup)
+                .item(comment)
+                .item(mark)
+                .separator()
+                .item(open)
+                .item(copy)
         })
         .into_any_element()
 }

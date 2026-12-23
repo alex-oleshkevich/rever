@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use rever_model::{
     Branch, Commit, Effect, FileDiff, FileKind, FileLoad, FileStatus, FileText, GitJob, GitOutput,
-    JobId, Listing, Msg, OpenFile, ProjectId, Repo, Review, ReviewId, Source, State, Target, UiMsg,
-    is_shown, is_viewed, update,
+    JobId, Listing, Msg, OpenFile, ProjectId, Repo, Review, ReviewId, SavedReview, Source, State,
+    Target, UiMsg, is_shown, is_viewed, update,
 };
 
 fn sample_repo(dirty: bool, head: Option<&str>, base: Option<&str>) -> Repo {
@@ -125,7 +125,16 @@ fn a_file_is_viewed_only_at_its_blob() {
 
     for (viewed, expected) in cases {
         let mut state = review_loaded();
-        update(&mut state, Msg::ReviewState(ReviewId(2), viewed));
+        update(
+            &mut state,
+            Msg::ReviewState(
+                ReviewId(2),
+                SavedReview {
+                    viewed,
+                    ..Default::default()
+                },
+            ),
+        );
         let review = review_of(&state, ReviewId(2));
         let file = &review.files[0];
 
@@ -142,6 +151,10 @@ fn a_file_is_viewed_only_at_its_blob() {
 #[test]
 fn marking_a_file_saves_its_blob() {
     let mut state = review_loaded();
+    update(
+        &mut state,
+        Msg::ReviewState(ReviewId(2), SavedReview::default()),
+    );
 
     let effects = ui(
         &mut state,
@@ -166,6 +179,10 @@ fn marking_a_file_saves_its_blob() {
 #[test]
 fn marking_a_viewed_file_again_changes_nothing() {
     let mut state = review_loaded();
+    update(
+        &mut state,
+        Msg::ReviewState(ReviewId(2), SavedReview::default()),
+    );
     ui(
         &mut state,
         UiMsg::MarkViewed(ReviewId(2), "a.txt".into(), true),
@@ -187,6 +204,10 @@ fn marking_a_viewed_file_again_changes_nothing() {
 #[test]
 fn unmarking_clears_the_mark_and_saves_an_empty_map() {
     let mut state = review_loaded();
+    update(
+        &mut state,
+        Msg::ReviewState(ReviewId(2), SavedReview::default()),
+    );
     ui(
         &mut state,
         UiMsg::MarkViewed(ReviewId(2), "a.txt".into(), true),
@@ -244,6 +265,10 @@ fn marks_for_unknown_files_or_reviews_are_ignored() {
 #[test]
 fn a_mark_is_kept_when_the_blob_changes_on_reload() {
     let mut state = review_loaded();
+    update(
+        &mut state,
+        Msg::ReviewState(ReviewId(2), SavedReview::default()),
+    );
     ui(
         &mut state,
         UiMsg::MarkViewed(ReviewId(2), "a.txt".into(), true),
@@ -314,7 +339,13 @@ fn saved_marks_fill_an_empty_review() {
 
     let effects = update(
         &mut state,
-        Msg::ReviewState(ReviewId(2), m(&[("a.txt", "b1"), ("old.txt", "b9")])),
+        Msg::ReviewState(
+            ReviewId(2),
+            SavedReview {
+                viewed: m(&[("a.txt", "b1"), ("old.txt", "b9")]),
+                ..Default::default()
+            },
+        ),
     );
 
     assert_eq!(
@@ -339,7 +370,13 @@ fn a_mark_made_before_the_file_loads_survives() {
 
     let effects = update(
         &mut state,
-        Msg::ReviewState(ReviewId(2), m(&[("a.txt", "b0"), ("old.txt", "b9")])),
+        Msg::ReviewState(
+            ReviewId(2),
+            SavedReview {
+                viewed: m(&[("a.txt", "b0"), ("old.txt", "b9")]),
+                ..Default::default()
+            },
+        ),
     );
 
     assert_eq!(
@@ -366,7 +403,13 @@ fn marks_loaded_for_another_review_are_ignored() {
 
     let effects = update(
         &mut state,
-        Msg::ReviewState(ReviewId(9), m(&[("a.txt", "b1")])),
+        Msg::ReviewState(
+            ReviewId(9),
+            SavedReview {
+                viewed: m(&[("a.txt", "b1")]),
+                ..Default::default()
+            },
+        ),
     );
 
     assert!(effects.is_empty());

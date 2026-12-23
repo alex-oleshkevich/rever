@@ -1,5 +1,6 @@
 use std::{
-    collections::HashMap, ffi::OsString, future::Future, path::PathBuf, sync::Arc, time::Instant,
+    collections::HashMap, ffi::OsString, fs, future::Future, path::PathBuf, sync::Arc,
+    time::Instant,
 };
 
 use rever_model::{Effect, GitJob, GitOutput, JobId, Msg, State, Target, UiMsg, update};
@@ -141,8 +142,8 @@ async fn effects_task(
             Effect::LoadReviewState(review_id, repo, target) => {
                 let dir = paths.reviews_dir.clone();
                 blocking(move || {
-                    let viewed = store::load_review_state(&dir, &repo, &target);
-                    Some(Msg::ReviewState(review_id, Arc::new(viewed)))
+                    let saved = store::load_review_state(&dir, &repo, &target);
+                    Some(Msg::ReviewState(review_id, saved))
                 })
                 .await
             }
@@ -152,6 +153,30 @@ async fn effects_task(
                     store::save_review_state(&dir, &repo, &target, &viewed)
                         .err()
                         .map(Msg::ActionFailed)
+                })
+                .await
+            }
+            Effect::SaveDrafts(repo, target, drafts) => {
+                let dir = paths.reviews_dir.clone();
+                blocking(move || {
+                    store::save_drafts(&dir, &repo, &target, &drafts)
+                        .err()
+                        .map(Msg::ActionFailed)
+                })
+                .await
+            }
+            Effect::WriteExport(path, text) => {
+                blocking(move || {
+                    fs::write(&path, text.as_bytes())
+                        .inspect(|()| info!(path = ?path, bytes = text.len(), "review exported"))
+                        .err()
+                        .map(|error| {
+                            let name = path.file_name().unwrap_or(path.as_os_str());
+                            Msg::ActionFailed(format!(
+                                "Couldn't save {}: {error}",
+                                name.to_string_lossy()
+                            ))
+                        })
                 })
                 .await
             }

@@ -15,11 +15,17 @@ use gpui_kit::{
     test::TestWindowExt,
 };
 use mimalloc::MiMalloc;
-use rever::{review_pane::ReviewPane, spike::SpikeView, workspace::apply_settings};
-use rever_core::{
-    FileDiff, FileKind, FileStatus, Listing, Load, ProjectId, Review, ReviewId, Settings, Target,
+use rever::{
+    drafts::{Place, place_drafts},
+    review_pane::ReviewPane,
+    spike::SpikeView,
+    workspace::apply_settings,
 };
-use rever_testkit::FILE_COUNT;
+use rever_core::{
+    Anchor, Draft, DraftId, FileDiff, FileKind, FileStatus, LineRef, LineSide, Listing, Load,
+    ProjectId, Review, ReviewId, Settings, Stored, Target,
+};
+use rever_testkit::{FILE_COUNT, FixtureFile};
 use rever_ui::Metrics;
 
 const WINDOW_WIDTH: f32 = 1400.;
@@ -33,6 +39,9 @@ const TOGGLES: usize = 10;
 const VIEWED_MARKS: usize = 50;
 const VIEWED_FILES: usize = 100;
 const TYPED_LINES: usize = 20;
+const DRAFT_FILES: usize = 200;
+const PLACE_RUNS: usize = 20;
+const FRAME_FLOOR_MS: f64 = 8.3;
 const MOTIONS: usize = 200;
 const LOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const METRICS: Metrics = Metrics {
@@ -53,16 +62,19 @@ type Motion = fn(&mut ReviewPane, bool, &mut Context<ReviewPane>);
 struct Stats(Vec<Duration>);
 
 impl Stats {
-    fn line(&self, name: &str) -> String {
+    fn at(&self, p: f64) -> f64 {
         let mut ms: Vec<f64> = self.0.iter().map(|d| d.as_secs_f64() * 1000.).collect();
         ms.sort_by(f64::total_cmp);
-        let at = |p: f64| ms[((ms.len() - 1) as f64 * p).round() as usize];
+        ms[((ms.len() - 1) as f64 * p).round() as usize]
+    }
+
+    fn line(&self, name: &str) -> String {
         format!(
             "{name:<34} n={:<6} p50={:>8.2} ms  p99={:>8.2} ms  max={:>8.2} ms",
-            ms.len(),
-            at(0.50),
-            at(0.99),
-            ms[ms.len() - 1]
+            self.0.len(),
+            self.at(0.50),
+            self.at(0.99),
+            self.at(1.)
         )
     }
 }
@@ -321,6 +333,8 @@ async fn review_suite(cx: &mut TestAppContext) {
         viewed: Arc::default(),
         listing: Listing::Idle,
         open_file: None,
+        drafts: Arc::default(),
+        stored: Stored::Loaded,
     };
 
     let (handle, pane): (_, Entity<ReviewPane>) = cx
@@ -500,6 +514,8 @@ fn review_with(files: &Arc<[Arc<FileDiff>]>, viewed: Arc<BTreeMap<Arc<str>, Arc<
         viewed,
         listing: Listing::Idle,
         open_file: None,
+        drafts: Arc::default(),
+        stored: Stored::Loaded,
     }
 }
 
@@ -621,6 +637,100 @@ async fn viewed_suite(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+fn drafts_of(fixture: &[FixtureFile]) -> Vec<Draft> {
+    fixture
+        .iter()
+        .take(DRAFT_FILES)
+        .enumerate()
+        .map(|(index, file)| {
+            let row = file
+                .old
+                .lines()
+                .zip(file.new.lines())
+                .position(|(old, new)| old != new)
+                .unwrap_or_default();
+            let line = LineRef {
+                side: LineSide::New,
+                line: row as u32 + 1,
+            };
+            let text = file.new.lines().nth(row).unwrap_or_default();
+            Draft {
+                draft_id: DraftId(index as u64 + 1),
+                anchor: Anchor::Line {
+                    path: file.path.as_str().into(),
+                    start: line,
+                    end: line,
+                },
+                quote: format!("+{text}").into(),
+                body: "Why?".into(),
+            }
+        })
+        .collect()
+}
+
+async fn drafts_suite(cx: &mut TestAppContext) {
+    let fixture = rever_testkit::stress_fixture();
+    let drafts = drafts_of(&fixture);
+    let files = stress_files();
+
+    let mut placing = Vec::new();
+    for _ in 0..PLACE_RUNS {
+        let start = Instant::now();
+        place_drafts(&files, &drafts);
+        placing.push(start.elapsed());
+    }
+    println!("[drafts] {}", Stats(placing).line("place 200 drafts"));
+    let placed = place_drafts(&files, &drafts);
+    assert_eq!(placed.len(), DRAFT_FILES);
+    assert!(
+        placed
+            .iter()
+            .all(|item| matches!(item.place, Place::Line(_)))
+    );
+
+    let (handle, pane) = open_pane(cx, files.clone(), Arc::default(), false).await;
+    cx.update(|cx| pane.update(cx, |p, cx| p.show_drafts(placed, cx)));
+    timed(cx, handle, |_, _| {});
+
+    let diff = cx.read_entity(&pane, |p, _| p.diff().clone());
+    let last_path = cx
+        .read_entity(&diff, |d, _| d.files().last().map(|f| f.path().clone()))
+        .unwrap();
+    let mut scroll = Vec::new();
+    for _ in 0..SCROLL_FRAME_CAP {
+        scroll.push(timed(cx, handle, |window, cx| {
+            wheel(window, SCROLL_STEP, cx)
+        }));
+        let top = cx.read_entity(&diff, |d, _| d.top_visible_line(DiffSide::Modified));
+        if top.is_some_and(|p| *p.path() == last_path) {
+            break;
+        }
+    }
+    let scroll = Stats(scroll);
+    println!("[drafts] {}", scroll.line("scroll with 200 drafts"));
+    assert!(scroll.at(0.99) <= FRAME_FLOOR_MS);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        pane.update(cx, |p, cx| {
+            p.move_change(true, cx);
+            p.comment(false, window, cx);
+        })
+    })
+    .unwrap();
+    assert!(cx.read_entity(&pane, |p, _| p.composer_text().is_some()));
+    let mut typed = Vec::new();
+    for _ in 0..TYPED_LINES {
+        typed.push(timed(cx, handle, |window, cx| {
+            window.input("typed line\n", cx)
+        }));
+    }
+    println!("[drafts] {}", Stats(typed).line("composer typing"));
+
+    cx.update_window(handle.into(), |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+}
+
 #[gpui_kit::test]
 #[ignore]
 async fn bench_scroll_jump_toggle(cx: &mut TestAppContext) {
@@ -630,6 +740,7 @@ async fn bench_scroll_jump_toggle(cx: &mut TestAppContext) {
     });
     review_suite(cx).await;
     viewed_suite(cx).await;
+    drafts_suite(cx).await;
 
     suite(cx, "highlights on, word diff on", true, true).await;
     suite(cx, "highlights off, word diff off", false, false).await;

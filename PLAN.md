@@ -69,6 +69,7 @@ Status: design approved for planning. Reviewed by Gemini 4 Neon twice on 2026-12
    - **Comment now** (`Ctrl+Shift+Enter` in the composer): the comment posts at once, outside any review. The block shows "Posting…" until the forge answers, and an error keeps the text in the composer.
    - In a thread's reply field, `Enter` replies now and `Ctrl+Enter` adds the reply to your review.
    - Drafts look different from posted comments, survive a crash and work offline.
+   - Only Cancel and `Esc` throw away what you typed, and the status bar offers it back. Every other way out of the composer (another line, another target, closing the window) keeps the text as a draft.
    - The Submit button shows how many drafts are pending. The Submit popover lists every draft with its location; clicking one jumps to it. Outdated drafts are flagged there and can be posted as a general comment, with their file and line quoted, or deleted; Submit never posts them silently.
    - Submit shows "Submitting…" and keeps the summary and verdict if you close the popover or the submit fails. While the forge is offline, Submit is disabled and the drafts wait.
    - Non-MR targets have only drafts, which go to Export review.
@@ -168,7 +169,7 @@ The app looks and behaves like a native desktop app, Zed-style. Design rules are
 - **Composer:** Add to review (primary) and Comment now, for MRs; Comment for other targets.
 - **Assistant answer:** Draft comment, on hover.
 - **Submit review** opens a popover anchored to the button: verdict, summary, the list of pending drafts, Submit.
-- **Export review** opens the same kind of popover with the markdown, plus Copy and Save as.
+- **Export review** opens the same kind of popover with the markdown, plus Copy and Save as. Drafts whose file isn't in the diff are listed under the markdown, each with Delete.
 
 ### Empty states
 

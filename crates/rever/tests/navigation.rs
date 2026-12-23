@@ -12,8 +12,8 @@ use gpui_kit::{
 use rever::nav::nav_lines;
 use rever::review_pane::{Cursor, PaneEvent, ReviewPane};
 use rever_core::{
-    FileDiff, FileKind, FileStatus, Listing, Load, ProjectId, Review, ReviewId, Settings, Target,
-    UiMsg,
+    FileDiff, FileKind, FileStatus, Listing, Load, ProjectId, Review, ReviewId, Settings, Stored,
+    Target, UiMsg,
 };
 use rever_ui::Metrics;
 
@@ -517,6 +517,8 @@ fn review(id: u64, files: Vec<FileDiff>) -> Review {
         viewed: Arc::default(),
         listing: Listing::Idle,
         open_file: None,
+        drafts: Arc::default(),
+        stored: Stored::Loaded,
     }
 }
 
@@ -1800,6 +1802,7 @@ async fn nav_lines_shows_what_the_kit_shows(cx: &mut TestAppContext) {
 // THEN the last event is OpenInEditor(ReviewId(1), "lines.txt", 30)
 // WHEN the header of lines.txt is right-clicked
 // THEN the menu holds "Mark as viewed", "Open in editor", "Copy path" in that order
+// Superseded 2026-12-23 (E11): the menu holds "Comment on file" first, then the same three in that order
 // WHEN "Open in editor" is clicked
 // THEN the last event is OpenInEditor(ReviewId(1), "lines.txt", 1)
 #[gpui_kit::test]
@@ -1831,10 +1834,11 @@ async fn the_line_and_header_menus_open_in_the_editor(cx: &mut TestAppContext) {
         .unwrap();
     harness.right_click_at(cx, header);
 
+    let comment = harness.label_y(cx, "Comment on file");
     let viewed = harness.label_y(cx, "Mark as viewed");
     let editor = harness.label_y(cx, "Open in editor");
     let copy = harness.label_y(cx, "Copy path");
-    assert!(viewed < editor && editor < copy);
+    assert!(comment < viewed && viewed < editor && editor < copy);
 
     harness.click_label(cx, "Open in editor");
 

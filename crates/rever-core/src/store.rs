@@ -6,8 +6,8 @@ use std::{
     sync::Arc,
 };
 
-use rever_model::{Layout, ProjectSettings, Target};
-use serde_json::{Value, json};
+use rever_model::{Draft, Layout, ProjectSettings, SavedReview, Target};
+use serde_json::{Map, Value};
 use tempfile::NamedTempFile;
 use tracing::{info, warn};
 
@@ -124,42 +124,25 @@ pub fn save_project_settings(
         .map_err(|error| format!("Couldn't save project settings: {error}"))
 }
 
-pub fn load_review_state(
-    dir: &Path,
-    repo: &Path,
-    history: &Target,
-) -> BTreeMap<Arc<str>, Arc<str>> {
+pub fn load_review_state(dir: &Path, repo: &Path, history: &Target) -> SavedReview {
     let path = review_state_path(dir, repo, history);
-    let bytes = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            if error.kind() != ErrorKind::NotFound {
-                warn!(error = %error, "review state read failed");
-            }
-            return BTreeMap::new();
-        }
-    };
-    let value: Value = match serde_json::from_slice(&bytes) {
-        Ok(value) => value,
-        Err(error) => {
-            warn!(error = %error, "review state read failed");
-            return BTreeMap::new();
-        }
-    };
-
-    let matches = value["repo"].as_str() == Some(repo.to_string_lossy().as_ref())
-        && value["target"].as_str() == Some(target_key(history).as_str());
-    if !matches {
-        warn!(path = ?path, "review state key mismatch");
-        return BTreeMap::new();
+    match read_review_file(&path, repo, history) {
+        Ok(Found::Nothing) => SavedReview::default(),
+        Ok(Found::State(map)) => serde_json::from_value(Value::Object(map)).unwrap_or_default(),
+        Ok(Found::SetAside(aside)) => SavedReview {
+            problem: Some(format!(
+                "Couldn't read this review's saved comments. The file is kept at {}",
+                aside.display()
+            )),
+            ..SavedReview::default()
+        },
+        Err(error) => SavedReview {
+            problem: Some(format!(
+                "Couldn't read this review's saved comments: {error}"
+            )),
+            ..SavedReview::default()
+        },
     }
-
-    value["viewed"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter_map(|(file, blob)| Some((file.as_str().into(), blob.as_str()?.into())))
-        .collect()
 }
 
 pub fn save_review_state(
@@ -169,21 +152,90 @@ pub fn save_review_state(
     viewed: &BTreeMap<Arc<str>, Arc<str>>,
 ) -> Result<(), String> {
     let path = review_state_path(dir, repo, history);
-    let marks: BTreeMap<&str, &str> = viewed
-        .iter()
-        .map(|(file, blob)| (file.as_ref(), blob.as_ref()))
-        .collect();
-    let state = json!({
-        "repo": repo.to_string_lossy(),
-        "target": target_key(history),
-        "viewed": marks,
-    });
-    serde_json::to_vec(&state)
+    serde_json::to_value(viewed)
         .map_err(io::Error::other)
-        .and_then(|bytes| replace(&path, &bytes))
+        .and_then(|value| write_field(dir, repo, history, "viewed", value))
         .inspect(|()| info!(path = ?path, files = viewed.len(), "review state written"))
         .inspect_err(|error| warn!(error = %error, "review state write failed"))
         .map_err(|error| format!("Couldn't save viewed files: {error}"))
+}
+
+pub fn save_drafts(
+    dir: &Path,
+    repo: &Path,
+    history: &Target,
+    drafts: &[Draft],
+) -> Result<(), String> {
+    let path = review_state_path(dir, repo, history);
+    serde_json::to_value(drafts)
+        .map_err(io::Error::other)
+        .and_then(|value| write_field(dir, repo, history, "drafts", value))
+        .inspect(|()| info!(path = ?path, drafts = drafts.len(), "drafts written"))
+        .inspect_err(|error| warn!(error = %error, "drafts write failed"))
+        .map_err(|error| format!("Couldn't save drafts: {error}"))
+}
+
+enum Found {
+    Nothing,
+    State(Map<String, Value>),
+    SetAside(PathBuf),
+}
+
+fn read_review_file(path: &Path, repo: &Path, history: &Target) -> io::Result<Found> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Found::Nothing),
+        Err(_) => return set_aside(path).map(Found::SetAside),
+    };
+    match parse(&bytes, repo, history) {
+        Some(map) => Ok(Found::State(map)),
+        None => set_aside(path).map(Found::SetAside),
+    }
+}
+
+fn parse(bytes: &[u8], repo: &Path, history: &Target) -> Option<Map<String, Value>> {
+    let Value::Object(map) = serde_json::from_slice(bytes).ok()? else {
+        return None;
+    };
+    let ours = map.get("repo").and_then(Value::as_str) == Some(repo.to_string_lossy().as_ref())
+        && map.get("target").and_then(Value::as_str) == Some(target_key(history).as_str());
+    let whole = serde_json::from_value::<SavedReview>(Value::Object(map.clone())).is_ok();
+    (ours && whole).then_some(map)
+}
+
+fn set_aside(path: &Path) -> io::Result<PathBuf> {
+    let mut index = 0;
+    loop {
+        let aside = path.with_extension(format!("bad{index}"));
+        match fs::hard_link(path, &aside) {
+            Ok(()) => {
+                fs::remove_file(path)?;
+                warn!(path = ?aside, "review state set aside");
+                return Ok(aside);
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => index += 1,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn write_field(
+    dir: &Path,
+    repo: &Path,
+    history: &Target,
+    field: &str,
+    value: Value,
+) -> io::Result<()> {
+    let path = review_state_path(dir, repo, history);
+    let mut map = match read_review_file(&path, repo, history)? {
+        Found::State(map) => map,
+        Found::Nothing | Found::SetAside(_) => Map::new(),
+    };
+    map.insert("repo".into(), repo.to_string_lossy().into());
+    map.insert("target".into(), target_key(history).into());
+    map.insert(field.into(), value);
+    let bytes = serde_json::to_vec(&map).map_err(io::Error::other)?;
+    replace(&path, &bytes)
 }
 
 fn review_state_path(dir: &Path, repo: &Path, history: &Target) -> PathBuf {

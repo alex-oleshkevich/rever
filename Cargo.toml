@@ -13,7 +13,7 @@ etcetera = "0.11.0"
 gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "component", "assets", "web-threads"] }
 mimalloc = "0.1.52"
 tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "sync", "macros", "process", "time", "io-util"] }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = "1.0.157"
 shlex = "2.0.1"
 tempfile = "3.27.0"

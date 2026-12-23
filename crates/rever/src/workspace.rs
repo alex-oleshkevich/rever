@@ -1,20 +1,22 @@
-use std::{sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use gpui_kit::{
-    Action, AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity,
-    FocusHandle, Focusable as _, FontWeight, Global, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, Render, Role, SharedString,
+    Action, Anchor, AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, ClipboardItem,
+    Context, Entity, FocusHandle, Focusable as _, FontWeight, Global, InteractiveElement as _,
+    IntoElement, ParentElement as _, PathPromptOptions, Render, Role, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task,
     TestSupportExt as _, Window, WindowAppearance, WindowBounds,
     base::TestTextExt as _,
     component::{
         ActiveTheme as _, IconName, ThemeMode,
-        button::{Button, ButtonVariants as _},
+        button::Button,
         command::CommandState,
         diff::DiffMode,
         empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
         h_flex,
+        input::{Textarea, TextareaState},
         menu::DropdownMenu as _,
+        popover::Popover,
         v_flex,
     },
     div, point,
@@ -22,29 +24,31 @@ use gpui_kit::{
     px, size,
 };
 use rever_core::{
-    Appearance, Core, GitCheck, JobId, Layout, Listing, Load, PanelLayout, Project, ProjectLoad,
-    Repo, Review, Setting, Settings, Source, State, Target, Theme, UiMsg, WindowLayout,
-    active_settings, is_shown, target_choices,
+    Appearance, Core, DraftId, GitCheck, JobId, Layout, Listing, Load, PanelLayout, Project,
+    ProjectLoad, Repo, Review, Setting, Settings, Source, State, Target, Theme, UiMsg,
+    WindowLayout, active_settings, is_shown, target_choices,
 };
 use rever_ui::{
     EMPTY_MAX_WIDTH, Metrics, Palette, Panel, Panels, PanelsChanged, PickerPicked, PickerState,
     Side, WorkbenchState, apply_theme, empty_state, failed_state, icon_button, key_text, menu,
     menu_entry, muted_picker, notice_button, outline_button, palette_layer, panel_head,
-    panel_title, picker, picker_popover, set_fonts, start_row, status_bar, status_note, tab_button,
-    title_bar, window_controls, workbench,
+    panel_title, picker, picker_popover, popover_frame, primary_button, set_fonts, start_row,
+    status_bar, status_note, tab_button, text_button, title_bar, window_controls, workbench,
 };
 use tracing::{debug, info, warn};
 
 use crate::{
     changes::ChangesView,
-    commands::{self, Overlay, TOOLTIP_CONTEXT},
+    commands::{self, Overlay, TOOLTIP_CONTEXT, short_location},
+    drafts::{Place, PlacedDraft, export_markdown, place_drafts, restore_input},
     explorer::ExplorerView,
     file_view::FileView,
     history::HistoryView,
     keymap,
     review_pane::{
-        NextChange, NextFile, NextLine, OpenInEditor, PaneEvent, PreviousChange, PreviousFile,
-        PreviousLine, ReviewPane, SPLIT_MIN_WIDTH,
+        AddComment, CancelComment, Comment, NextChange, NextFile, NextLine, NextThread,
+        OpenInEditor, PaneEvent, PreviousChange, PreviousFile, PreviousLine, PreviousThread,
+        ReviewPane, SPLIT_MIN_WIDTH, SuggestChange,
     },
     settings::{OpenSettings, SettingsView, settings_window_options},
     sidebar::{SidebarEvent, select_first, selected_file},
@@ -74,6 +78,20 @@ const START_TITLE_PADDING: f32 = 10.;
 const START_TITLE_GAP: f32 = 6.;
 const TERMINAL_HEAD_GAP: f32 = 2.;
 const DIFF_MIN_HEIGHT: f32 = 200.;
+const EXPORT_WIDTH: f32 = 520.;
+const EXPORT_PADDING: f32 = 16.;
+const EXPORT_GAP: f32 = 12.;
+const EXPORT_MIN_ROWS: usize = 3;
+const EXPORT_MAX_ROWS: usize = 15;
+const EXPORT_TEXT_SIZE: f32 = 12.;
+const EXPORT_BUTTON_GAP: f32 = 8.;
+const GONE_MAX_HEIGHT: f32 = 200.;
+const GONE_PADDING_TOP: f32 = 6.;
+const GONE_ROW_PADDING_X: f32 = 10.;
+const GONE_ROW_PADDING_Y: f32 = 6.;
+const GONE_ROW_GAP: f32 = 8.;
+const GONE_LINE_GAP: f32 = 2.;
+const GONE_META_SIZE: f32 = 12.;
 
 gpui_kit::actions!(
     rever,
@@ -98,6 +116,8 @@ gpui_kit::actions!(
         SwitchProject,
         SwitchReview,
         ToggleCommit,
+        GoToThread,
+        ExportReview,
         Quit
     ]
 );
@@ -237,6 +257,11 @@ enum SettingsWindow {
     },
 }
 
+struct Export {
+    markdown: Arc<str>,
+    text: Entity<TextareaState>,
+}
+
 pub struct Workspace {
     core: Arc<Core>,
     state: Arc<State>,
@@ -261,6 +286,11 @@ pub struct Workspace {
     history: Entity<HistoryView>,
     file_view: Entity<FileView>,
     split_hid_assistant: bool,
+    drafts: Arc<[PlacedDraft]>,
+    export: Option<Export>,
+    copy_focus: FocusHandle,
+    undo: Option<(&'static str, UiMsg)>,
+    editor_watch: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -329,19 +359,20 @@ impl Workspace {
             ) {
                 (0, row) => {
                     if let Some(project) = this.state.projects.get(row) {
-                        this.core.send(UiMsg::OpenProject(project.source.clone()));
+                        let message = UiMsg::OpenProject(project.source.clone());
+                        this.send(message, cx);
                     }
                 }
                 (1, OPEN_FOLDER_ROW) => this.open_folder(cx),
                 _ => this.say("Not available yet", cx),
             }),
-            cx.subscribe(&target_picker, |this, _, event: &PickerPicked, _| {
+            cx.subscribe(&target_picker, |this, _, event: &PickerPicked, cx| {
                 let Some(project_id) = this.state.active_project_id else {
                     return;
                 };
                 if let Some(target) = this.target_choices.get(event.row) {
-                    this.core
-                        .send(UiMsg::OpenReview(project_id, target.clone()));
+                    let message = UiMsg::OpenReview(project_id, target.clone());
+                    this.send(message, cx);
                 }
             }),
         ];
@@ -390,12 +421,28 @@ impl Workspace {
         }));
         // the focused element is no longer drawn, so gpui sends keys to nobody
         subscriptions.push(cx.on_focus_lost(window, |this, window, cx| {
-            this.restore_focus(window, cx);
+            if this.export.is_some() && !this.drafts.is_empty() {
+                // the popover takes `Esc` only while the focus is inside it
+                this.copy_focus.focus(window, cx);
+            } else {
+                let drawn = this.state.git == GitCheck::Ready && this.diff_on_screen();
+                let away = drawn
+                    && this
+                        .review_pane
+                        .update(cx, |pane, cx| pane.focus_away(window, cx));
+                if !away {
+                    this.restore_focus(window, cx);
+                }
+            }
             // gpui doesn't redraw after a focus change made here
             window.defer(cx, |window, _| window.refresh());
         }));
         let review_pane = cx.new(|cx| ReviewPane::new(focus.clone(), window, cx));
         subscriptions.push(cx.subscribe(&review_pane, |this, _, message: &UiMsg, cx| {
+            if matches!(message, UiMsg::SaveDraft(..)) {
+                this.undo = None;
+                cx.notify();
+            }
             this.say_opening(message, cx);
             this.core.send(message.clone());
         }));
@@ -403,6 +450,10 @@ impl Workspace {
             &review_pane,
             |this, _, event: &PaneEvent, cx| match event {
                 PaneEvent::Say(text) => this.say(*text, cx),
+                PaneEvent::Discarded(label, message) => {
+                    this.undo = Some((label, message.clone()));
+                    cx.notify();
+                }
                 PaneEvent::Active(path) => {
                     this.changes
                         .update(cx, |changes, cx| changes.set_active(path.clone(), cx));
@@ -411,6 +462,16 @@ impl Workspace {
                 }
             },
         ));
+
+        // runs before `Drop`, which stops the core
+        subscriptions.push(cx.on_release(|this, cx| {
+            let comment = this
+                .review_pane
+                .update(cx, |pane, cx| pane.take_comment(cx));
+            if let Some(message) = comment {
+                this.core.send(message);
+            }
+        }));
 
         let changes = cx.new(|cx| ChangesView::new(window, cx));
         let explorer = cx.new(|cx| ExplorerView::new(window, cx));
@@ -437,6 +498,15 @@ impl Workspace {
             |this, _, event: &SidebarEvent, window, cx| this.handle_sidebar(event, window, cx),
         ));
 
+        for handle in [
+            changes.read(cx).tree.read(cx).focus_handle(cx),
+            explorer.read(cx).tree.read(cx).focus_handle(cx),
+            history.read(cx).focus.clone(),
+        ] {
+            subscriptions
+                .push(cx.on_focus_in(&handle, window, |this, _, cx| this.stop_writing(cx)));
+        }
+
         let mut this = Self {
             core,
             state,
@@ -461,6 +531,11 @@ impl Workspace {
             history,
             file_view,
             split_hid_assistant: false,
+            drafts: Arc::default(),
+            export: None,
+            copy_focus: cx.focus_handle(),
+            undo: None,
+            editor_watch: None,
             _subscriptions: subscriptions,
         };
         this.sync(&State::default(), window, cx);
@@ -512,6 +587,36 @@ impl Workspace {
                     }
                     _ => Vec::new(),
                 };
+        }
+
+        if active_review(old).map(|review| review.review_id)
+            != review.map(|review| review.review_id)
+        {
+            self.undo = None;
+            self.export = None;
+        }
+        let drafts_changed = match (active_review(old), review) {
+            (Some(old), Some(new)) => {
+                !Arc::ptr_eq(&old.drafts, &new.drafts) || !Arc::ptr_eq(&old.files, &new.files)
+            }
+            (None, None) => false,
+            _ => true,
+        };
+        if drafts_changed {
+            let had_drafts = !self.drafts.is_empty();
+            self.drafts = review.map_or_else(Arc::default, |review| {
+                place_drafts(&review.files, &review.drafts)
+            });
+            if had_drafts && self.drafts.is_empty() {
+                self.export = None;
+            }
+            if let (Some(export), Some(review)) = (&mut self.export, review) {
+                export.markdown = markdown(review, &self.drafts);
+                let value = SharedString::from(export.markdown.clone());
+                export
+                    .text
+                    .update(cx, |text, cx| text.set_value(value, window, cx));
+            }
         }
 
         let job = running_job(&state);
@@ -582,7 +687,10 @@ impl Workspace {
                     state.hide_viewed,
                     window,
                     cx,
-                )
+                );
+                if drafts_changed {
+                    pane.show_drafts(self.drafts.clone(), cx);
+                }
             });
         }
 
@@ -601,6 +709,13 @@ impl Workspace {
             if let Some(file) = &review.open_file {
                 self.file_view
                     .update(cx, |view, cx| view.show(review.review_id, file, window, cx));
+                // the file view has no editor to watch until a file has text
+                if self.editor_watch.is_none()
+                    && let Some(editor) = self.file_view.read(cx).editor_focus(cx)
+                {
+                    self.editor_watch =
+                        Some(cx.on_focus_in(&editor, window, |this, _, cx| this.stop_writing(cx)));
+                }
             }
         }
         self.list_files_if_shown(false);
@@ -615,11 +730,32 @@ impl Workspace {
         match event {
             SidebarEvent::Send(message) => {
                 self.say_opening(message, cx);
-                self.core.send(message.clone());
+                self.send(message.clone(), cx);
             }
             SidebarEvent::Jump(path) => self.jump(path.clone(), window, cx),
             SidebarEvent::Say(text) => self.say(*text, cx),
         }
+    }
+
+    fn stop_writing(&mut self, cx: &mut Context<Self>) {
+        self.review_pane.update(cx, |pane, _| pane.stop_writing());
+    }
+
+    fn send(&mut self, message: UiMsg, cx: &mut Context<Self>) {
+        let closes_review = matches!(
+            message,
+            UiMsg::OpenProject(_) | UiMsg::OpenReview(..) | UiMsg::CheckCommit(..)
+        );
+        // sent first: once the core has dropped the review, the comment has nowhere to go
+        if closes_review
+            && let Some(comment) = self
+                .review_pane
+                .update(cx, |pane, cx| pane.take_comment(cx))
+        {
+            self.core.send(comment);
+            self.say("Comment kept as a draft", cx);
+        }
+        self.core.send(message);
     }
 
     fn say_opening(&mut self, message: &UiMsg, cx: &mut Context<Self>) {
@@ -650,12 +786,35 @@ impl Workspace {
     }
 
     fn jump(&mut self, path: Arc<str>, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_file();
+        self.review_pane.update(cx, |pane, cx| pane.jump(&path, cx));
+        self.focus_diff(window, cx);
+    }
+
+    fn go_to_draft(&mut self, draft_id: DraftId, window: &mut Window, cx: &mut Context<Self>) {
+        let gone = self
+            .drafts
+            .iter()
+            .any(|placed| placed.draft.draft_id == draft_id && placed.place == Place::Gone);
+        if gone {
+            self.set_export(true, window, cx);
+            return;
+        }
+        self.close_file();
+        self.review_pane
+            .update(cx, |pane, cx| pane.go_to_draft(draft_id, cx));
+        self.focus_diff(window, cx);
+    }
+
+    fn close_file(&self) {
         if let Some(review) = active_review(&self.state)
             && review.open_file.is_some()
         {
             self.core.send(UiMsg::CloseFile(review.review_id));
         }
-        self.review_pane.update(cx, |pane, cx| pane.jump(&path, cx));
+    }
+
+    fn focus_diff(&self, window: &mut Window, cx: &mut Context<Self>) {
         let diff = self.review_pane.read(cx).diff().read(cx).focus_handle(cx);
         diff.focus(window, cx);
     }
@@ -686,7 +845,7 @@ impl Workspace {
             this.update(cx, |this, cx| match result {
                 Ok(Some(paths)) => {
                     if let Some(path) = paths.into_iter().next() {
-                        this.core.send(UiMsg::OpenProject(Source::Local { path }));
+                        this.send(UiMsg::OpenProject(Source::Local { path }), cx);
                     }
                 }
                 Ok(None) => {}
@@ -701,7 +860,7 @@ impl Workspace {
     }
 
     fn close_pickers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let mut closed = false;
+        let mut closed = self.export.take().is_some();
         for picker in [self.project_picker.clone(), self.target_picker.clone()] {
             if picker.read(cx).is_open() {
                 picker.update(cx, |picker, cx| picker.set_open(false, window, cx));
@@ -818,8 +977,8 @@ impl Workspace {
 
     fn focus_review(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.has_diff() {
-            let diff = self.review_pane.read(cx).diff().clone();
-            diff.read(cx).focus_handle(cx).focus(window, cx);
+            self.review_pane
+                .update(cx, |pane, cx| pane.focus(window, cx));
         } else {
             self.focus.focus(window, cx);
         }
@@ -911,7 +1070,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let retry = outline_button("retry-load", "Retry", cx)
-            .on_click(cx.listener(move |this, _, _, _| this.core.send(retry.clone())));
+            .on_click(cx.listener(move |this, _, _, cx| this.send(retry.clone(), cx)));
 
         failed_state(title, display_text(&error), cx)
             .child(retry)
@@ -1079,9 +1238,7 @@ impl Workspace {
                 path.display()
             ),
         };
-        let retry = Button::new("retry-git")
-            .primary()
-            .label("Retry")
+        let retry = primary_button("retry-git", "Retry", cx)
             .track_focus(&self.retry_focus)
             .on_click(cx.listener(|this, _, _, _| this.core.send(UiMsg::CheckGit)));
 
@@ -1119,7 +1276,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.overlay.is_none() {
-            self.before_overlay = window.focused(cx);
+            // the export popover closes below, so its focus is nothing to go back to
+            self.before_overlay = window.focused(cx).filter(|_| self.export.is_none());
         }
         self.close_pickers(window, cx);
         let state = cx.new(|cx| CommandState::new(window, cx));
@@ -1198,6 +1356,217 @@ impl Workspace {
             .accessibility_label(label)
             .on_click(cx.listener(move |this, _, window, cx| this.toggle(side, window, cx)))
     }
+
+    fn comment(&mut self, suggest: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // the shortcut sheet runs its row before it closes, and closing would take the focus back
+        if self.overlay.is_some() {
+            self.close(window, cx);
+        }
+        self.drive_pane(cx, |pane, cx| pane.comment(suggest, window, cx));
+    }
+
+    fn end_comment(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // closed first, or the shortcut sheet takes the focus back from the diff
+        if self.overlay.is_some() {
+            self.escape(window, cx);
+        }
+        if self.review_pane.read(cx).composer_text().is_some() {
+            self.drive_pane(cx, |pane, cx| {
+                if keep {
+                    pane.add_comment(window, cx);
+                } else {
+                    pane.cancel_comment(window, cx);
+                }
+            });
+        }
+    }
+
+    fn set_export(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.export = active_review(&self.state).filter(|_| open).map(|review| {
+            let markdown = markdown(review, &self.drafts);
+            let text = cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .auto_grow(EXPORT_MIN_ROWS, EXPORT_MAX_ROWS)
+                    .default_value(markdown.clone())
+            });
+            Export { markdown, text }
+        });
+        cx.notify();
+    }
+
+    fn copy_export(&mut self, cx: &mut Context<Self>) {
+        if let Some(export) = self.export.take() {
+            cx.write_to_clipboard(ClipboardItem::new_string(export.markdown.to_string()));
+            self.say("Review copied", cx);
+        }
+    }
+
+    fn save_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Export { markdown, .. }) = self.export.take() else {
+            return;
+        };
+        cx.notify();
+
+        let folder = self.core.home_dir().unwrap_or(Path::new(""));
+        let answer = cx.prompt_for_new_path(folder, Some("review.md"));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(result) = answer.await else {
+                return;
+            };
+            this.update(cx, |this, cx| match result {
+                Ok(Some(path)) => {
+                    let name =
+                        display_text(&path.file_name().unwrap_or_default().to_string_lossy());
+                    this.core.send(UiMsg::Export(path, markdown));
+                    this.say(format!("Saving {name}"), cx);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    warn!(error = ?error, "save dialog failed");
+                    this.say(format!("Couldn't open the save dialog: {error}"), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn export_popover(&self, review: &Review, cx: &mut Context<Self>) -> Popover {
+        let count = self.drafts.len();
+        let trigger =
+            primary_button("export-review", "Export review", cx).when(count > 0, |button| {
+                let count = count.to_string();
+                button.child(
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::NORMAL)
+                        .child(count.clone())
+                        .test_text(count),
+                )
+            });
+
+        let popover = Popover::new("export-popover")
+            .anchor(Anchor::TopRight)
+            .trigger(trigger)
+            .open(self.export.is_some())
+            // Copy is drawn only with drafts, and `Esc` needs the focus on something drawn
+            .when(count > 0, |popover| popover.track_focus(&self.copy_focus))
+            .on_open_change(
+                cx.listener(|this, open: &bool, window, cx| this.set_export(*open, window, cx)),
+            )
+            .when_some(self.export.as_ref(), |popover, export| {
+                popover.child(self.export_body(review, export, cx))
+            });
+
+        popover_frame(popover, cx)
+            .p(px(EXPORT_PADDING))
+            .w(px(EXPORT_WIDTH))
+    }
+
+    fn export_body(&self, review: &Review, export: &Export, cx: &mut Context<Self>) -> AnyElement {
+        let palette = *cx.global::<Palette>();
+        if self.drafts.is_empty() {
+            let text = "No comments to export";
+            return div()
+                .text_color(palette.muted)
+                .child(text)
+                .test_text(text)
+                .into_any_element();
+        }
+
+        // until the files are there every draft looks gone
+        let gone = self
+            .drafts
+            .iter()
+            .filter(|placed| review.load == Load::Ready && placed.place == Place::Gone)
+            .map(|placed| self.gone_row(review, placed, cx))
+            .collect::<Vec<_>>();
+        let save = outline_button("export-save", "Save as…", cx)
+            .on_click(cx.listener(|this, _, window, cx| this.save_export(window, cx)));
+        let copy = primary_button("export-copy", "Copy", cx)
+            .track_focus(&self.copy_focus)
+            .on_click(cx.listener(|this, _, _, cx| this.copy_export(cx)));
+
+        v_flex()
+            .gap(px(EXPORT_GAP))
+            .child(
+                Textarea::new(&export.text)
+                    .readonly(true)
+                    .aria_label("Review markdown")
+                    .text_size(px(EXPORT_TEXT_SIZE))
+                    .font_family(cx.theme().mono_font_family.clone()),
+            )
+            .when(!gone.is_empty(), |body| {
+                body.child(
+                    v_flex()
+                        .id("export-gone")
+                        .max_h(px(GONE_MAX_HEIGHT))
+                        .overflow_y_scroll()
+                        .pt(px(GONE_PADDING_TOP))
+                        .border_t_1()
+                        .border_color(palette.line)
+                        .children(gone),
+                )
+            })
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap(px(EXPORT_BUTTON_GAP))
+                    .child(save)
+                    .child(copy),
+            )
+            .into_any_element()
+    }
+
+    fn gone_row(
+        &self,
+        review: &Review,
+        placed: &PlacedDraft,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = *cx.global::<Palette>();
+        let (review_id, draft_id) = (review.review_id, placed.draft.draft_id);
+        let body = display_text(placed.draft.body.lines().next().unwrap_or_default());
+        let location = short_location(&placed.draft.anchor);
+        let restore = UiMsg::SaveDraft(review_id, restore_input(&placed.draft));
+        let outside = "Not in this diff";
+
+        h_flex()
+            .flex_none()
+            .gap(px(GONE_ROW_GAP))
+            .px(px(GONE_ROW_PADDING_X))
+            .py(px(GONE_ROW_PADDING_Y))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(GONE_LINE_GAP))
+                    .child(div().truncate().child(body.clone()).test_text(body))
+                    .child(
+                        h_flex()
+                            .gap(px(GONE_ROW_GAP))
+                            .text_size(px(GONE_META_SIZE))
+                            .text_color(palette.faint)
+                            .child(div().child(location.clone()).test_text(location))
+                            .child(
+                                div()
+                                    .text_color(palette.modified)
+                                    .child(outside)
+                                    .test_text(outside),
+                            ),
+                    ),
+            )
+            .child(
+                text_button(("delete-draft", draft_id.0), "Delete", cx).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.core.send(UiMsg::DeleteDraft(review_id, draft_id));
+                        this.undo = Some(("Draft deleted", restore.clone()));
+                        cx.notify();
+                    },
+                )),
+            )
+            .into_any_element()
+    }
 }
 
 impl Render for Workspace {
@@ -1263,6 +1632,7 @@ impl Render for Workspace {
                 .child(project_picker)
                 .children(target_picker)
                 .child(div().flex_1())
+                .children(active_review(&self.state).map(|review| self.export_popover(review, cx)))
                 .child(window_controls(window, cx)),
         );
 
@@ -1389,15 +1759,24 @@ impl Render for Workspace {
                     this.core.send(UiMsg::HideViewed(false));
                 }))
         });
+        let undo_note = self.undo.as_ref().map(|(label, _)| {
+            notice_button("undo-comment", *label, palette.muted, cx)
+                .tooltip("Put it back")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some((_, message)) = this.undo.take() {
+                        this.core.send(message);
+                        cx.notify();
+                    }
+                }))
+        });
         let commits_note = active_review(&self.state)
             .filter(|review| *title_target(review) != review.target)
             .map(|review| {
                 let (project_id, history) = (review.project_id, review.history.clone());
                 notice_button("commits-hidden", "Some commits hidden", palette.muted, cx)
                     .tooltip("Show all commits")
-                    .on_click(cx.listener(move |this, _, _, _| {
-                        this.core
-                            .send(UiMsg::OpenReview(project_id, history.clone()));
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.send(UiMsg::OpenReview(project_id, history.clone()), cx);
                     }))
             });
         let pane = self.review_pane.read(cx);
@@ -1491,6 +1870,30 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &PreviousFile, _, cx| {
                 this.drive_pane(cx, |pane, cx| pane.move_file(false, cx));
             }))
+            .on_action(cx.listener(|this, _: &Comment, window, cx| this.comment(false, window, cx)))
+            .on_action(
+                cx.listener(|this, _: &SuggestChange, window, cx| this.comment(true, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &AddComment, window, cx| this.end_comment(true, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &CancelComment, window, cx| {
+                this.end_comment(false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NextThread, _, cx| {
+                this.drive_pane(cx, |pane, cx| pane.move_thread(true, cx));
+            }))
+            .on_action(cx.listener(|this, _: &PreviousThread, _, cx| {
+                this.drive_pane(cx, |pane, cx| pane.move_thread(false, cx));
+            }))
+            .on_action(cx.listener(|this, _: &GoToThread, window, cx| {
+                if !this.drafts.is_empty() {
+                    this.open(Overlay::Threads, window, cx);
+                }
+            }))
+            .on_action(
+                cx.listener(|this, _: &ExportReview, window, cx| this.set_export(true, window, cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &OpenInEditor, window, cx| this.open_in_editor(window, cx)),
             )
@@ -1567,6 +1970,17 @@ impl Render for Workspace {
                     root.child(
                         status_bar(cx)
                             .child(sidebar)
+                            .child(
+                                h_flex()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .gap(px(NOTICE_GAP))
+                                    // first, so that nothing before it moves it off the pointer
+                                    .when_some(undo_note, |row, note| row.child(note))
+                                    .when_some(split_note, |row, note| row.child(note))
+                                    .when_some(note, |row, note| row.child(note))
+                                    .children(notices),
+                            )
                             .when_some(self.message.clone(), |bar, message| {
                                 bar.child(
                                     div()
@@ -1578,15 +1992,6 @@ impl Render for Workspace {
                                         .test_support(),
                                 )
                             })
-                            .child(
-                                h_flex()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .gap(px(NOTICE_GAP))
-                                    .when_some(split_note, |row, note| row.child(note))
-                                    .when_some(note, |row, note| row.child(note))
-                                    .children(notices),
-                            )
                             .child(div().flex_1())
                             .when_some(whitespace_note, |bar, note| bar.child(note))
                             .when_some(viewed_note, |bar, note| bar.child(note))
@@ -1610,6 +2015,7 @@ impl Render for Workspace {
                     whitespace_row,
                     viewed_row,
                     &files,
+                    &self.drafts,
                     window,
                     cx,
                 )
@@ -1626,9 +2032,19 @@ impl Render for Workspace {
                             Some(Overlay::Files(_)) => this.go_to_paths().get(index.row).cloned(),
                             _ => None,
                         };
+                        let draft_id = match this.overlay {
+                            Some(Overlay::Threads(_)) => this
+                                .drafts
+                                .get(index.row)
+                                .map(|placed| placed.draft.draft_id),
+                            _ => None,
+                        };
                         this.close(window, cx);
                         if let Some(path) = path {
                             this.jump(path, window, cx);
+                        }
+                        if let Some(draft_id) = draft_id {
+                            this.go_to_draft(draft_id, window, cx);
                         }
                     })
                     .ok();
@@ -1650,6 +2066,11 @@ impl Drop for Workspace {
         self.core.send(UiMsg::SetWindow(self.window_layout));
         self.core.shutdown();
     }
+}
+
+// drafts belong to the history, not to the commits checked right now
+fn markdown(review: &Review, drafts: &[PlacedDraft]) -> Arc<str> {
+    export_markdown(&target_label(&review.history), drafts).into()
 }
 
 // the review `center` draws: a failed project or review shows its error instead

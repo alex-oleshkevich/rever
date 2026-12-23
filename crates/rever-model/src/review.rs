@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::{Effect, Settings, State};
+use crate::draft::{Draft, DraftId, SavedReview, Stored};
+use crate::{Effect, NoticeSource, Settings, State, show_notice};
 
 const MIN_GIT: (u32, u32) = (2, 40);
 const HUGE_CHANGED_LINES: u32 = 5_000;
@@ -121,6 +122,8 @@ pub struct Review {
     pub expanded: Arc<[Arc<str>]>,
     pub history: Target,
     pub viewed: Arc<BTreeMap<Arc<str>, Arc<str>>>,
+    pub drafts: Arc<[Draft]>,
+    pub stored: Stored,
     pub listing: Listing,
     pub open_file: Option<OpenFile>,
 }
@@ -426,10 +429,24 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
         .filter(|old| {
             matches!(target, Target::Commit { .. } | Target::Range { .. }) || target == old.history
         })
-        .map(|old| (old.history.clone(), old.commits.clone(), old.viewed.clone()));
-    let inherited = carried.is_some();
-    let (history, commits, viewed) =
-        carried.unwrap_or_else(|| (target.clone(), Arc::default(), Arc::default()));
+        .map(|old| {
+            (
+                old.history.clone(),
+                old.commits.clone(),
+                old.viewed.clone(),
+                old.drafts.clone(),
+                old.stored,
+            )
+        });
+    let (history, commits, viewed, drafts, stored) = carried.unwrap_or_else(|| {
+        (
+            target.clone(),
+            Arc::default(),
+            Arc::default(),
+            Arc::default(),
+            Stored::Loading,
+        )
+    });
 
     let mut effects = close_review(state);
     let review_id = ReviewId(take_id(state));
@@ -444,6 +461,8 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
         expanded: Arc::default(),
         history: history.clone(),
         viewed,
+        drafts,
+        stored,
         listing: Listing::Idle,
         open_file: None,
     };
@@ -460,7 +479,7 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
             expanded: Arc::default(),
         },
     ));
-    if !inherited {
+    if stored == Stored::Loading {
         effects.push(Effect::LoadReviewState(
             review_id,
             repo.path.clone(),
@@ -678,17 +697,22 @@ pub(crate) fn mark_viewed(
     }
 
     let history = review.history.clone();
+    let loaded = review.stored == Stored::Loaded;
     let viewed = Arc::new(viewed);
     if let Some(review) = review_mut(state, review_id) {
         review.viewed = viewed.clone();
     }
-    vec![Effect::SaveReviewState(repo, history, viewed)]
+    if loaded {
+        vec![Effect::SaveReviewState(repo, history, viewed)]
+    } else {
+        Vec::new()
+    }
 }
 
 pub(crate) fn review_state_loaded(
     state: &mut State,
     review_id: ReviewId,
-    loaded: Arc<BTreeMap<Arc<str>, Arc<str>>>,
+    saved: SavedReview,
 ) -> Vec<Effect> {
     let Some(review) = state.reviews.get(&review_id) else {
         return Vec::new();
@@ -697,24 +721,49 @@ pub(crate) fn review_state_loaded(
         return Vec::new();
     };
 
+    let history = review.history.clone();
     let had_marks = !review.viewed.is_empty();
-    let mut merged = (*loaded).clone();
-    merged.extend(
+    let made_meanwhile = review.drafts.to_vec();
+    let mut viewed = (*saved.viewed).clone();
+    viewed.extend(
         review
             .viewed
             .iter()
             .map(|(path, blob)| (path.clone(), blob.clone())),
     );
-    let history = review.history.clone();
-    let merged = Arc::new(merged);
+    let loaded: Vec<Draft> = saved
+        .drafts
+        .iter()
+        .map(|draft| Draft {
+            draft_id: DraftId(take_id(state)),
+            ..draft.clone()
+        })
+        .collect();
+
+    let had_drafts = !made_meanwhile.is_empty();
+    let drafts: Arc<[Draft]> = loaded.into_iter().chain(made_meanwhile).collect();
+    let viewed = Arc::new(viewed);
     if let Some(review) = review_mut(state, review_id) {
-        review.viewed = merged.clone();
+        review.viewed = viewed.clone();
+        review.drafts = drafts.clone();
+        review.stored = Stored::Loaded;
     }
+    if let Some(problem) = saved.problem {
+        show_notice(state, NoticeSource::Action, problem);
+    }
+
+    let mut effects = Vec::new();
     if had_marks {
-        vec![Effect::SaveReviewState(repo, history, merged)]
-    } else {
-        Vec::new()
+        effects.push(Effect::SaveReviewState(
+            repo.clone(),
+            history.clone(),
+            viewed,
+        ));
     }
+    if had_drafts {
+        effects.push(Effect::SaveDrafts(repo, history, drafts));
+    }
+    effects
 }
 
 pub(crate) fn check_commit(
@@ -847,7 +896,7 @@ pub(crate) fn open_in_editor(
     vec![Effect::OpenInEditor(repo.join(path), line)]
 }
 
-fn repo_path(state: &State, project_id: ProjectId) -> Option<Arc<Path>> {
+pub(crate) fn repo_path(state: &State, project_id: ProjectId) -> Option<Arc<Path>> {
     let project = state
         .projects
         .iter()
@@ -887,13 +936,13 @@ fn reload(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
     effects
 }
 
-fn review_mut(state: &mut State, review_id: ReviewId) -> Option<&mut Review> {
+pub(crate) fn review_mut(state: &mut State, review_id: ReviewId) -> Option<&mut Review> {
     Arc::make_mut(&mut state.reviews)
         .get_mut(&review_id)
         .map(Arc::make_mut)
 }
 
-fn take_id(state: &mut State) -> u64 {
+pub(crate) fn take_id(state: &mut State) -> u64 {
     let id = state.next_id;
     state.next_id += 1;
     id

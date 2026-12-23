@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use rever_model::{
     Branch, Commit, Effect, FileDiff, FileKind, FileStatus, GitJob, GitOutput, JobId, Msg,
-    ProjectId, Repo, Review, ReviewId, Source, State, Target, UiMsg, commit_span, update,
+    ProjectId, Repo, Review, ReviewId, SavedReview, Source, State, Target, UiMsg, commit_span,
+    update,
 };
 
 fn sample_repo(dirty: bool, head: Option<&str>, base: Option<&str>) -> Repo {
@@ -133,12 +134,20 @@ fn review_loaded() -> State {
         commits: Some(commits()),
     };
     update(&mut state, Msg::Git(JobId(3), Ok(output)));
+    update(
+        &mut state,
+        Msg::ReviewState(ReviewId(2), SavedReview::default()),
+    );
     state
 }
 
 fn branch_ready() -> State {
     let mut state = project_loaded();
     ui(&mut state, UiMsg::OpenReview(ProjectId(0), feature()));
+    update(
+        &mut state,
+        Msg::ReviewState(ReviewId(4), SavedReview::default()),
+    );
     update(
         &mut state,
         Msg::Git(

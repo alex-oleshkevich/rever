@@ -4,8 +4,10 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+mod draft;
 mod review;
 
+pub use draft::{Anchor, Draft, DraftId, DraftInput, LineRef, LineSide, SavedReview, Stored};
 pub use review::{
     Branch, Commit, FileDiff, FileKind, FileLoad, FileStatus, FileText, GitCheck, GitJob,
     GitOutput, JobId, Listing, Load, OpenFile, Project, ProjectId, ProjectLoad, Repo, Review,
@@ -464,6 +466,9 @@ pub enum UiMsg {
     OpenFile(ReviewId, Arc<str>),
     CloseFile(ReviewId),
     OpenInEditor(ReviewId, Arc<str>, u32),
+    SaveDraft(ReviewId, DraftInput),
+    DeleteDraft(ReviewId, DraftId),
+    Export(PathBuf, Arc<str>),
 }
 
 #[derive(Debug)]
@@ -476,7 +481,7 @@ pub enum Msg {
     GitChecked(GitCheck),
     ActionFailed(String),
     Projects(Vec<(Source, Arc<str>)>),
-    ReviewState(ReviewId, Arc<BTreeMap<Arc<str>, Arc<str>>>),
+    ReviewState(ReviewId, SavedReview),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -492,6 +497,8 @@ pub enum Effect {
     OpenSettingsFile,
     LoadReviewState(ReviewId, Arc<Path>, Target),
     SaveReviewState(Arc<Path>, Target, Arc<BTreeMap<Arc<str>, Arc<str>>>),
+    SaveDrafts(Arc<Path>, Target, Arc<[Draft]>),
+    WriteExport(PathBuf, Arc<str>),
     OpenInEditor(PathBuf, u32),
     SaveProjects(Vec<String>),
 }
@@ -586,9 +593,7 @@ fn step(state: &mut State, msg: Msg) -> Vec<Effect> {
         Msg::Ui(UiMsg::ExpandFile(review_id, path)) => review::expand_file(state, review_id, path),
         Msg::Ui(UiMsg::CheckGit) => vec![Effect::CheckGit],
         Msg::Git(job_id, result) => review::git_done(state, job_id, result),
-        Msg::ReviewState(review_id, viewed) => {
-            review::review_state_loaded(state, review_id, viewed)
-        }
+        Msg::ReviewState(review_id, saved) => review::review_state_loaded(state, review_id, saved),
         Msg::Ui(UiMsg::MarkViewed(review_id, path, on)) => {
             review::mark_viewed(state, review_id, path, on)
         }
@@ -635,6 +640,11 @@ fn step(state: &mut State, msg: Msg) -> Vec<Effect> {
             retain_notices(state, |notice| notice.source != NoticeSource::Action);
             review::open_in_editor(state, review_id, &path, line)
         }
+        Msg::Ui(UiMsg::SaveDraft(review_id, input)) => draft::save_draft(state, review_id, input),
+        Msg::Ui(UiMsg::DeleteDraft(review_id, draft_id)) => {
+            draft::delete_draft(state, review_id, draft_id)
+        }
+        Msg::Ui(UiMsg::Export(path, text)) => vec![Effect::WriteExport(path, text)],
         Msg::ActionFailed(text) => {
             show_notice(state, NoticeSource::Action, text);
             Vec::new()

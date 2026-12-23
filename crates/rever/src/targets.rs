@@ -23,6 +23,13 @@ pub fn display_text(text: &str) -> SharedString {
         .into()
 }
 
+pub fn display_lines(text: &str) -> String {
+    text.chars()
+        .filter(|c| *c == '\n' || *c == '\t' || !c.is_control())
+        .filter(|c| !BIDI_EMBEDDINGS.contains(c) && !BIDI_ISOLATES.contains(c))
+        .collect()
+}
+
 pub fn text_tooltip(text: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView {
     move |window, cx| {
         // gpui shows a tooltip under an open menu; the menu has the focus by then
