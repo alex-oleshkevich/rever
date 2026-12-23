@@ -1,14 +1,19 @@
 use std::sync::Arc;
 
 use gpui_kit::{
-    Context, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    UniformListScrollHandle, Window,
-    base::TestTextExt as _,
+    Context, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _, UniformListScrollHandle, Window,
+    base::{
+        TestTextExt as _,
+        actions::{SelectDown, SelectUp},
+    },
     component::{
         ActiveTheme as _, Disableable as _, checkbox::Checkbox, h_flex, menu::ContextMenuExt as _,
     },
-    div, px, uniform_list,
+    div,
+    prelude::FluentBuilder as _,
+    px, uniform_list,
 };
 use rever_core::{Review, Target, UiMsg, commit_span};
 use rever_ui::{Palette, menu};
@@ -16,6 +21,7 @@ use rever_ui::{Palette, menu};
 use crate::{
     sidebar::{COMMIT_ROW_HEIGHT, INDENT_BASE, SidebarEvent, menu_row},
     targets::{display_text, text_tooltip},
+    workspace::ToggleCommit,
 };
 
 const SHA_LENGTH: usize = 7;
@@ -23,6 +29,9 @@ const SHA_TEXT_SIZE: f32 = 12.;
 const ROW_GAP: f32 = 8.;
 
 pub struct HistoryView {
+    pub(crate) focus: FocusHandle,
+    // by sha: checking a commit makes a new review
+    selected: Option<Arc<str>>,
     review: Option<Arc<Review>>,
     scroll: UniformListScrollHandle,
 }
@@ -30,8 +39,10 @@ pub struct HistoryView {
 impl EventEmitter<SidebarEvent> for HistoryView {}
 
 impl HistoryView {
-    pub fn new(_: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
+            focus: cx.focus_handle(),
+            selected: None,
             review: None,
             scroll: UniformListScrollHandle::new(),
         }
@@ -48,19 +59,93 @@ impl HistoryView {
         self.review = Some(review.clone());
         cx.notify();
     }
+
+    pub(crate) fn select_first(&mut self, cx: &mut Context<Self>) {
+        self.select(self.selected_index().unwrap_or(0), cx);
+    }
+
+    fn selected_index(&self) -> Option<usize> {
+        let sha = self.selected.as_ref()?;
+        let commits = &self.review.as_ref()?.commits;
+        commits.iter().position(|commit| commit.sha == *sha)
+    }
+
+    fn select(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(commit) = self
+            .review
+            .as_ref()
+            .and_then(|review| review.commits.get(index))
+        else {
+            return;
+        };
+        self.selected = Some(commit.sha.clone());
+        self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn move_selection(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        let count = self
+            .review
+            .as_ref()
+            .map_or(0, |review| review.commits.len());
+        if count == 0 {
+            return;
+        }
+        let index = match self.selected_index() {
+            None => 0,
+            Some(index) if down => (index + 1) % count,
+            Some(index) => (index + count - 1) % count,
+        };
+        self.select(index, cx);
+    }
+
+    fn toggle_commit(&mut self, _: &ToggleCommit, window: &mut Window, cx: &mut Context<Self>) {
+        // a checkbox reached with Tab toggles itself
+        if !self.focus.is_focused(window) {
+            cx.propagate();
+            return;
+        }
+        let (Some(index), Some(review)) = (self.selected_index(), &self.review) else {
+            return;
+        };
+        let checked =
+            commit_span(review).is_some_and(|(newest, oldest)| (newest..=oldest).contains(&index));
+        let sha = review.commits[index].sha.clone();
+        cx.emit(SidebarEvent::Send(UiMsg::CheckCommit(
+            review.review_id,
+            sha,
+            !checked,
+        )));
+    }
 }
 
 impl Render for HistoryView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = *cx.global::<Palette>();
         let mono = cx.theme().mono_font_family.clone();
-        let root = div().id("history").key_context("Sidebar").size_full();
+        let highlight = cx.theme().list_active;
+        // "Tree" brings the kit's arrows and the diff's single keys
+        let root =
+            div()
+                .id("history")
+                .key_context("Sidebar Tree History")
+                .track_focus(&self.focus)
+                .on_action(cx.listener(|this, _: &SelectUp, window, cx| {
+                    this.move_selection(false, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &SelectDown, window, cx| {
+                    this.move_selection(true, window, cx)
+                }))
+                .on_action(cx.listener(Self::toggle_commit))
+                .size_full();
         let Some(review) = self.review.clone() else {
             return root.test_support();
         };
 
         let view = cx.entity().downgrade();
         let span = commit_span(&review);
+        let selected = self.selected.clone();
         let list = uniform_list("history-list", review.commits.len(), move |range, _, _| {
             range
                 .map(|index| {
@@ -77,6 +162,9 @@ impl Render for HistoryView {
                     let branch = matches!(history, Target::Branch { .. });
                     let short = sha.chars().take(SHA_LENGTH).collect::<String>();
                     let subject = display_text(&commit.subject);
+                    let highlighted = selected.as_ref() == Some(&sha);
+                    let press_view = view.clone();
+                    let press_sha = sha.clone();
 
                     let only_checked = branch && span == Some((index, index));
 
@@ -87,6 +175,18 @@ impl Render for HistoryView {
                         .px(px(INDENT_BASE))
                         .gap(px(ROW_GAP))
                         .items_center()
+                        .aria_selected(highlighted)
+                        .when(highlighted, |row| row.bg(highlight))
+                        // the checkbox keeps the press from moving focus
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            press_view
+                                .update(cx, |this, cx| {
+                                    this.selected = Some(press_sha.clone());
+                                    this.focus.focus(window, cx);
+                                    cx.notify();
+                                })
+                                .ok();
+                        })
                         .child(
                             Checkbox::new(SharedString::from(format!("check-{sha}")))
                                 .checked(checked)

@@ -1352,6 +1352,7 @@ async fn a_failing_editor_shows_a_notice(cx: &mut TestAppContext) {
 // THEN the pane's cursor() is on the first change
 // WHEN the unchanged file docs/guide/intro.md is opened from Explorer and n is pressed
 // THEN cursor() is the same as before
+// Superseded 2026-12-23 (E26, Changed): notes/todo.txt is the first change, its Modified side, line 1
 #[gpui_kit::test]
 async fn motions_work_from_a_tree_but_not_over_a_plain_file(cx: &mut TestAppContext) {
     let fixture = sidebar_repo();
@@ -1367,10 +1368,10 @@ async fn motions_work_from_a_tree_but_not_over_a_plain_file(cx: &mut TestAppCont
     cx.update_window(window, |_, window, _| window.activate_window())
         .unwrap();
     settle(cx, window);
-    wait_for_id(cx, window, "change-README.md").await;
+    wait_for_id(cx, window, "change-notes/todo.txt").await;
     let first = cursor_of(cx, &workspace);
-    let readme = DiffLinePosition::new("README.md", DiffSide::Modified, 2);
-    assert_eq!(first, Some(Cursor::Line(readme)));
+    let todo = DiffLinePosition::new("notes/todo.txt", DiffSide::Modified, 1);
+    assert_eq!(first, Some(Cursor::Line(todo)));
     press(cx, window, "n");
     assert_ne!(cursor_of(cx, &workspace), first);
 
@@ -1455,4 +1456,46 @@ async fn shortcut_list_without_single_keys_keeps_open_in_editor(cx: &mut TestApp
     assert!(has_row(cx, window, "Open in editor"));
     assert!(has_row(cx, window, "Go to file"));
     assert!(!has_label(cx, window, "Next or previous line"));
+}
+
+fn sheet_open(cx: &mut TestAppContext, window: AnyWindowHandle) -> bool {
+    cx.update_window(window, |_, window, _| window.try_find("palette").is_some())
+        .unwrap()
+}
+
+// AC 34
+// GIVEN the diff_repo fixture shown, with j moving the cursor down one line
+// WHEN ? is pressed, then enter runs the first row, "Next or previous line"
+// THEN the sheet is closed
+// AND the cursor moved on from where j left it
+// WHEN k is pressed
+// THEN the cursor is where j left it
+#[gpui_kit::test]
+async fn enter_runs_a_sheet_row_and_closes_the_sheet(cx: &mut TestAppContext) {
+    let fixture = diff_repo();
+    let (_root, window, workspace, _state) = build(
+        cx,
+        None,
+        Some(fixture.path()),
+        std::env::var_os("PATH"),
+        None,
+        Core::state,
+    )
+    .await;
+    cx.update_window(window, |_, window, _| window.activate_window())
+        .unwrap();
+    settle(cx, window);
+    wait_for_text(cx, window, "+1").await;
+    press(cx, window, "j");
+    let left_by_j = cursor_of(cx, &workspace);
+
+    press(cx, window, "?");
+    press(cx, window, "enter");
+
+    assert!(!sheet_open(cx, window));
+    let moved_on = cursor_of(cx, &workspace);
+    assert_ne!(moved_on, left_by_j);
+
+    press(cx, window, "k");
+    assert_eq!(cursor_of(cx, &workspace), left_by_j);
 }

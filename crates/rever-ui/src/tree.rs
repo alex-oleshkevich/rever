@@ -1,11 +1,8 @@
-use std::cmp::Ordering;
-use std::collections::BTreeMap;
-
 use gpui_kit::component::tree::TreeItem;
 
 #[derive(Default)]
 struct Dir {
-    dirs: BTreeMap<String, Dir>,
+    dirs: Vec<(String, Dir)>,
     files: Vec<String>,
 }
 
@@ -26,7 +23,13 @@ fn insert(root: &mut Dir, path: &str) {
     let (dirs, file) = path.rsplit_once('/').unwrap_or(("", path));
     let mut dir = root;
     for name in dirs.split('/').filter(|name| !name.is_empty()) {
-        dir = dir.dirs.entry(name.to_string()).or_default();
+        // sorted input repeats the last folder, so look from the end
+        let found = dir.dirs.iter().rposition(|(other, _)| other == name);
+        let index = found.unwrap_or_else(|| {
+            dir.dirs.push((name.to_string(), Dir::default()));
+            dir.dirs.len() - 1
+        });
+        dir = &mut dir.dirs[index].1;
     }
     dir.files.push(file.to_string());
 }
@@ -37,16 +40,12 @@ fn children(
     compact: bool,
     expanded: &dyn Fn(&str) -> bool,
 ) -> Vec<TreeItem> {
-    let mut folders: Vec<(&String, &Dir)> = dir.dirs.iter().collect();
-    folders.sort_by(|a, b| order(a.0, b.0));
-    let mut files: Vec<&String> = dir.files.iter().collect();
-    files.sort_by(|a, b| order(a, b));
-
-    let mut items: Vec<TreeItem> = folders
-        .into_iter()
+    let mut items: Vec<TreeItem> = dir
+        .dirs
+        .iter()
         .map(|(name, node)| folder(name, node, parent, compact, expanded))
         .collect();
-    items.extend(files.into_iter().map(|name| {
+    items.extend(dir.files.iter().map(|name| {
         let id = join(parent, name);
         TreeItem::new(id, name.as_str())
     }));
@@ -66,7 +65,7 @@ fn folder(
     loop {
         let only = dir
             .dirs
-            .first_key_value()
+            .first()
             .filter(|_| compact && dir.files.is_empty() && dir.dirs.len() == 1);
         let Some((child, node)) = only else { break };
         id.push('/');
@@ -87,10 +86,4 @@ fn join(parent: &str, name: &str) -> String {
     } else {
         format!("{parent}/{name}")
     }
-}
-
-fn order(a: &str, b: &str) -> Ordering {
-    a.to_lowercase()
-        .cmp(&b.to_lowercase())
-        .then_with(|| a.cmp(b))
 }

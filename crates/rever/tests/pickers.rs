@@ -7,9 +7,9 @@ use std::time::Duration;
 use gpui_kit::base::test_support::texts;
 use gpui_kit::test::{TestAppContextExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, px, size};
-use rever::workspace::{Workspace, apply_settings, bind_keys};
+use rever::workspace::{SwitchProject, SwitchReview, Workspace, apply_settings, bind_keys};
 use rever_core::{Core, CoreConfig, Load, ProjectLoad, Settings, Source, UiMsg};
-use rever_testkit::repo_with_changes;
+use rever_testkit::{build_repo_with_changes, repo_with_changes};
 use rever_ui::Metrics;
 use tempfile::TempDir;
 
@@ -38,6 +38,15 @@ async fn harness_in<R>(
     folder: Option<&Path>,
     receiver: fn(&Core) -> R,
 ) -> (TempDir, AnyWindowHandle, R) {
+    harness_saved(cx, folder, None, receiver).await
+}
+
+async fn harness_saved<R>(
+    cx: &mut TestAppContext,
+    folder: Option<&Path>,
+    saved: Option<&str>,
+    receiver: fn(&Core) -> R,
+) -> (TempDir, AnyWindowHandle, R) {
     cx.executor().allow_parking();
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -56,6 +65,10 @@ async fn harness_in<R>(
         editor: None,
     };
     fs::create_dir_all(&config.config_dir).unwrap();
+    if let Some(text) = saved {
+        fs::create_dir_all(&config.state_dir).unwrap();
+        fs::write(config.state_dir.join("projects.json"), text).unwrap();
+    }
     let core = Core::start(config).unwrap();
     if let Some(path) = folder {
         core.send(UiMsg::OpenProject(Source::Local {
@@ -140,13 +153,6 @@ fn has_placeholder(cx: &mut TestAppContext, window: AnyWindowHandle, placeholder
     .unwrap()
 }
 
-fn has_footer(cx: &mut TestAppContext, window: AnyWindowHandle) -> bool {
-    cx.update_window(window, |_, window, _| {
-        window.try_find("palette-footer").is_some()
-    })
-    .unwrap()
-}
-
 fn footer_shows(cx: &mut TestAppContext, window: AnyWindowHandle, action: &str) -> bool {
     cx.update_window(window, |_, window, _| {
         let Some(footer) = window.try_find("palette-footer") else {
@@ -205,6 +211,7 @@ async fn escape_closes_the_project_picker(cx: &mut TestAppContext) {
 // WHEN escape is pressed, then ? is pressed
 // THEN the input placeholder "Search shortcuts" exists
 // AND there is no footer
+// Superseded 2026-12-23 (E26, Changed): the shortcut list's footer shows "Run"
 #[gpui_kit::test]
 async fn palettes_name_their_search_and_action(cx: &mut TestAppContext) {
     let fixture = repo_with_changes();
@@ -222,7 +229,7 @@ async fn palettes_name_their_search_and_action(cx: &mut TestAppContext) {
 
     press(cx, window, "?");
     assert!(has_placeholder(cx, window, "Search shortcuts"));
-    assert!(!has_footer(cx, window));
+    assert!(footer_shows(cx, window, "Run"));
 }
 
 // GIVEN a rever window on a real PATH
@@ -405,4 +412,168 @@ async fn the_target_picker_says_no_matches(cx: &mut TestAppContext) {
     assert!(has_picker_row(cx, window, "Uncommitted changes"));
 
     assert_no_matches_only_without_matches(cx, window);
+}
+
+fn run_command(cx: &mut TestAppContext, window: AnyWindowHandle, query: &str) {
+    press(cx, window, "secondary-shift-p");
+    input(cx, window, query);
+    press(cx, window, "enter");
+}
+
+fn picker_rows(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
+    cx.update_window(window, |_, window, _| {
+        window
+            .find_all_by_role(Role::ListBoxOption)
+            .iter()
+            .filter_map(|row| row.label().map(str::to_string))
+            .collect()
+    })
+    .unwrap()
+}
+
+// AC 16
+// GIVEN projects.json holding ["/b", "/a"], and nothing opened
+// WHEN the project picker is opened
+// THEN the rows are /b, /a, "Open folder…", "Add ssh remote…"
+#[gpui_kit::test]
+async fn project_picker_lists_the_remembered_projects_first(cx: &mut TestAppContext) {
+    let (_root, window, _state) =
+        harness_saved(cx, None, Some(r#"["/b","/a"]"#), Core::state).await;
+
+    click(cx, window, "project-picker");
+
+    assert_eq!(
+        picker_rows(cx, window),
+        ["/b", "/a", "Open folder…", "Add ssh remote…"]
+    );
+}
+
+// AC 29
+// GIVEN a review open
+// WHEN the palette's Switch project… is run, and zzzz typed
+// THEN "No matches" is shown
+// WHEN escape is pressed
+// THEN the palette is closed
+// WHEN secondary-shift-p is pressed
+// THEN the palette is open, so the focus was not lost
+#[gpui_kit::test]
+async fn escape_after_switch_project_keeps_the_focus(cx: &mut TestAppContext) {
+    let fixture = repo_with_changes();
+    let (_root, window, _state) = harness_in(cx, Some(fixture.path()), Core::state).await;
+
+    run_command(cx, window, "Switch project");
+    input(cx, window, NOTHING);
+    assert!(shows(cx, window, "No matches"));
+
+    press(cx, window, "escape");
+    assert!(!is_open(cx, window));
+
+    press(cx, window, "secondary-shift-p");
+    assert!(is_open(cx, window));
+}
+
+// AC 52
+// GIVEN no project
+// WHEN the action SwitchReview is dispatched
+// THEN no picker row is shown
+// WHEN secondary-shift-p is pressed
+// THEN the palette is open, so the focus was not lost
+#[gpui_kit::test]
+async fn switch_review_without_a_review_does_nothing(cx: &mut TestAppContext) {
+    let (_root, window, _state) = harness(cx, Core::state).await;
+
+    cx.update_window(window, |_, window, cx| {
+        window.dispatch_action(Box::new(SwitchReview), cx)
+    })
+    .unwrap();
+    settle(cx, window);
+    assert!(picker_rows(cx, window).is_empty());
+
+    press(cx, window, "secondary-shift-p");
+    assert!(is_open(cx, window));
+}
+
+// AC 58
+// GIVEN the project picker open
+// WHEN the action SwitchProject is dispatched again, and zzzz typed
+// THEN "No matches" is shown, so the picker kept the focus
+#[gpui_kit::test]
+async fn switch_project_twice_keeps_the_picker_focused(cx: &mut TestAppContext) {
+    let fixture = repo_with_changes();
+    let (_root, window, _state) = harness_in(cx, Some(fixture.path()), Core::state).await;
+    run_command(cx, window, "Switch project");
+
+    cx.update_window(window, |_, window, cx| {
+        window.dispatch_action(Box::new(SwitchProject), cx)
+    })
+    .unwrap();
+    settle(cx, window);
+    input(cx, window, NOTHING);
+
+    assert!(shows(cx, window, "No matches"));
+}
+
+// AC 59
+// GIVEN the palette open
+// WHEN the action SwitchProject is dispatched, and zzzz typed
+// THEN the palette is closed
+// AND "No matches" is shown, so the picker has the focus
+#[gpui_kit::test]
+async fn switch_project_closes_an_open_palette(cx: &mut TestAppContext) {
+    let fixture = repo_with_changes();
+    let (_root, window, _state) = harness_in(cx, Some(fixture.path()), Core::state).await;
+    press(cx, window, "secondary-shift-p");
+    assert!(is_open(cx, window));
+
+    cx.update_window(window, |_, window, cx| {
+        window.dispatch_action(Box::new(SwitchProject), cx)
+    })
+    .unwrap();
+    settle(cx, window);
+    assert!(!is_open(cx, window));
+
+    input(cx, window, NOTHING);
+    assert!(shows(cx, window, "No matches"));
+}
+
+// AC 61
+// GIVEN a project whose folder is missing, so there is no review
+// WHEN the action SwitchReview is dispatched
+// AND the folder comes back, and Retry is clicked
+// THEN the review is shown
+// AND no picker opens by itself
+#[gpui_kit::test]
+async fn switch_review_without_a_review_opens_nothing_later(cx: &mut TestAppContext) {
+    let parent = TempDir::new().unwrap();
+    let folder = parent.path().join("late-repo");
+    let saved = format!("[{:?}]", folder.display().to_string());
+    let (_root, window, mut state) = harness_saved(cx, None, Some(&saved), Core::state).await;
+    run_command(cx, window, "Switch project");
+    input(cx, window, "late-repo");
+    press(cx, window, "enter");
+    cx.wait_for(window, UI_TIMEOUT, |window, _| {
+        window.try_find("retry-load").is_some()
+    })
+    .await;
+
+    cx.update_window(window, |_, window, cx| {
+        window.dispatch_action(Box::new(SwitchReview), cx)
+    })
+    .unwrap();
+    settle(cx, window);
+    build_repo_with_changes(&folder);
+    click(cx, window, "retry-load");
+    state
+        .wait_for(|s| s.reviews.values().any(|review| review.load == Load::Ready))
+        .await
+        .unwrap();
+    cx.wait_for(window, UI_TIMEOUT, |window, _| {
+        window.try_find("target-picker").is_some()
+    })
+    .await;
+    // a popover draws its rows one frame after it opened
+    settle(cx, window);
+    settle(cx, window);
+
+    assert!(picker_rows(cx, window).is_empty());
 }

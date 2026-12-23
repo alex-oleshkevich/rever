@@ -12,9 +12,9 @@ use gpui_kit::base::test_support::texts;
 use gpui_kit::component::diff::{DiffMode, DiffSide};
 use gpui_kit::test::{TestAppContextExt, TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Entity, Focusable as _, Keystroke, MouseButton,
-    Pixels, Point, Role, ScrollDelta, TestAppContext, Window, WindowBounds, WindowOptions, px,
-    size,
+    AnyWindowHandle, App, AppContext as _, Bounds, Entity, Focusable as _, InputEvent as _,
+    Keystroke, MouseButton, Pixels, Point, Role, ScrollDelta, ScrollEvent, TestAppContext, Window,
+    WindowBounds, WindowOptions, point, px, size,
 };
 use rever::review_pane::{PaneEvent, ReviewPane};
 use rever::workspace::{Workspace, apply_settings, bind_keys};
@@ -59,6 +59,9 @@ const X: &str = "src/a/x.rs";
 const B: &str = "src/b.rs";
 const C: &str = "src/c.rs";
 const B_BLOB: &str = "b89df23defe5ae95cfb2ff7408d90afd689b8c43";
+const TOOLTIP_WAIT: Duration = Duration::from_millis(600);
+const SHEET_WHEEL: f32 = 60.;
+const SHEET_WHEEL_CAP: usize = 50;
 
 #[derive(Default)]
 struct Launch<'a> {
@@ -1482,6 +1485,7 @@ async fn the_palette_action_flips_hide_viewed(cx: &mut TestAppContext) {
 // GIVEN a window with no project
 // THEN the palette has no "Hide viewed files", "Show viewed files",
 // "Mark file as viewed and go to next" or "Show files as tree or list" row
+// Superseded 2026-12-23 (E26, Changed): the palette's row is "Mark viewed and go to next"
 #[gpui_kit::test]
 async fn palette_has_no_viewed_rows_without_a_project(cx: &mut TestAppContext) {
     let env = launch(cx, Launch::default(), Core::state).await;
@@ -1502,7 +1506,7 @@ async fn palette_has_no_viewed_rows_without_a_project(cx: &mut TestAppContext) {
         cx,
         env.window,
         "go to next",
-        "Mark file as viewed and go to next"
+        "Mark viewed and go to next"
     ));
     assert!(!palette_has(
         cx,
@@ -1516,6 +1520,7 @@ async fn palette_has_no_viewed_rows_without_a_project(cx: &mut TestAppContext) {
 // GIVEN a review with no files
 // THEN the palette has "Hide viewed files" and "Show files as tree or list"
 // AND no "Mark file as viewed and go to next" row
+// Superseded 2026-12-23 (E26, Changed): the palette's row is "Mark viewed and go to next", absent here as before
 #[gpui_kit::test]
 async fn palette_rows_for_a_review_with_no_files(cx: &mut TestAppContext) {
     let fixture = clean_repo();
@@ -1545,7 +1550,7 @@ async fn palette_rows_for_a_review_with_no_files(cx: &mut TestAppContext) {
         cx,
         env.window,
         "go to next",
-        "Mark file as viewed and go to next"
+        "Mark viewed and go to next"
     ));
 }
 
@@ -1553,6 +1558,7 @@ async fn palette_rows_for_a_review_with_no_files(cx: &mut TestAppContext) {
 // GIVEN the branch review shown
 // THEN the palette also has "Mark file as viewed and go to next"
 // AND "Hide viewed files" but no "Show viewed files"
+// Superseded 2026-12-23 (E26, Changed): the palette's row is "Mark viewed and go to next"
 #[gpui_kit::test]
 async fn palette_rows_with_the_diff_shown(cx: &mut TestAppContext) {
     let fixture = sidebar_repo();
@@ -1571,7 +1577,7 @@ async fn palette_rows_with_the_diff_shown(cx: &mut TestAppContext) {
         cx,
         env.window,
         "go to next",
-        "Mark file as viewed and go to next"
+        "Mark viewed and go to next"
     ));
     assert!(palette_has(
         cx,
@@ -3213,4 +3219,171 @@ async fn the_active_file_follows_after_a_jump_to_the_top_file(cx: &mut TestAppCo
     let top = harness.top(cx, DiffSide::Modified).map(|(path, _)| path);
     assert_eq!(top.as_deref(), Some("b.txt"));
     assert_eq!(harness.active(cx).as_deref(), Some("b.txt"));
+}
+
+fn shown_count(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) -> usize {
+    cx.update_window(window, |_, window, _| {
+        texts(window)
+            .iter()
+            .filter(|shown| shown.visible() && shown.text() == text)
+            .count()
+    })
+    .unwrap()
+}
+
+fn sheet_row_visible(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) -> bool {
+    cx.update_window(window, |_, window, _| {
+        window
+            .try_find_by_label(label)
+            .is_some_and(|row| row.visible())
+    })
+    .unwrap()
+}
+
+// AC 31
+// GIVEN a window with no project
+// THEN the palette has "Switch project…"
+// AND the palette has no "Switch review…" row
+// AND no "Go to file" row
+#[gpui_kit::test]
+async fn switch_project_is_offered_without_a_project(cx: &mut TestAppContext) {
+    let env = launch(cx, Launch::default(), Core::state).await;
+
+    assert!(palette_has(cx, env.window, "switch", "Switch project…"));
+    assert!(!palette_has(cx, env.window, "switch", "Switch review…"));
+    assert!(!palette_has(cx, env.window, "go to file", "Go to file"));
+}
+
+// AC 32
+// GIVEN the shortcut sheet is open
+// WHEN up is pressed
+// THEN "Keyboard shortcuts", the last row, is selected
+// AND it is visible and inside the bounds of the palette
+#[gpui_kit::test]
+async fn up_selects_the_last_sheet_row(cx: &mut TestAppContext) {
+    let env = launch(cx, Launch::default(), Core::state).await;
+    press(cx, env.window, "?");
+
+    press(cx, env.window, "up");
+
+    assert_eq!(
+        overlay_rows(cx, env.window).last().map(String::as_str),
+        Some("Keyboard shortcuts")
+    );
+    let (selected, visible, inside) = cx
+        .update_window(env.window, |_, window, _| {
+            let palette = window.find("palette").bounds();
+            let row = window
+                .within("palette")
+                .find_by_label("Keyboard shortcuts")
+                .bounds();
+            let row_selected = window
+                .within("palette")
+                .find_by_label("Keyboard shortcuts")
+                .selected();
+            (
+                row_selected,
+                palette.contains(&row.center()),
+                row.top() >= palette.top() && row.bottom() <= palette.bottom(),
+            )
+        })
+        .unwrap();
+    assert_eq!(selected, Some(true));
+    assert!(visible);
+    assert!(inside);
+}
+
+// AC 33
+// GIVEN the shortcut sheet is open
+// WHEN the wheel is scrolled down over the list
+// THEN "Keyboard shortcuts" is visible
+// WHEN one more frame renders
+// THEN "Keyboard shortcuts" is still visible
+#[gpui_kit::test]
+async fn wheel_reaches_the_last_sheet_row(cx: &mut TestAppContext) {
+    let env = launch(cx, Launch::default(), Core::state).await;
+    press(cx, env.window, "?");
+
+    let mut steps = 0;
+    while !sheet_row_visible(cx, env.window, "Keyboard shortcuts") && steps < SHEET_WHEEL_CAP {
+        cx.update_window(env.window, |_, window, cx| {
+            let at = window.find("palette").bounds().center();
+            window.pointer_move(at, None, cx);
+            let wheel = ScrollEvent {
+                position: at,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-SHEET_WHEEL))),
+                ..Default::default()
+            };
+            window.dispatch_event(wheel.to_platform_input(), cx);
+        })
+        .unwrap();
+        settle_frames(cx, env.window);
+        steps += 1;
+    }
+    assert!(
+        sheet_row_visible(cx, env.window, "Keyboard shortcuts"),
+        "after {steps} wheel steps"
+    );
+
+    settle(cx, env.window);
+    assert!(
+        sheet_row_visible(cx, env.window, "Keyboard shortcuts"),
+        "after one more frame"
+    );
+}
+
+// AC 35
+// GIVEN the branch review and Go to file open
+// WHEN the pointer rests on the Go to file row of src/a/x.rs
+// THEN one more text "src/a/x.rs" is shown
+#[gpui_kit::test]
+async fn go_to_file_row_shows_its_whole_path_on_hover(cx: &mut TestAppContext) {
+    let fixture = sidebar_repo();
+    let env = launch(
+        cx,
+        Launch {
+            folder: Some(fixture.path()),
+            branch: true,
+            ..Default::default()
+        },
+        Core::state,
+    )
+    .await;
+    press(cx, env.window, "secondary-p");
+    let before = shown_count(cx, env.window, X);
+
+    let at = cx
+        .update_window(env.window, |_, window, _| {
+            window.within("palette").find_by_label(X).bounds().center()
+        })
+        .unwrap();
+    cx.update_window(env.window, |_, window, cx| {
+        window.pointer_move(at, None, cx)
+    })
+    .unwrap();
+    settle(cx, env.window);
+    cx.executor().advance_clock(TOOLTIP_WAIT);
+    settle_frames(cx, env.window);
+
+    assert_eq!(shown_count(cx, env.window, X), before + 1);
+}
+
+// AC 51
+// GIVEN the branch review shown
+// THEN the palette has "Go to file"
+#[gpui_kit::test]
+async fn go_to_file_is_offered_with_a_review(cx: &mut TestAppContext) {
+    let fixture = sidebar_repo();
+    let env = launch(
+        cx,
+        Launch {
+            folder: Some(fixture.path()),
+            branch: true,
+            ..Default::default()
+        },
+        Core::state,
+    )
+    .await;
+
+    assert!(palette_has(cx, env.window, "go to file", "Go to file"));
 }

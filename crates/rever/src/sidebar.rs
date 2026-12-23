@@ -37,6 +37,15 @@ pub fn selected_file(tree: &Entity<TreeState>, window: &Window, cx: &App) -> Opt
     (!entry.is_folder()).then(|| Arc::from(&*entry.item().id))
 }
 
+// the kit's tree starts at row 1 when nothing is selected
+pub fn select_first(tree: &Entity<TreeState>, cx: &mut App) {
+    tree.update(cx, |tree, cx| {
+        if tree.selected_index().is_none() && tree.entry(0).is_some() {
+            tree.set_selected_index(Some(0), cx);
+        }
+    });
+}
+
 pub fn file_color(status: FileStatus, palette: &Palette) -> Hsla {
     match status {
         FileStatus::Added => palette.add,

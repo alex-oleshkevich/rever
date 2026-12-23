@@ -7,7 +7,7 @@ use gpui_kit::{
     AnyView, App, AppContext as _, Empty, ParentElement as _, SharedString, Styled as _, Window,
     base::TestTextExt as _, component::tooltip::Tooltip, div, px,
 };
-use rever_core::{Project, Review, State, Target};
+use rever_core::{Project, Review, Source, State, Target};
 use rever_ui::PickerItem;
 
 const SHORT_SHA: usize = 7;
@@ -125,4 +125,10 @@ pub fn target_items(choices: &[Target], current: &Target) -> Vec<PickerItem> {
 
 pub fn folder_argument(arg: Option<OsString>) -> Option<PathBuf> {
     arg.and_then(|arg| std::path::absolute(arg).ok())
+}
+
+pub fn start_source(arg: Option<OsString>, state: &State) -> Option<Source> {
+    folder_argument(arg)
+        .map(|path| Source::Local { path })
+        .or_else(|| state.projects.first().map(|project| project.source.clone()))
 }

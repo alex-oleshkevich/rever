@@ -151,7 +151,7 @@ The app looks and behaves like a native desktop app, Zed-style. Design rules are
 
 | Region | Contents |
 |---|---|
-| Title bar | Project picker (ssh remotes and local repos, then Open folder… and Add ssh remote…), target picker (the repository's MRs when its remote is on a forge with an account, then a "Local" group with "Uncommitted changes" and branches), Submit review (Export review for non-MR targets), settings, window controls |
+| Title bar | Project picker (ssh remotes and local repos, the latest opened first, then Open folder… and Add ssh remote…), target picker (the repository's MRs when its remote is on a forge with an account, then a "Local" group with "Uncommitted changes" and branches), Submit review (Export review for non-MR targets), settings, window controls |
 | Sidebar | Three views: **Explorer** (the whole repository; changed files are colored, and an unchanged file opens read-only in a plain file view), **Changes** (the changed files as a tree, with the MR Overview at the top), **History** (pushes, then commits; checking two pushes compares them, checking commits sets the range, and commits new since your last review carry a dot) |
 | Diff header | +/− totals and the Unified / Split switch |
 | Diff view | Overview, then the files. File headers are sticky and collapsible, with a viewed toggle. Hovering a line inside a hunk shows a + in the gutter that opens the composer for that line, or for the selection if the line is in it. Threads, drafts and the composer are inline blocks under their lines |
@@ -159,6 +159,7 @@ The app looks and behaves like a native desktop app, Zed-style. Design rules are
 | Assistant panel | Transcript, then the composer: context chips from selected lines, the input, and a bar with the agent, model and effort pickers (one picker per session option the agent advertises) and Send, which turns into Stop while the agent answers |
 | Status bar | Panel toggles. Text appears only for exceptional state: offline, errors, background work, results of an action, and lasting filters (whitespace hidden, viewed files hidden, some commits hidden), each clickable to undo |
 
+- **File order:** Changes, the diff and Go to file list files in one order: folders before files, names compared without case.
 - All panels collapse and resize. Panel sizes and collapsed state, and the window's size, position and maximized state, are saved (`layout.json` in the state directory); zen mode is not.
 - **Right-click a line:** Comment, Suggest change, Ask assistant, Copy, Open in editor, Hide whitespace changes. On selected lines they act on the selection, and the editor opens at its first line. In an unchanged file opened from Explorer: Copy, Open in editor.
 - **The cursor:** a motion always leaves it in view. On a file without lines, or a collapsed one, it is drawn in the file's header. The wheel leaves it where it is, and the next key goes on from there. While viewed files are hidden, every motion skips them.
@@ -171,7 +172,7 @@ The app looks and behaves like a native desktop app, Zed-style. Design rules are
 
 ### Empty states
 
-Each has one line and one action, nothing else. `rever <folder>` opens that folder as a project at launch, skipping the empty state.
+Each has one line and one action, nothing else. `rever <folder>` opens that folder as a project at launch, skipping the empty state; `rever` without a folder opens the project opened last.
 
 | State | Diff view shows |
 |---|---|
@@ -183,12 +184,13 @@ Each has one line and one action, nothing else. `rever <folder>` opens that fold
 
 Every key can be rebound in `keymap.toml` next to `settings.toml`, read again when a window regains focus (`docs/architecture.md` §4 Keys). The terminal keys stay on Control on macOS, where ``Cmd-` `` cycles an app's windows. Submit review has no key: publishing every draft takes the button or the palette, so a slipped `Ctrl-Shift-Enter` can only ever post one comment.
 
-The Diff keys that are a single letter or bracket work while a file tree has the focus too; the trees themselves use only the arrows and `Enter`.
+The Diff keys that are a single letter or bracket work while the sidebar has the focus too; the trees themselves use only the arrows and `Enter`, and History the arrows and `Space`.
 
 | Key | Context | Action |
 |---|---|---|
 | `Ctrl-B` / `Ctrl-R` | Workspace | Toggle the sidebar / the assistant panel |
 | ``Ctrl-` `` / ``Ctrl-Shift-` `` | Workspace | Toggle the terminal panel / open a new terminal tab |
+| `Ctrl-Shift-E` | Workspace | Focus the sidebar, showing it if needed; again: back to the diff |
 | `Ctrl-K Z` | Workspace | Zen mode (diff only) |
 | `Ctrl-Shift-P` / `Ctrl-P` | Workspace | Command palette / go to file |
 | `Ctrl-Shift-R` | Workspace | Refresh the review |
@@ -205,9 +207,10 @@ The Diff keys that are a single letter or bracket work while a file tree has the
 | `u` | Diff | Switch between unified and split |
 | `Ctrl-O` | Diff | Open in editor |
 | `Ctrl-Enter` | Diff | Ask the assistant about the selection |
+| `Space` | History | Check or uncheck the highlighted commit |
 | `Ctrl-Enter` / `Ctrl-Shift-Enter` | Composer | Add to review / comment now |
 | `Enter` / `Ctrl-Enter` | Reply | Reply now / add the reply to your review |
-| `Esc` | any | Close the topmost popover, palette, composer or preview; in the settings window, close it |
+| `Esc` | any | Close the topmost popover, palette, composer or preview, or leave the sidebar; in the settings window, close it |
 
 ### Settings window
 
@@ -249,7 +252,7 @@ The full design is in [docs/architecture.md](docs/architecture.md), including th
 | `diff` | `FileDiff` and hunks from git's patches, which lines take comments, per-file patch text for the GUI's `Diff`. Re-anchors drafts across heads with `similar` |
 | `forge` | `enum Forge { GitHub, GitLab, Forgejo }` with a `Capabilities` struct per instance. HTTP calls go through `reqwest` with pagination, conditional requests and rate-limit backoff. GitHub uses REST plus GraphQL |
 | `review` | `State`, `Msg`, `Effect` and the pure `update`: target, pushes, SHAs, files, threads, drafts, pending posts, submit state, viewed marks |
-| `store` | JSON files in the state directory, one per review, project and agent, each replaced atomically: drafts, remote draft ids, viewed marks, last reviewed head, seen pushes, cached MR lists, agent options. Plus `layout.json` (panels and window bounds) and `project-settings.json` (project setting overrides, keyed by project path). No database (D28) |
+| `store` | JSON files in the state directory, one per review, project and agent, each replaced atomically: drafts, remote draft ids, viewed marks, last reviewed head, seen pushes, cached MR lists, agent options. Plus `layout.json` (panels and window bounds), `projects.json` (the projects' paths, the latest opened first, at most 50) and `project-settings.json` (project setting overrides, keyed by project path). No database (D28) |
 | `settings` | Loads and saves `settings.toml` with comments kept; re-reads it when a window regains focus |
 | `highlight` | tree-sitter with a curated set of permissively licensed grammars, as a pure function the diff view calls on its background executor, once per hunk side |
 | `agent` | Spawns ACP agents, enforces the permission policy, and runs the MCP tool server on `127.0.0.1` |

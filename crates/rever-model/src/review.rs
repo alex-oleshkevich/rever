@@ -6,6 +6,7 @@ use crate::{Effect, Settings, State};
 
 const MIN_GIT: (u32, u32) = (2, 40);
 const HUGE_CHANGED_LINES: u32 = 5_000;
+const MAX_PROJECTS: usize = 50;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ProjectId(pub u64);
@@ -88,6 +89,7 @@ pub struct FileDiff {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectLoad {
+    NotOpened,
     Loading { job_id: JobId },
     Ready(Arc<Repo>),
     Failed(Arc<str>),
@@ -224,6 +226,19 @@ pub enum GitOutput {
     File(FileText),
 }
 
+pub fn tree_order(path: &str) -> Vec<(bool, String, String)> {
+    let mut parts = path.split('/').peekable();
+    std::iter::from_fn(|| {
+        let part = parts.next()?;
+        Some((
+            parts.peek().is_none(),
+            part.to_lowercase(),
+            part.to_string(),
+        ))
+    })
+    .collect()
+}
+
 pub fn default_target(repo: &Repo) -> Target {
     match (&repo.base, &repo.head) {
         (Some(base), Some(head)) if !repo.dirty && head != base => Target::Branch {
@@ -325,40 +340,68 @@ fn active_repo(state: &State) -> Option<&Arc<Repo>> {
         .find(|project| Some(project.project_id) == state.active_project_id)?;
     match &project.load {
         ProjectLoad::Ready(repo) => Some(repo),
-        ProjectLoad::Loading { .. } | ProjectLoad::Failed(_) => None,
+        ProjectLoad::NotOpened | ProjectLoad::Loading { .. } | ProjectLoad::Failed(_) => None,
     }
 }
 
-pub(crate) fn open_project(state: &mut State, source: Source) -> Vec<Effect> {
-    let known = state
-        .projects
-        .iter()
-        .position(|project| project.source == source);
-    let project_id = match known {
-        Some(index) => state.projects[index].project_id,
-        None => ProjectId(take_id(state)),
-    };
-    let job_id = JobId(take_id(state));
+pub(crate) fn remember_projects(
+    state: &mut State,
+    remembered: Vec<(Source, Arc<str>)>,
+) -> Vec<Effect> {
+    let mut projects = state.projects.to_vec();
+    for (source, name) in remembered {
+        projects.push(Project {
+            project_id: ProjectId(take_id(state)),
+            source,
+            name,
+            load: ProjectLoad::NotOpened,
+        });
+    }
+    state.projects = projects.into();
+    Vec::new()
+}
 
+pub(crate) fn open_project(state: &mut State, source: Source) -> Vec<Effect> {
     let Source::Local { path } = &source;
+    let path = path.clone();
+    let mut projects = state.projects.to_vec();
+    let mut project = match projects.iter().position(|project| project.source == source) {
+        Some(index) => projects.remove(index),
+        None => Project {
+            project_id: ProjectId(take_id(state)),
+            name: path.display().to_string().into(),
+            source,
+            load: ProjectLoad::NotOpened,
+        },
+    };
+    let project_id = project.project_id;
+    let job_id = JobId(take_id(state));
     let mut effects = close_review(state);
 
-    let mut projects = state.projects.to_vec();
-    let load = ProjectLoad::Loading { job_id };
-    match known {
-        Some(index) => projects[index].load = load,
-        None => projects.push(Project {
-            project_id,
-            source: source.clone(),
-            name: path.display().to_string().into(),
-            load,
-        }),
-    }
+    project.load = ProjectLoad::Loading { job_id };
+    projects.insert(0, project);
     state.projects = projects.into();
     state.active_project_id = Some(project_id);
 
-    effects.push(Effect::Git(job_id, GitJob::OpenRepo { path: path.clone() }));
+    effects.push(Effect::Git(job_id, GitJob::OpenRepo { path }));
     effects
+}
+
+pub(crate) fn git_checked(state: &mut State, check: GitCheck) -> Vec<Effect> {
+    let became_ready = state.git != GitCheck::Ready && check == GitCheck::Ready;
+    state.git = check;
+
+    let failed = state.projects.iter().find(|project| {
+        Some(project.project_id) == state.active_project_id
+            && matches!(project.load, ProjectLoad::Failed(_))
+    });
+    match failed {
+        Some(project) if became_ready => {
+            let source = project.source.clone();
+            open_project(state, source)
+        }
+        _ => Vec::new(),
+    }
 }
 
 pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Target) -> Vec<Effect> {
@@ -507,21 +550,51 @@ fn project_done(state: &mut State, index: usize, result: Result<GitOutput, Strin
     };
 
     let mut projects = state.projects.to_vec();
-    match &repo {
-        Ok(repo) => {
-            projects[index].name = repo.name.clone();
-            projects[index].load = ProjectLoad::Ready(repo.clone());
+    let repo = match repo {
+        Ok(repo) => repo,
+        Err(text) => {
+            projects[index].load = ProjectLoad::Failed(text.into());
+            state.projects = projects.into();
+            return Vec::new();
         }
-        Err(text) => projects[index].load = ProjectLoad::Failed(text.as_str().into()),
+    };
+
+    let source = Source::Local {
+        path: repo.path.to_path_buf(),
+    };
+    projects[index].source = source.clone();
+    projects[index].name = repo.name.clone();
+    projects[index].load = ProjectLoad::Ready(repo.clone());
+
+    // one entry per repository: the active one stays, else the finished one
+    if let Some(other) = projects
+        .iter()
+        .position(|project| project.source == source && project.project_id != project_id)
+    {
+        let other_active = state.active_project_id == Some(projects[other].project_id);
+        projects.remove(if other_active { index } else { other });
     }
     state.projects = projects.into();
 
-    match repo {
-        Ok(repo) if state.active_project_id == Some(project_id) => {
-            open_review(state, project_id, default_target(&repo))
-        }
-        _ => Vec::new(),
+    let mut effects = vec![save_projects(state)];
+    if state.active_project_id == Some(project_id) {
+        effects.extend(open_review(state, project_id, default_target(&repo)));
     }
+    effects
+}
+
+fn save_projects(state: &State) -> Effect {
+    let paths = state
+        .projects
+        .iter()
+        .filter(|project| !matches!(project.load, ProjectLoad::Failed(_)))
+        .filter_map(|project| {
+            let Source::Local { path } = &project.source;
+            path.to_str().map(str::to_string)
+        })
+        .take(MAX_PROJECTS)
+        .collect();
+    Effect::SaveProjects(paths)
 }
 
 fn close_review(state: &mut State) -> Vec<Effect> {
@@ -781,7 +854,7 @@ fn repo_path(state: &State, project_id: ProjectId) -> Option<Arc<Path>> {
         .find(|project| project.project_id == project_id)?;
     match &project.load {
         ProjectLoad::Ready(repo) => Some(repo.path.clone()),
-        ProjectLoad::Loading { .. } | ProjectLoad::Failed(_) => None,
+        ProjectLoad::NotOpened | ProjectLoad::Loading { .. } | ProjectLoad::Failed(_) => None,
     }
 }
 

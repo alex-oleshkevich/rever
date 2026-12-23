@@ -1,10 +1,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[cfg(unix)]
+use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
 use rever_model::{
     Branch, Commit, Effect, FileDiff, FileKind, FileStatus, GitCheck, GitJob, GitOutput, JobId,
     Listing, Load, Msg, Project, ProjectId, ProjectLoad, Repo, Review, ReviewId, Source, State,
-    Target, UiMsg, default_target, target_choices, update,
+    Target, UiMsg, default_target, target_choices, tree_order, update,
 };
 
 fn sample_repo(dirty: bool, head: Option<&str>, base: Option<&str>) -> Repo {
@@ -138,6 +141,7 @@ fn open_project_starts_a_job() {
 // AND review 2 is uncommitted changes, loading as job 3
 // AND git job 3 loads that review
 // AND the last effect loads the state file of review 2's history, the working tree
+// Superseded 2026-12-23 (E26, Changed): the first effect is SaveProjects(["/r"]), then the effects above
 #[test]
 fn ready_project_opens_default_target() {
     let mut state = opened("/r");
@@ -180,6 +184,7 @@ fn ready_project_opens_default_target() {
     assert_eq!(
         effects,
         vec![
+            Effect::SaveProjects(vec!["/r".into()]),
             Effect::Git(
                 JobId(3),
                 GitJob::LoadReview {
@@ -509,6 +514,7 @@ fn reopening_cancels_review_job() {
 // AND project 2 is still the active project
 // AND no review exists
 // AND no effect is returned
+// Superseded 2026-12-23 (E26, Changed): project 0 is at index 1 and ready; the only effect is SaveProjects(["/b", "/r"])
 #[test]
 fn inactive_project_opens_no_review() {
     let mut state = opened("/a");
@@ -525,10 +531,13 @@ fn inactive_project_opens_no_review() {
         Msg::Git(JobId(1), Ok(GitOutput::Repo(Arc::new(repo_a)))),
     );
 
-    assert!(matches!(state.projects[0].load, ProjectLoad::Ready(_)));
+    assert!(matches!(state.projects[1].load, ProjectLoad::Ready(_)));
     assert_eq!(state.active_project_id, Some(ProjectId(2)));
     assert!(state.reviews.is_empty());
-    assert!(effects.is_empty());
+    assert_eq!(
+        effects,
+        vec![Effect::SaveProjects(vec!["/b".into(), "/r".into()])]
+    );
 }
 
 // GIVEN project 0 at /r, still loading as job 1
@@ -717,4 +726,370 @@ fn git_version_table() {
     for (output, expected) in cases {
         assert_eq!(GitCheck::from_version(path, output), expected);
     }
+}
+
+fn local(path: &str) -> Source {
+    Source::Local {
+        path: PathBuf::from(path),
+    }
+}
+
+fn repo_at(path: &str) -> Repo {
+    Repo {
+        path: Path::new(path).into(),
+        name: format!("~{path}").into(),
+        ..sample_repo(
+            true,
+            Some("refs/heads/feature"),
+            Some("refs/remotes/origin/main"),
+        )
+    }
+}
+
+fn remembered() -> State {
+    let mut state = State::default();
+    update(
+        &mut state,
+        Msg::Projects(vec![
+            (local("/a"), "~/a".into()),
+            (local("/b"), "~/b".into()),
+        ]),
+    );
+    state
+}
+
+fn ids(state: &State) -> Vec<ProjectId> {
+    state
+        .projects
+        .iter()
+        .map(|project| project.project_id)
+        .collect()
+}
+
+// AC 1: remembered projects start not opened.
+// GIVEN the remembered projects /a as "~/a" and /b as "~/b", latest first
+// WHEN the state starts with them
+// THEN project 0 is /a and project 1 is /b, both NotOpened
+// AND no project is active
+// AND no effect is returned
+#[test]
+fn remembered_projects_start_not_opened() {
+    let mut state = State::default();
+
+    let effects = update(
+        &mut state,
+        Msg::Projects(vec![
+            (local("/a"), "~/a".into()),
+            (local("/b"), "~/b".into()),
+        ]),
+    );
+
+    assert_eq!(
+        state.projects[..],
+        [
+            Project {
+                project_id: ProjectId(0),
+                source: local("/a"),
+                name: "~/a".into(),
+                load: ProjectLoad::NotOpened,
+            },
+            Project {
+                project_id: ProjectId(1),
+                source: local("/b"),
+                name: "~/b".into(),
+                load: ProjectLoad::NotOpened,
+            },
+        ]
+    );
+    assert_eq!(state.active_project_id, None);
+    assert!(effects.is_empty());
+}
+
+// AC 2: opening a remembered project moves it first.
+// GIVEN the remembered projects /a and /b
+// WHEN the user opens /b
+// THEN project 1 is first, then project 0
+// AND the only effect is git job 2 opening /b
+#[test]
+fn opening_a_remembered_project_moves_it_first() {
+    let mut state = remembered();
+
+    let effects = update(&mut state, Msg::Ui(UiMsg::OpenProject(local("/b"))));
+
+    assert_eq!(ids(&state), [ProjectId(1), ProjectId(0)]);
+    assert_eq!(
+        effects,
+        vec![Effect::Git(
+            JobId(2),
+            GitJob::OpenRepo {
+                path: PathBuf::from("/b"),
+            }
+        )]
+    );
+}
+
+// AC 3: the opened project is saved first.
+// GIVEN the remembered projects with /b opened as job 2
+// WHEN job 2 returns the repository at /b
+// THEN the first effect is SaveProjects(["/b", "/a"])
+// AND the review's two effects follow
+#[test]
+fn opened_project_is_saved_first() {
+    let mut state = remembered();
+    update(&mut state, Msg::Ui(UiMsg::OpenProject(local("/b"))));
+
+    let effects = update(
+        &mut state,
+        Msg::Git(JobId(2), Ok(GitOutput::Repo(Arc::new(repo_at("/b"))))),
+    );
+
+    assert_eq!(effects.len(), 3);
+    assert_eq!(
+        effects[0],
+        Effect::SaveProjects(vec!["/b".into(), "/a".into()])
+    );
+    assert!(matches!(
+        effects[1],
+        Effect::Git(_, GitJob::LoadReview { .. })
+    ));
+    assert!(matches!(effects[2], Effect::LoadReviewState(..)));
+}
+
+// AC 4: a project that finishes late keeps the active slot.
+// GIVEN the remembered projects
+// WHEN /a is opened as job 2 and /b as job 3
+// AND job 3 returns the repository at /b
+// AND then job 2 returns the repository at /a
+// THEN the last effects are exactly [SaveProjects(["/b", "/a"])]
+// AND /b is the active project and first
+// AND the one review belongs to project 1
+#[test]
+fn late_project_keeps_the_active_slot() {
+    let mut state = remembered();
+    update(&mut state, Msg::Ui(UiMsg::OpenProject(local("/a"))));
+    update(&mut state, Msg::Ui(UiMsg::OpenProject(local("/b"))));
+    update(
+        &mut state,
+        Msg::Git(JobId(3), Ok(GitOutput::Repo(Arc::new(repo_at("/b"))))),
+    );
+
+    let effects = update(
+        &mut state,
+        Msg::Git(JobId(2), Ok(GitOutput::Repo(Arc::new(repo_at("/a"))))),
+    );
+
+    assert_eq!(
+        effects,
+        vec![Effect::SaveProjects(vec!["/b".into(), "/a".into()])]
+    );
+    assert_eq!(state.active_project_id, Some(ProjectId(1)));
+    assert_eq!(ids(&state)[0], ProjectId(1));
+    assert_eq!(state.reviews.len(), 1);
+    assert!(
+        state
+            .reviews
+            .values()
+            .all(|review| review.project_id == ProjectId(1))
+    );
+}
+
+// AC 5: a failed project is not saved.
+// GIVEN the remembered projects with /a opened as job 2
+// WHEN job 2 fails
+// THEN the failure returns no effects
+// WHEN /b is opened as job 3 and job 3 returns its repository
+// THEN the first effect is SaveProjects(["/b"])
+#[test]
+fn failed_project_is_not_saved() {
+    let mut state = remembered();
+    update(&mut state, Msg::Ui(UiMsg::OpenProject(local("/a"))));
+
+    let failed = update(
+        &mut state,
+        Msg::Git(JobId(2), Err("git: fatal: not a git repository".into())),
+    );
+    assert!(failed.is_empty());
+
+    update(&mut state, Msg::Ui(UiMsg::OpenProject(local("/b"))));
+    let effects = update(
+        &mut state,
+        Msg::Git(JobId(3), Ok(GitOutput::Repo(Arc::new(repo_at("/b"))))),
+    );
+
+    assert_eq!(
+        effects.first(),
+        Some(&Effect::SaveProjects(vec!["/b".into()]))
+    );
+}
+
+// AC 6: a subfolder entry becomes its repository root.
+// GIVEN /r opened as job 1 and ready, with its review loading as job 3
+// WHEN /r/src is opened as project 4, job 5
+// AND job 5 returns the repository at the root /r
+// THEN one project remains: id 4, source /r
+// AND the first effect is SaveProjects(["/r"])
+#[test]
+fn subfolder_entry_merges_into_its_root() {
+    let mut state = State::default();
+    update(&mut state, Msg::Ui(UiMsg::OpenProject(local("/r"))));
+    update(
+        &mut state,
+        Msg::Git(JobId(1), Ok(GitOutput::Repo(Arc::new(repo_at("/r"))))),
+    );
+    update(&mut state, Msg::Ui(UiMsg::OpenProject(local("/r/src"))));
+
+    let effects = update(
+        &mut state,
+        Msg::Git(JobId(5), Ok(GitOutput::Repo(Arc::new(repo_at("/r"))))),
+    );
+
+    assert_eq!(ids(&state), [ProjectId(4)]);
+    assert_eq!(state.projects[0].source, local("/r"));
+    assert_eq!(
+        effects.first(),
+        Some(&Effect::SaveProjects(vec!["/r".into()]))
+    );
+}
+
+// AC 7: the active entry survives a root merge.
+// GIVEN /r/src opened as project 0, job 1
+// AND /r opened as project 2, job 3, now active
+// WHEN job 3 is ready
+// AND job 1 returns the repository at the root /r
+// THEN one project remains: id 2, still active
+// AND its review is kept
+// AND the last effects are exactly [SaveProjects(["/r"])]
+#[test]
+fn active_entry_survives_a_root_merge() {
+    let mut state = State::default();
+    update(&mut state, Msg::Ui(UiMsg::OpenProject(local("/r/src"))));
+    update(&mut state, Msg::Ui(UiMsg::OpenProject(local("/r"))));
+    update(
+        &mut state,
+        Msg::Git(JobId(3), Ok(GitOutput::Repo(Arc::new(repo_at("/r"))))),
+    );
+
+    let effects = update(
+        &mut state,
+        Msg::Git(JobId(1), Ok(GitOutput::Repo(Arc::new(repo_at("/r"))))),
+    );
+
+    assert_eq!(ids(&state), [ProjectId(2)]);
+    assert_eq!(state.active_project_id, Some(ProjectId(2)));
+    assert_eq!(state.reviews.len(), 1);
+    assert!(
+        state
+            .reviews
+            .values()
+            .all(|review| review.project_id == ProjectId(2))
+    );
+    assert_eq!(effects, vec![Effect::SaveProjects(vec!["/r".into()])]);
+}
+
+// AC 8: the saved list skips paths that are not UTF-8 and keeps fifty.
+// GIVEN 52 remembered projects: first a path with the byte 0xff, then /p0 to /p50
+// WHEN /p50 is opened as job 52
+// AND job 52 is ready with the repository at /p50
+// THEN the first effect saves 50 paths
+// AND the first is /p50, the second /p0, the last /p48
+#[cfg(unix)]
+#[test]
+fn saved_list_skips_non_utf8_and_keeps_fifty() {
+    let mut projects: Vec<(Source, Arc<str>)> = vec![(
+        Source::Local {
+            path: PathBuf::from(OsStr::from_bytes(b"/x\xff")),
+        },
+        "~/x".into(),
+    )];
+    for n in 0..=50 {
+        projects.push((local(&format!("/p{n}")), format!("~/p{n}").into()));
+    }
+    let mut state = State::default();
+    update(&mut state, Msg::Projects(projects));
+    update(&mut state, Msg::Ui(UiMsg::OpenProject(local("/p50"))));
+
+    let effects = update(
+        &mut state,
+        Msg::Git(JobId(52), Ok(GitOutput::Repo(Arc::new(repo_at("/p50"))))),
+    );
+
+    let Some(Effect::SaveProjects(saved)) = effects.first() else {
+        panic!("expected SaveProjects first, got {effects:?}");
+    };
+    assert_eq!(saved.len(), 50);
+    assert_eq!(saved[0], "/p50");
+    assert_eq!(saved[1], "/p0");
+    assert_eq!(saved[49], "/p48");
+}
+
+// AC 9: a failed project opens again when git becomes ready.
+// GIVEN git Missing, and the remembered projects
+// WHEN /a is opened as job 2 and job 2 fails with "git not found"
+// AND git is checked Ready
+// THEN the last effects are exactly [Git(JobId(3), OpenRepo /a)]
+// WHEN git is checked Ready again
+// THEN no effect is returned
+// Added 2026-12-23 (E26, AC 9): a project that fails while git is Ready isn't opened again by the next check
+#[test]
+fn failed_project_opens_again_when_git_is_ready() {
+    let mut state = remembered();
+    update(&mut state, Msg::GitChecked(GitCheck::Missing));
+    update(&mut state, Msg::Ui(UiMsg::OpenProject(local("/a"))));
+    update(&mut state, Msg::Git(JobId(2), Err("git not found".into())));
+
+    let effects = update(&mut state, Msg::GitChecked(GitCheck::Ready));
+    assert_eq!(
+        effects,
+        vec![Effect::Git(
+            JobId(3),
+            GitJob::OpenRepo {
+                path: PathBuf::from("/a"),
+            }
+        )]
+    );
+
+    let again = update(&mut state, Msg::GitChecked(GitCheck::Ready));
+    assert!(again.is_empty());
+
+    update(
+        &mut state,
+        Msg::Git(JobId(3), Err("not a git repository".into())),
+    );
+    assert!(matches!(state.projects[0].load, ProjectLoad::Failed(_)));
+    let still_ready = update(&mut state, Msg::GitChecked(GitCheck::Ready));
+    assert!(still_ready.is_empty());
+}
+
+// AC 10: names sort ignoring case, folders first.
+// GIVEN the paths README.md, b.txt, B.txt, a-b/x, src/b.rs, src/a/y.rs, a/x, a.txt
+// WHEN they are sorted by tree_order
+// THEN the order is a/x, a-b/x, src/a/y.rs, src/b.rs, a.txt, B.txt, b.txt, README.md
+#[test]
+fn names_sort_ignoring_case() {
+    let mut paths = vec![
+        "README.md",
+        "b.txt",
+        "B.txt",
+        "a-b/x",
+        "src/b.rs",
+        "src/a/y.rs",
+        "a/x",
+        "a.txt",
+    ];
+
+    paths.sort_by_key(|path| tree_order(path));
+
+    assert_eq!(
+        paths,
+        [
+            "a/x",
+            "a-b/x",
+            "src/a/y.rs",
+            "src/b.rs",
+            "a.txt",
+            "B.txt",
+            "b.txt",
+            "README.md",
+        ]
+    );
 }

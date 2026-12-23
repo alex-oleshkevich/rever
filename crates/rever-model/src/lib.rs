@@ -10,7 +10,7 @@ pub use review::{
     Branch, Commit, FileDiff, FileKind, FileLoad, FileStatus, FileText, GitCheck, GitJob,
     GitOutput, JobId, Listing, Load, OpenFile, Project, ProjectId, ProjectLoad, Repo, Review,
     ReviewId, Source, Target, active_settings, commit_span, default_target, is_shown, is_viewed,
-    starts_collapsed, target_choices,
+    starts_collapsed, target_choices, tree_order,
 };
 
 const DEFAULT_UI_FONT_SIZE: u16 = 14;
@@ -434,6 +434,7 @@ pub enum Msg {
     Git(JobId, Result<GitOutput, String>),
     GitChecked(GitCheck),
     ActionFailed(String),
+    Projects(Vec<(Source, Arc<str>)>),
     ReviewState(ReviewId, Arc<BTreeMap<Arc<str>, Arc<str>>>),
 }
 
@@ -451,6 +452,7 @@ pub enum Effect {
     LoadReviewState(ReviewId, Arc<Path>, Target),
     SaveReviewState(Arc<Path>, Target, Arc<BTreeMap<Arc<str>, Arc<str>>>),
     OpenInEditor(PathBuf, u32),
+    SaveProjects(Vec<String>),
 }
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
@@ -552,10 +554,8 @@ fn step(state: &mut State, msg: Msg) -> Vec<Effect> {
         Msg::Ui(UiMsg::ListFiles(review_id)) => review::list_files(state, review_id),
         Msg::Ui(UiMsg::OpenFile(review_id, path)) => review::open_file(state, review_id, path),
         Msg::Ui(UiMsg::CloseFile(review_id)) => review::close_file(state, review_id),
-        Msg::GitChecked(check) => {
-            state.git = check;
-            Vec::new()
-        }
+        Msg::GitChecked(check) => review::git_checked(state, check),
+        Msg::Projects(remembered) => review::remember_projects(state, remembered),
         Msg::Ui(UiMsg::SetProjectSetting(project_key, setting)) => {
             let mut project_settings = (*state.project_settings).clone();
             let overrides = project_settings.entry(project_key).or_default();

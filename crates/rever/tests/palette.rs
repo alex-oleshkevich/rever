@@ -464,6 +464,7 @@ async fn shortcut_list_has_settings(cx: &mut TestAppContext) {
 // THEN settings.theme is Light within 10 s
 // WHEN secondary-shift-p, "theme" and enter are pressed again
 // THEN settings.theme is Dark within 10 s
+// Superseded 2026-12-23 (E26, Changed): the key text is checked after "theme" is typed; unfiltered, the row lies over the start screen's text
 #[gpui_kit::test]
 async fn toggle_theme_row_flips_the_theme(cx: &mut TestAppContext) {
     let (_root, window, mut state) = harness(cx, None, None, Core::state).await;
@@ -477,13 +478,13 @@ async fn toggle_theme_row_flips_the_theme(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(rows[at - 1], "Open folder…");
     assert_eq!(rows[at + 1], "Open settings");
+
+    input(cx, window, "theme");
     assert!(
         texts_in_row(cx, window, "Toggle theme")
             .iter()
             .all(|text| text.as_str() == "Toggle theme")
     );
-
-    input(cx, window, "theme");
     press(cx, window, "enter");
     state
         .wait_for(|s| s.settings.theme == Theme::Light)

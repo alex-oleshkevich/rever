@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rever::targets::{folder_argument, project_sections, target_items, target_label};
+use rever::targets::{folder_argument, project_sections, start_source, target_items, target_label};
 use rever_core::{
     Branch, Project, ProjectId, ProjectLoad, Repo, Source, State, Target, target_choices,
 };
@@ -199,4 +199,46 @@ fn labels_drop_control_and_bidi_characters() {
     state.active_project_id = Some(ProjectId(0));
 
     assert_eq!(project_sections(&state)[0][0].label, "pqr");
+}
+
+fn remembered(path: &str) -> Project {
+    Project {
+        project_id: ProjectId(0),
+        source: Source::Local {
+            path: PathBuf::from(path),
+        },
+        name: format!("~{path}").into(),
+        load: ProjectLoad::NotOpened,
+    }
+}
+
+// AC 15
+// GIVEN the projects /a and /b, latest first
+// WHEN start_source is called with no argument
+// THEN the source is /a
+// GIVEN the argument /tmp/x on unix
+// WHEN start_source is called with it
+// THEN the source is /tmp/x
+// GIVEN no argument and no projects
+// WHEN start_source is called
+// THEN there is no source
+#[test]
+fn start_source_opens_the_latest_project() {
+    let mut state = State::default();
+    state.projects = vec![remembered("/a"), remembered("/b")].into();
+
+    assert_eq!(
+        start_source(None, &state),
+        Some(Source::Local {
+            path: PathBuf::from("/a"),
+        })
+    );
+    #[cfg(unix)]
+    assert_eq!(
+        start_source(Some("/tmp/x".into()), &state),
+        Some(Source::Local {
+            path: PathBuf::from("/tmp/x"),
+        })
+    );
+    assert_eq!(start_source(None, &State::default()), None);
 }

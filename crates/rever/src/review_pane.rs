@@ -1196,6 +1196,14 @@ impl Render for ReviewPane {
             }
         };
         let split_blocked = self.asked == DiffMode::Split && mode == DiffMode::Unified;
+        // the kit's segmented toggles leave both labels equally bright
+        let segment = |toggle: Toggle, checked: bool| {
+            let color = if checked { palette.text } else { palette.muted };
+            toggle
+                .checked(checked)
+                .text_color(color)
+                .when(checked, |toggle| toggle.bg(palette.active))
+        };
         let toolbar = panel_head(cx)
             .pl(px(TOOLBAR_LEFT))
             .child(count(format!("+{}", self.totals.0), palette.add))
@@ -1206,18 +1214,18 @@ impl Render for ReviewPane {
                     .segmented()
                     .single()
                     .small()
-                    .child(
+                    .child(segment(
                         Toggle::new("unified")
                             .label("Unified")
-                            .tooltip(tooltip("Unified", false))
-                            .checked(mode == DiffMode::Unified),
-                    )
-                    .child(
+                            .tooltip(tooltip("Unified", false)),
+                        mode == DiffMode::Unified,
+                    ))
+                    .child(segment(
                         Toggle::new("split")
                             .label("Split")
-                            .tooltip(tooltip("Split", split_blocked))
-                            .checked(mode == DiffMode::Split),
-                    )
+                            .tooltip(tooltip("Split", split_blocked)),
+                        mode == DiffMode::Split,
+                    ))
                     .on_click(move |checks, window, cx| {
                         if !checks.contains(&true) {
                             return;

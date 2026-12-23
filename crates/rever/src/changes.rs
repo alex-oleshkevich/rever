@@ -5,9 +5,10 @@ use std::{
 };
 
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, TestSupportExt as _, WeakEntity, Window,
+    AppContext as _, Context, Entity, EventEmitter, Focusable as _, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
+    Window,
     base::{TestTextExt as _, actions::Confirm},
     component::{
         Icon, IconName, h_flex,
@@ -50,7 +51,7 @@ pub struct ChangesView {
 impl EventEmitter<SidebarEvent> for ChangesView {}
 
 impl ChangesView {
-    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tree = cx.new(|cx| TreeState::new(cx));
         let subscription = cx.subscribe(&tree, |this, _, event: &TreeEvent, _| match event {
             TreeEvent::Collapsed(id) => {
@@ -58,6 +59,13 @@ impl ChangesView {
             }
             TreeEvent::Expanded(id) => {
                 this.closed.remove(id);
+            }
+        });
+        // a deactivated window blurs too, and the place in the tree has to survive that
+        let focus_out = cx.on_focus_out(&tree.focus_handle(cx), window, |_, _, window, cx| {
+            if window.is_window_active() {
+                // a change made while the focus moves asks for no new frame
+                cx.defer_in(window, |this, _, cx| this.select_active(cx));
             }
         });
 
@@ -70,7 +78,7 @@ impl ChangesView {
             as_tree: true,
             closed: BTreeSet::new(),
             active: None,
-            _subscriptions: vec![subscription],
+            _subscriptions: vec![subscription, focus_out],
         }
     }
 
@@ -144,6 +152,12 @@ impl ChangesView {
 
         self.tree.update(cx, |tree, cx| tree.set_items(items, cx));
         self.select_active(cx);
+    }
+
+    fn jump(&mut self, path: Arc<str>, cx: &mut Context<Self>) {
+        // the pane reports the file only once its diff is parsed
+        self.active = Some(path.clone().into());
+        cx.emit(SidebarEvent::Jump(path));
     }
 
     fn select_active(&mut self, cx: &mut Context<Self>) {
@@ -239,7 +253,7 @@ impl Render for ChangesView {
 
             row.on_click(move |_, _, cx| {
                 jump_view
-                    .update(cx, |_, cx| cx.emit(SidebarEvent::Jump(jump_path.clone())))
+                    .update(cx, |this, cx| this.jump(jump_path.clone(), cx))
                     .ok();
             })
             .child(
@@ -357,7 +371,7 @@ impl Render for ChangesView {
             .relative()
             .capture_action(cx.listener(|this, _: &Confirm, window, cx| {
                 if let Some(path) = selected_file(&this.tree, window, cx) {
-                    cx.emit(SidebarEvent::Jump(path));
+                    this.jump(path, cx);
                 }
             }))
             .child(tree)

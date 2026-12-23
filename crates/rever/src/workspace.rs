@@ -43,7 +43,7 @@ use crate::{
         PreviousLine, ReviewPane, SPLIT_MIN_WIDTH,
     },
     settings::{OpenSettings, SettingsView, settings_window_options},
-    sidebar::{SidebarEvent, selected_file},
+    sidebar::{SidebarEvent, select_first, selected_file},
     targets::{
         active_project, active_review, display_text, project_sections, target_items, target_label,
         title_target,
@@ -85,7 +85,11 @@ gpui_kit::actions!(
         ToggleViewedHidden,
         GoToFile,
         ToggleFileTree,
-        CloseFile
+        CloseFile,
+        FocusSidebar,
+        SwitchProject,
+        SwitchReview,
+        ToggleCommit
     ]
 );
 
@@ -489,6 +493,10 @@ impl Workspace {
                 .update(cx, |changes, cx| changes.show(review, hide_viewed, cx));
             self.explorer
                 .update(cx, |explorer, cx| explorer.show(review, cx));
+            let tree = self.explorer.read(cx).tree.clone();
+            if tree.read(cx).focus_handle(cx).is_focused(window) {
+                select_first(&tree, cx);
+            }
             self.history
                 .update(cx, |history, cx| history.show(review, cx));
             if let Some(file) = &review.open_file {
@@ -602,6 +610,57 @@ impl Workspace {
             }
         }
         closed
+    }
+
+    fn sidebar_focus(&self, cx: &App) -> FocusHandle {
+        match self.sidebar_tab {
+            EXPLORER_TAB => self.explorer.read(cx).tree.read(cx).focus_handle(cx),
+            CHANGES_TAB => self.changes.read(cx).tree.read(cx).focus_handle(cx),
+            _ => self.history.read(cx).focus.clone(),
+        }
+    }
+
+    fn focus_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_focus(cx).contains_focused(window, cx) {
+            self.restore_focus(window, cx);
+            return;
+        }
+        self.close_pickers(window, cx);
+        self.close(window, cx);
+
+        // `toggle` also ends zen mode, and would close an open panel
+        let workbench = self.workbench.read(cx);
+        if !workbench.panels().left.open {
+            self.toggle(Side::Left, window, cx);
+        } else if workbench.zen() {
+            self.workbench
+                .update(cx, |workbench, cx| workbench.toggle_zen(cx));
+        }
+
+        self.sidebar_focus(cx).focus(window, cx);
+        match self.sidebar_tab {
+            EXPLORER_TAB => select_first(&self.explorer.read(cx).tree.clone(), cx),
+            CHANGES_TAB => select_first(&self.changes.read(cx).tree.clone(), cx),
+            _ => self
+                .history
+                .update(cx, |history, cx| history.select_first(cx)),
+        }
+    }
+
+    // `close` first: the popover hands the focus back to what had it, and a palette's field is gone by then
+    fn open_picker(
+        &mut self,
+        picker: Entity<PickerState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // closing and reopening in one update is no change for the popover
+        if picker.read(cx).is_open() {
+            return;
+        }
+        self.close_pickers(window, cx);
+        self.close(window, cx);
+        picker.update(cx, |picker, cx| picker.set_open(true, window, cx));
     }
 
     fn has_diff(&self) -> bool {
@@ -1279,7 +1338,22 @@ impl Render for Workspace {
                         let tree = this.explorer.read(cx).tree.read(cx).focus_handle(cx);
                         tree.focus(window, cx);
                     }
+                    None if this.sidebar_focus(cx).contains_focused(window, cx) => {
+                        this.restore_focus(window, cx)
+                    }
                     None => cx.propagate(),
+                }
+            }))
+            .on_action(
+                cx.listener(|this, _: &FocusSidebar, window, cx| this.focus_sidebar(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &SwitchProject, window, cx| {
+                this.open_picker(this.project_picker.clone(), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SwitchReview, window, cx| {
+                // without a review the picker isn't drawn
+                if active_review(&this.state).is_some() {
+                    this.open_picker(this.target_picker.clone(), window, cx)
                 }
             }))
             .on_action(cx.listener(|this, _: &GoToFile, window, cx| {

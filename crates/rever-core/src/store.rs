@@ -49,6 +49,31 @@ pub fn save_layout(path: &Path, layout: Layout) {
     }
 }
 
+pub fn load_projects(path: &Path) -> Vec<PathBuf> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+            warn!(error = %error, "projects read failed");
+            Vec::new()
+        }),
+        Err(error) => {
+            if error.kind() != ErrorKind::NotFound {
+                warn!(error = %error, "projects read failed");
+            }
+            Vec::new()
+        }
+    }
+}
+
+pub fn save_projects(path: &Path, projects: &[String]) {
+    let result = serde_json::to_vec(projects)
+        .map_err(io::Error::other)
+        .and_then(|bytes| replace(path, &bytes));
+    match result {
+        Ok(()) => info!(path = ?path, "projects written"),
+        Err(error) => warn!(error = %error, "projects write failed"),
+    }
+}
+
 pub fn load_project_settings(path: &Path) -> ProjectSettings {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,

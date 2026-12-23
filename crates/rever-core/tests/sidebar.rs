@@ -239,3 +239,88 @@ async fn nested_repository_is_not_listed_as_a_file() {
     assert!(paths.iter().all(|path| !path.starts_with("nested")));
     core.shutdown();
 }
+
+// AC 14: the listing comes in tree order, folders first, names ignoring case.
+// GIVEN sidebar_repo() opened on its WorkingTree review
+// WHEN ListFiles is sent for that review
+// THEN the listing is Ready with the paths in the order docs/guide/intro.md, notes/todo.txt,
+// src/a/x.rs, src/a/y.rs, src/b.rs, src/c.rs, big.txt, logo.png, README.md
+#[tokio::test]
+async fn listing_keeps_the_core_order() {
+    let fixture = sidebar_repo();
+    let root = TempDir::new().unwrap();
+    let core = Core::start(config(root.path())).unwrap();
+    open(&core, fixture.path()).await;
+    let working = review_where(&core, |review| review.target == Target::WorkingTree).await;
+    let review_id = working.review_id;
+
+    core.send(UiMsg::ListFiles(review_id));
+    let review = review_where(&core, move |review| {
+        review.review_id == review_id && matches!(review.listing, Listing::Ready(_))
+    })
+    .await;
+
+    let Listing::Ready(paths) = &review.listing else {
+        unreachable!()
+    };
+    assert_eq!(
+        paths
+            .iter()
+            .map(|path| path.to_string())
+            .collect::<Vec<_>>(),
+        [
+            "docs/guide/intro.md",
+            "notes/todo.txt",
+            "src/a/x.rs",
+            "src/a/y.rs",
+            "src/b.rs",
+            "src/c.rs",
+            "big.txt",
+            "logo.png",
+            "README.md",
+        ]
+    );
+    core.shutdown();
+}
+
+// AC 54
+// GIVEN sidebar_repo() opened, and its root commit "Base"
+// WHEN the review of that commit is opened
+// THEN its files are docs/guide/intro.md, src/a/x.rs, src/a/y.rs, src/b.rs, big.txt, logo.png, README.md
+#[tokio::test]
+async fn commit_files_come_in_tree_order() {
+    let fixture = sidebar_repo();
+    let root = TempDir::new().unwrap();
+    let core = Core::start(config(root.path())).unwrap();
+    let project_id = open(&core, fixture.path()).await;
+    let working = review_where(&core, |review| review.target == Target::WorkingTree).await;
+    let base = working
+        .commits
+        .iter()
+        .find(|commit| &*commit.subject == "Base")
+        .unwrap();
+    let target = Target::Commit {
+        sha: base.sha.clone(),
+    };
+
+    core.send(UiMsg::OpenReview(project_id, target.clone()));
+
+    let review = review_where(&core, |review| review.target == target).await;
+    assert_eq!(
+        review
+            .files
+            .iter()
+            .map(|file| &*file.new_path)
+            .collect::<Vec<_>>(),
+        [
+            "docs/guide/intro.md",
+            "src/a/x.rs",
+            "src/a/y.rs",
+            "src/b.rs",
+            "big.txt",
+            "logo.png",
+            "README.md",
+        ]
+    );
+    core.shutdown();
+}

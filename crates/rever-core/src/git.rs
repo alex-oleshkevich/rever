@@ -14,7 +14,7 @@ use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
 use rever_model::{
     Branch, Commit, FileDiff, FileKind, FileStatus, FileText, GitCheck, GitJob, GitOutput, Repo,
-    Target, starts_collapsed,
+    Target, starts_collapsed, tree_order,
 };
 use tokio::{
     io::{self, AsyncRead, AsyncReadExt, AsyncWriteExt},
@@ -179,6 +179,19 @@ fn git_command(program: &Path) -> Command {
     command
 }
 
+pub(crate) fn short_name(path: &Path, home_dir: Option<&Path>) -> String {
+    let name: PathBuf = home_dir
+        .and_then(|home| {
+            path.strip_prefix(home.components().collect::<PathBuf>())
+                .ok()
+        })
+        .map_or_else(
+            || path.to_path_buf(),
+            |rest| Path::new("~").join(rest).components().collect(),
+        );
+    name.display().to_string()
+}
+
 fn argv(parts: &[&str]) -> Vec<OsString> {
     parts.iter().map(OsString::from).collect()
 }
@@ -297,10 +310,22 @@ impl Cli {
             .current_dir(cwd)
             .args(["-c", "core.fsmonitor=false"])
             .args(&args);
+        // a broken repository must fail, not show the changes of the one around it
+        if cwd.join(".git").exists()
+            && let Some(parent) = cwd.parent()
+        {
+            command.env("GIT_CEILING_DIRECTORIES", parent);
+        }
         if input.is_some() {
             command.stdin(Stdio::piped());
         }
-        let mut child = command.spawn().map_err(|error| format!("git: {error}"))?;
+        let mut child = command.spawn().map_err(|error| {
+            if !cwd.is_dir() {
+                "The folder doesn't exist".to_string()
+            } else {
+                format!("Couldn't run {}: {error}", self.program.display())
+            }
+        })?;
         let (Some(mut stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
             return Err("git: no output pipes".into());
         };
@@ -347,19 +372,8 @@ impl Cli {
         let status = status?;
         let (branches, base) = refs?;
 
-        let name: PathBuf = home_dir
-            .and_then(|home| {
-                toplevel
-                    .strip_prefix(home.components().collect::<PathBuf>())
-                    .ok()
-            })
-            .map_or_else(
-                || toplevel.clone(),
-                |rest| Path::new("~").join(rest).components().collect(),
-            );
-
         Ok(GitOutput::Repo(Arc::new(Repo {
-            name: name.display().to_string().into(),
+            name: short_name(&toplevel, home_dir).into(),
             path: toplevel.into(),
             head: status.head.map(|name| format!("refs/heads/{name}").into()),
             dirty: status.dirty,
@@ -492,7 +506,7 @@ impl Cli {
         target: &Target,
         options: &LoadOptions<'_>,
     ) -> Result<GitOutput, String> {
-        let (files, commits) = match target {
+        let (mut files, commits) = match target {
             Target::WorkingTree => self.working_tree(repo, options).await?,
             Target::Branch { base, head } => {
                 let symmetric = format!("{base}...{head}");
@@ -506,6 +520,8 @@ impl Cli {
             Target::Commit { sha } => (self.commit_diff(repo, sha, sha, options).await?, None),
             Target::Range { from, to } => (self.commit_diff(repo, from, to, options).await?, None),
         };
+
+        files.sort_by_cached_key(|file| tree_order(&file.new_path));
 
         Ok(GitOutput::Review {
             files: files.into_iter().map(Arc::new).collect(),
@@ -540,7 +556,6 @@ impl Cli {
 
         let mut files = tracked?;
         files.extend(untracked?);
-        files.sort_by(|a, b| a.new_path.cmp(&b.new_path));
         Ok((files, Some(commits?)))
     }
 
@@ -713,11 +728,12 @@ impl Cli {
         };
         let stdout = self.run(repo, args, &[]).await?;
 
-        let paths: Vec<Arc<str>> = stdout
+        let mut paths: Vec<Arc<str>> = stdout
             .split(|&byte| byte == 0)
             .filter(|entry| !entry.is_empty() && !entry.ends_with(b"/"))
             .map(|entry| String::from_utf8_lossy(entry).into())
             .collect();
+        paths.sort_by_cached_key(|path| tree_order(path));
         Ok(GitOutput::Paths(paths.into()))
     }
 

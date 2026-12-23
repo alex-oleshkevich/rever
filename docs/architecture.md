@@ -149,6 +149,10 @@ Settings: `toml_edit` reads and writes `settings.toml`, keeping comments; writes
 
 Layout: `layout.json` in the state directory holds each panel's open state and size, and the window's bounds and maximized state. `Core::start` reads it (a missing or broken file gives the defaults, logged, no notice); `UiMsg::SetLayout` and `UiMsg::SetWindow` write it through `Effect::SaveLayout` with the same atomic replace as settings. The window sends its bounds once, when it closes; at launch, bounds off every display are centered on the primary one.
 
+Projects: `projects.json` in the state directory is an array of paths, the latest opened first. `Core::start` reads it into `Msg::Projects` before it publishes the first `State`; `Effect::SaveProjects` writes it after each project that opened. A broken file or a failed write is only logged.
+
+File order: the core sorts every list of files with the model's `tree_order`; the GUI's trees keep the order they are given.
+
 Logs: `tracing-subscriber` with `tracing-appender`, daily files in the state directory (the data directory on macOS and Windows, where `etcetera` has no state directory), seven kept. A panic hook writes the panic and backtrace through `tracing`.
 
 ## 4. The GUI
@@ -229,7 +233,7 @@ flowchart TD
 
 ### Keys
 
-- gpui `actions!` in the `rever` namespace, with key contexts `Workspace`, `Sidebar`, `Diff`, `Composer`, `Reply`, `Chat`, `Picker`, `Terminal`.
+- gpui `actions!` in the `rever` namespace, with key contexts `Workspace`, `Sidebar`, `History`, `Diff`, `Composer`, `Reply`, `Chat`, `Picker`, `Terminal`.
 - `keymap.toml` sits next to `settings.toml`. Each table is a gpui context predicate (`[Workspace]`, `["Workspace && !Input"]`), each entry a keystroke and a namespaced action (`"ctrl-alt-b" = "rever::ToggleSidebar"`). The core reads it at start and when a window regains focus and publishes it as `State.keymap`; a broken file keeps the previous keys and shows `keymap.toml line N: …`, and an entry that can't bind shows `keymap.toml: unknown action "…"` (or invalid keystroke or context) in the status bar.
 - The GUI binds in this order: gpui-kit's own bindings (captured once after `gpui_kit::init`, since `clear_key_bindings` wipes them), rever's defaults, then the user's entries, so a user entry wins in the same context and `"zed::NoAction"` unbinds a default. User tables bind in table-name order. Every rever binding is a `DEFAULT_KEYMAP` row in `crates/rever/src/keymap.rs`: a `cx.bind_keys` elsewhere is wiped by the next re-bind, so later epics add their keys there.
 - The component's own `Diff` context keeps its scrolling and copy keys; rever adds `j k n p N P ] [ c s v u` on top. `?` lives in `Workspace && !Input`, so it works before a diff exists.
@@ -298,6 +302,7 @@ flowchart TD
 10. **The remote agent's start script must end in `exec`.** POSIX `sh -s` stops reading stdin after the line it runs, so everything after the `exec` line belongs to the agent. Any output the script prints before `exec` corrupts the ACP stream.
 11. **GitHub's REST review endpoint rejects replies and file-level comments with 422.** Submit through GraphQL (PLAN §6). A REST reply needs the thread's root comment id.
 12. **Grammar licenses.** Every grammar crate and highlight query goes through `cargo deny` or the asset manifest. Fifteen grammar crates ship no license text and need a `clarify` entry for `cargo about`. nvim-treesitter queries use Neovim-only predicates; check each before copying.
+13. **A change made in a focus listener isn't drawn.** gpui runs `on_focus`, `on_blur`, `on_focus_in` and `on_focus_out` at the end of `Window::draw`, where `cx.notify` marks the view but asks for no frame: the change shows only after the next input. Make it in `cx.defer_in`. A test helper that draws a frame itself hides the fault, so such a test sends the key with `simulate_keystrokes` and draws nothing.
 
 ## 9. Decisions
 

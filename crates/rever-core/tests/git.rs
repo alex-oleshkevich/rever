@@ -241,6 +241,7 @@ async fn retry_finds_new_git() {
 // AND fresh.txt has old_path new.txt
 // AND no path starts with nested
 // AND the commit subjects are "Change every kind", "Rename and chmod", "Base"
+// Superseded 2026-12-23 (E26, Changed): the new_paths are notes/todo.txt, fresh.txt, renamed.txt, with statuses Added, Renamed, Modified
 #[tokio::test]
 async fn opens_fixture_with_uncommitted_changes() {
     let fixture = repo_with_changes();
@@ -277,7 +278,7 @@ async fn opens_fixture_with_uncommitted_changes() {
     assert_eq!(review.load, Load::Ready);
     assert_eq!(
         new_paths(&review),
-        ["fresh.txt", "notes/todo.txt", "renamed.txt"]
+        ["notes/todo.txt", "fresh.txt", "renamed.txt"]
     );
     assert_eq!(
         review
@@ -285,7 +286,7 @@ async fn opens_fixture_with_uncommitted_changes() {
             .iter()
             .map(|file| file.status)
             .collect::<Vec<_>>(),
-        [FileStatus::Renamed, FileStatus::Added, FileStatus::Modified]
+        [FileStatus::Added, FileStatus::Renamed, FileStatus::Modified]
     );
     assert_eq!(&*file(&review, "fresh.txt").old_path, "new.txt");
     assert!(

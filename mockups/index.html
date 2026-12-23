@@ -116,6 +116,8 @@ main.work { display: flex; min-height: 0; }
 .node .check { color: var(--faint); }
 .commit { display: flex; align-items: center; gap: 10px; height: 30px; padding: 0 12px; white-space: nowrap; }
 .commit:hover { background: var(--hover); }
+.keyed .node.active { background: transparent; }
+.node.hl, .keyed .node.active.hl, .commit.hl { background: var(--accent-soft); }
 .commit input { margin: 0; accent-color: var(--accent); cursor: default; }
 .commit .subject { overflow: hidden; text-overflow: ellipsis; flex: 1; }
 .commit .sha { font: 12px var(--mono); color: var(--faint); }
@@ -282,7 +284,6 @@ footer .tb { height: 20px; }
 .opt { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; height: 26px; padding: 0 6px; border: 0; border-radius: 5px; background: transparent; white-space: nowrap; }
 .opt:hover { background: var(--hover); }
 .opt.hl { background: var(--hover); }
-.opt.static:hover { background: transparent; }
 .palette .group { padding: 12px 10px 4px; color: var(--muted); font-size: 12px; }
 .opt .k.kb { font-family: var(--mono); }
 .field.sel { display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; }
@@ -504,7 +505,7 @@ const KEYS = [
   ["Comment box", [["Add to review", "Ctrl-Enter"], ["Comment now", "Ctrl-Shift-Enter"], ["Cancel", "Esc"]]],
   ["Reply field", [["Reply now", "Enter"], ["Add the reply to your review", "Ctrl-Enter"]]],
   ["Terminal", [["Copy", "Ctrl-Shift-C"], ["Paste", "Ctrl-Shift-V"], ["Clear", "Ctrl-L"], ["Every other key goes to the shell", ""]]],
-  ["App", [["Command palette", "Ctrl-Shift-P"], ["Refresh the review", "Ctrl-Shift-R"], ["Files panel", "Ctrl-B"], ["Assistant panel", "Ctrl-R"], ["Terminal panel", "Ctrl-`"], ["Zen mode", "Ctrl-K Z"], ["New terminal", "Ctrl-Shift-`"], ["Settings", "Ctrl-,"], ["Keyboard shortcuts", "?"]]],
+  ["App", [["Command palette", "Ctrl-Shift-P"], ["Refresh the review", "Ctrl-Shift-R"], ["Files panel", "Ctrl-B"], ["Focus files panel", "Ctrl-Shift-E"], ["Assistant panel", "Ctrl-R"], ["Terminal panel", "Ctrl-`"], ["Zen mode", "Ctrl-K Z"], ["New terminal", "Ctrl-Shift-`"], ["Settings", "Ctrl-,"], ["Keyboard shortcuts", "?"]]],
 ];
 
 const L = (s) => s.split("\n").map((l) => (l ? [l[0], l.slice(1)] : [" ", ""]));
@@ -629,7 +630,12 @@ const FILES = [
   { path: "scripts/release.sh", status: "M", kind: "Mode", tag: "mode", from: "100644", to: "100755", hunks: [] },
   { path: "vendor/idp-sdk", status: "M", kind: "Submodule", tag: "submodule", from: "1c4d2e9", to: "8a03b6f", hunks: [] },
 ];
-FILES[3].hunks[0].lines.splice(2, 0, ["+", ""], ["+", `const FIXTURE_JWT: &str = "${"eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3QifQ.".repeat(60)}";`]);
+// the core's tree_order: folders before files, names without case
+const orderKey = (path) => path.split("/").map((name, i, all) => (i === all.length - 1 ? "1" : "0") + name.toLowerCase()).join("/");
+FILES.sort((a, b) => orderKey(a.path) < orderKey(b.path) ? -1 : 1);
+const at = (path) => FILES.findIndex((f) => f.path === path);
+const REFRESH = at("src/auth/refresh.rs");
+FILES[at("tests/auth_refresh.rs")].hunks[0].lines.splice(2, 0, ["+", ""], ["+", `const FIXTURE_JWT: &str = "${"eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3QifQ.".repeat(60)}";`]);
 const OVERVIEW = {
   title: "Fix token refresh race",
   author: "devbot",
@@ -642,7 +648,7 @@ const OVERVIEW = {
   state: null,
 };
 const THREADS = [
-  { id: "t1", file: 0, hunk: 1, idx: 11, msgs: [
+  { id: "t1", file: REFRESH, hunk: 1, idx: 11, msgs: [
     { who: "Dan Hale", body: "Should SKEW come from config? Other IdPs allow more clock drift than 30 seconds." },
     { who: "devbot", body: "I kept it fixed to match the current IdP. I can move it to config when a second provider is added." },
     { who: "You", body: "Fine as a constant for now. Put a note next to SKEW so it's easy to find later." },
@@ -684,10 +690,10 @@ const SOURCES = {
 const S = {
   project: PROJECTS[0], target: MRS[0], mode: "unified", ws: false, tree: true, tab: "changes",
   left: true, right: true, term: true, status: true, zen: false, theme: "dark", preview: null, openDirs: new Set(["src", "src/auth", "src/http", "tests", "docs"]),
-  viewed: new Set([1]), collapsed: new Set([1, 4, ...FILES.flatMap((f, i) => f.generated ? [i] : [])]), expanded: new Set(), resolved: new Set(),
-  drafts: [{ id: 1, file: 0, hunk: 1, start: 13, end: 13, body: "Holding the lock across the network call blocks every caller for up to REFRESH_TIMEOUT if the IdP is slow. Is that intended?", sugg: null },
+  viewed: new Set([at("src/auth/token.rs")]), collapsed: new Set([at("src/auth/token.rs"), ...FILES.flatMap((f, i) => f.generated ? [i] : [])]), expanded: new Set(), resolved: new Set(),
+  drafts: [{ id: 1, file: REFRESH, hunk: 1, start: 13, end: 13, body: "Holding the lock across the network call blocks every caller for up to REFRESH_TIMEOUT if the IdP is slow. Is that intended?", sugg: null },
     { id: 2, file: null, outdated: "src/http/client.rs:41", body: "Stop retrying once the timeout is spent, not after five attempts.", sugg: null }],
-  nextDraft: 3, pushes: new Set(), hideRebase: true, hideViewed: false, summary: "", verdict: "Commented", composer: null, sel: null, cursor: { file: 0, hunk: 1, idx: 11 },
+  nextDraft: 3, pushes: new Set(), hideRebase: true, hideViewed: false, summary: "", verdict: "Commented", composer: null, sel: null, cursor: { file: REFRESH, hunk: 1, idx: 11 }, side: null,
   active: -1, chips: [], agent: AGENTS[0], busy: false, notices: [], load: null, exp: null, pv: null, failNext: false, offline: false, exited: false, empty: null,
   chgClosed: new Set(), sw: { scope: "user", page: "agent:claude", q: "", x: null, y: null },
   cfg: { user: { theme: "dark", uiSize: 14, codeSize: 13, statusBar: true, shell: "", shellArgs: "", mode: "unified", ws: false, context: 3, generated: true, singleKeys: true, agent: "claude" }, project: {} },
@@ -1027,7 +1033,8 @@ function emptyState() {
   $("diff").innerHTML = `<div class="empty"><div class="box"><span>${text}</span>${acts.map((a, i) => `<button class="tb" data-empty="${i}">${a[0]}</button>`).join("")}</div></div>`;
   $("diff").querySelectorAll("[data-empty]").forEach((b) => b.onclick = acts[+b.dataset.empty][1]);
 }
-function openFolder() { S.empty = null; S.project = PROJECTS.find((p) => p.id === "rever"); S.target = BRANCHES[1]; S.active = 0; renderAll(); say("Opened ~/projects/rever"); }
+function useProject(id) { S.project = PROJECTS.find((p) => p.id === id); PROJECTS.sort((a, b) => (b === S.project) - (a === S.project)); }
+function openFolder() { S.empty = null; useProject("rever"); S.target = BRANCHES[1]; S.active = 0; renderAll(); say("Opened ~/projects/rever"); }
 function codeCut(fi, hi, x, lang, w) {
   return code(x.t, lang, w);
 }
@@ -1487,7 +1494,7 @@ $("projectPicker").onclick = (e) => popup(e.currentTarget,
   (p) => {
     filterList(p);
     p.querySelectorAll("[data-p]").forEach((b) => b.onclick = () => {
-      S.project = PROJECTS.find((x) => x.id === b.dataset.p); S.empty = null;
+      useProject(b.dataset.p); S.empty = null;
       S.target = S.project.forge ? MRS[0] : BRANCHES[1]; S.composer = null; S.active = isMr() ? -1 : 0;
       resetCommits(); closePop(); renderAll();
     });
@@ -1591,6 +1598,7 @@ $("submitBtn").onclick = (e) => {
 
 const ACTIONS = () => [
   ["Toggle files panel", "Ctrl-B", () => togglePanel("left")],
+  ["Focus files panel", "Ctrl-Shift-E", focusSide],
   ["Toggle assistant panel", "Ctrl-R", () => togglePanel("right")],
   ["Toggle status bar", "", () => { S.status = !S.status; applyPanels(); }],
   ["Toggle terminal panel", "Ctrl-`", showTerm],
@@ -1604,12 +1612,14 @@ const ACTIONS = () => [
   ["Keyboard shortcuts", "?", () => setTimeout(() => openPalette("keys"))],
   ["Collapse all files", "", () => { diffFiles().forEach((i) => S.collapsed.add(i)); renderDiff(); }],
   ["Expand all files", "", () => { S.collapsed.clear(); renderDiff(); }],
-  ["Mark file as viewed and go to next", "v", viewAndNext],
+  ["Mark viewed and go to next", "v", viewAndNext],
   ["Show files as tree or list", "", () => { S.tree = !S.tree; renderLeft(); }],
   ["New assistant conversation", "", newChat],
   ["Refresh the review", "Ctrl-Shift-R", refreshReview],
   ["Open log", "", () => say("Opened ~/.local/state/rever/rever.2026-12-07.log")],
   [isMr() ? "Submit review" : "Export review", "", () => $("submitBtn").click()],
+  ...(S.empty === "first" ? [] : [["Go to file", "Ctrl-P", () => setTimeout(() => openPalette("files"))], ["Switch review…", "", () => setTimeout(() => $("targetPicker").click())]]),
+  ["Switch project…", "", () => setTimeout(() => $("projectPicker").click())],
   ["Open folder…", "", openFolder],
   ["Toggle theme", "", () => setTheme(S.theme === "dark" ? "light" : "dark")],
   ["Open settings", "Ctrl-,", () => openSettings()],
@@ -1618,7 +1628,7 @@ const ACTIONS = () => [
   [S.offline ? "Mockup: go online" : "Mockup: go offline", "", toggleOffline],
   ["Mockup: token rejected", "", () => notify({ key: "auth", err: true, text: `${host()} rejected the token`, tip: "Open Accounts", act: () => { clearNotice("auth"); openSettings({ scope: "user", page: "accounts" }); } })],
   ["Mockup: rate limited", "", rateLimited],
-  ["Mockup: GitHub pending review", "", () => notify({ key: "pending", text: "A pending review on GitHub has 2 comments", act: (e) => menu(e, [["Include its comments", "", () => { clearNotice("pending"); S.drafts.push({ id: S.nextDraft++, file: 0, hunk: 0, start: 4, end: 4, body: "Is tokio already a direct dependency?", sugg: null }, { id: S.nextDraft++, file: null, general: true, body: "Looks good once the timeout is configurable.", sugg: null }); renderDiff(); renderTitle(); }], ["Discard it", "", () => clearNotice("pending")]]) })],
+  ["Mockup: GitHub pending review", "", () => notify({ key: "pending", text: "A pending review on GitHub has 2 comments", act: (e) => menu(e, [["Include its comments", "", () => { clearNotice("pending"); S.drafts.push({ id: S.nextDraft++, file: REFRESH, hunk: 0, start: 4, end: 4, body: "Is tokio already a direct dependency?", sugg: null }, { id: S.nextDraft++, file: null, general: true, body: "Looks good once the timeout is configurable.", sugg: null }); renderDiff(); renderTitle(); }], ["Discard it", "", () => clearNotice("pending")]]) })],
   ["Mockup: ssh host key unknown", "", () => notify({ key: "hostkey", err: true, text: "devbox: unknown host key", tip: "Connect once with ssh devbox in a terminal to trust the host key", act: () => { clearNotice("hostkey"); newTerm(); curTerm().input = "ssh devbox"; renderTerm(); } })],
   ["Mockup: review loading", "", loadReview],
   ["Mockup: review fails to load", "", () => { S.load = "failed"; renderDiff(); }],
@@ -1627,7 +1637,7 @@ const ACTIONS = () => [
   ["Mockup: agent asks to run a command", "", agentAsks],
   ["Mockup: git missing", "", () => { $("blocker").hidden = false; $("retryGit").focus(); }],
   ["Mockup: first launch", "", () => { S.empty = "first"; S.term = false; S.right = false; applyPanels(); renderTitle(); renderDiff(); }],
-  ["Mockup: no uncommitted changes", "", () => { S.project = PROJECTS.find((p) => p.id === "rever"); S.target = BRANCHES[0]; S.empty = "clean"; resetCommits(); renderAll(); }],
+  ["Mockup: no uncommitted changes", "", () => { useProject("rever"); S.target = BRANCHES[0]; S.empty = "clean"; resetCommits(); renderAll(); }],
   ["Mockup: explorer fails to list files", "", () => showExplorer("failed")],
   ["Mockup: explorer loading", "", () => showExplorer("loading")],
   ["Mockup: file loading", "", () => showFile("loading")],
@@ -1636,11 +1646,19 @@ const ACTIONS = () => [
   ["Mockup: file fails to read", "", () => showFile("failed")],
   [OVERVIEW.state ? "Mockup: MR open again" : "Mockup: MR merged", "", () => { OVERVIEW.state = OVERVIEW.state ? null : "Merged"; if (OVERVIEW.state) S.verdict = "Commented"; renderDiff(); }],
 ];
+const KEY_ACTIONS = {
+  "Next or previous line": () => moveLine(1), "Next or previous change": () => moveChange(1), "Next or previous thread": () => moveThread(1), "Next or previous file": () => moveFile(1),
+  "Go to file": () => setTimeout(() => openPalette("files")), "Open in editor": openEditor, "Comment": () => { const c = cursorRange(); if (c) openComposer(c.file, c.hunk, c.a, c.b); },
+  "Suggest change": () => { const c = cursorRange(); if (c) { openComposer(c.file, c.hunk, c.a, c.b); suggest(); } }, "Ask the assistant about the selection": () => S.sel && askAbout(S.sel.file, S.sel.hunk, S.sel.a, S.sel.b),
+  "Mark viewed and go to next": viewAndNext, "Unified or split": () => setMode(effMode() === "split" ? "unified" : "split", true),
+  "Command palette": () => setTimeout(() => openPalette("actions")), "Refresh the review": refreshReview, "Files panel": () => togglePanel("left"), "Focus files panel": focusSide,
+  "Assistant panel": () => togglePanel("right"), "Terminal panel": showTerm, "Zen mode": toggleZen, "New terminal": newTerm, "Settings": () => openSettings(), "Keyboard shortcuts": () => setTimeout(() => openPalette("keys")),
+};
 let palItems = [], palHl = 0, palMode = "";
 function openPalette(mode) {
   palMode = mode;
   palItems = mode === "files" ? visible().map((i) => [FILES[i].path, "", () => jump(i)])
-    : mode === "keys" ? KEYS.flatMap(([g, ks]) => ks.map(([l, k]) => [l, k, null, g]))
+    : mode === "keys" ? KEYS.flatMap(([g, ks]) => ks.map(([l, k]) => [l, k, KEY_ACTIONS[l], g]))
     : mode === "threads" ? THREADS.filter((t) => isMr() && !S.resolved.has(t.id)).map((t) => [t.msgs[0]?.body ?? "", t.hunk == null ? FILES[t.file].path : `${FILES[t.file].path}:${lineNo(t.file, t.hunk, t.idx)}`, () => goLine(t.file, t.hunk, t.idx)])
         .concat(S.drafts.map((d) => [d.body, draftLoc(d), () => d.outdated ? say("Outdated: post it as a general comment or delete it from Submit") : goToDraft(d)]))
     : ACTIONS();
@@ -1651,11 +1669,13 @@ function shownPal() { const q = $("palIn").value.toLowerCase(); return palItems.
 function drawPalette() {
   const s = shownPal(); palHl = Math.min(palHl, Math.max(0, s.length - 1));
   const none = s.length ? "" : `<div class="left-empty">No matches</div>`;
-  $("palFoot").hidden = palMode === "keys" || !s.length;
-  $("palFootAct").textContent = palMode === "actions" ? "Run" : "Open";
-  if (palMode === "keys") return void ($("palList").innerHTML = none + s.map(([l, k, , g], i) => `${g !== s[i - 1]?.[3] ? `<div class="group">${esc(g)}</div>` : ""}<div class="opt static"><span class="title">${esc(l)}</span><span class="k kb">${esc(k)}</span></div>`).join(""));
+  const keys = palMode === "keys";
+  $("palFoot").hidden = !s.length;
+  $("palFootAct").textContent = keys || palMode === "actions" ? "Run" : "Open";
   const title = (l) => palMode === "files" ? `<span class="title">${esc(l.split("/").pop())}</span><span class="folder">${esc(l.split("/").slice(0, -1).join("/"))}</span>` : `<span class="title">${esc(l)}</span>`;
-  $("palList").innerHTML = none + s.map(([l, k], i) => `<button class="opt ${i === palHl ? "hl" : ""}" data-i="${i}">${title(l)}${k ? `<span class="k">${esc(k)}</span>` : ""}</button>`).join("");
+  const group = (g, i) => keys && g !== s[i - 1]?.[3] ? `<div class="group">${esc(g)}</div>` : "";
+  $("palList").innerHTML = none + s.map(([l, k, , g], i) => `${group(g, i)}<button class="opt ${i === palHl ? "hl" : ""}" data-i="${i}" ${palMode === "files" ? `title="${esc(l)}"` : ""}>${title(l)}${k ? `<span class="k ${keys ? "kb" : ""}">${esc(k)}</span>` : ""}</button>`).join("");
+  $("palList").querySelector(".hl")?.scrollIntoView({ block: "nearest" });
   $("palList").querySelectorAll("[data-i]").forEach((b) => b.onclick = () => runPal(s[+b.dataset.i]));
 }
 function runPal(it) { $("palette").hidden = true; it?.[2]?.(); }
@@ -1849,15 +1869,37 @@ document.addEventListener("mousedown", (e) => {
   document.addEventListener("mouseup", () => document.removeEventListener("mousemove", move), { once: true });
 });
 
+const sideRows = () => [...$("leftBody").querySelectorAll(".node, .commit")];
+function drawSide() {
+  $("leftBody").classList.toggle("keyed", S.side != null);
+  sideRows().forEach((row, i) => { row.classList.toggle("hl", i === S.side); if (i === S.side) row.scrollIntoView({ block: "nearest" }); });
+}
+function focusSide() {
+  if (S.side != null) { S.side = null; return drawSide(); }
+  if (S.zen) toggleZen();
+  if (!S.left) togglePanel("left");
+  S.side = Math.max(0, sideRows().findIndex((row) => row.matches(".active"))); drawSide();
+}
+function moveSide(dir) { const n = sideRows().length; if (n) { S.side = (S.side + dir + n) % n; drawSide(); } }
+new MutationObserver(drawSide).observe($("leftBody"), { childList: true });
+document.addEventListener("mousedown", (e) => { const i = sideRows().indexOf(e.target.closest(".node, .commit")); S.side = i < 0 ? null : i; drawSide(); });
+const cursorRange = () => S.sel || (S.cursor?.idx >= 0 && { file: S.cursor.file, hunk: S.cursor.hunk, a: S.cursor.idx, b: S.cursor.idx });
+function openEditor() {
+  if (!S.cursor) return;
+  const { file, hunk } = S.sel || S.cursor, idx = S.sel ? Math.min(S.sel.a, S.sel.b) : S.cursor.idx;
+  say(`Opening ${FILES[file].path}:${idx < 0 ? 1 : lineNo(file, hunk, idx)}`);
+}
+
 let chord = null;
 document.addEventListener("keydown", (e) => {
-  const mod = e.ctrlKey || e.metaKey, typing = e.target.matches("input, textarea, select"), k = e.key;
+  const mod = e.ctrlKey || e.metaKey, typing = e.target.matches("input:not([type=checkbox]), textarea, select"), k = e.key;
   if (k === "Escape") {
     if (pop) return closePop();
     if (!$("palette").hidden) return void ($("palette").hidden = true);
     if (e.target.closest("#swin")) return closeSettings();
     if (S.composer) return cancelComposer();
     if (S.preview) return closePreview();
+    if (S.side != null) return focusSide();
     if (S.sel) { S.sel = null; renderDiff(); renderChips(); }
     return;
   }
@@ -1871,11 +1913,15 @@ document.addEventListener("keydown", (e) => {
   if (mod && k.toLowerCase() === "b") { e.preventDefault(); return togglePanel("left"); }
   if (mod && k.toLowerCase() === "r") { e.preventDefault(); return togglePanel("right"); }
   if (mod && k === ",") { e.preventDefault(); return openSettings(); }
-  if (mod && k.toLowerCase() === "o" && S.cursor && !typing) { e.preventDefault(); const { file, hunk } = S.sel || S.cursor, idx = S.sel ? Math.min(S.sel.a, S.sel.b) : S.cursor.idx; return say(`Opening ${FILES[file].path}:${idx < 0 ? 1 : lineNo(file, hunk, idx)}`); }
+  if (mod && k.toLowerCase() === "o" && !typing) { e.preventDefault(); return openEditor(); }
+  if (mod && e.shiftKey && k.toLowerCase() === "e") { e.preventDefault(); return focusSide(); }
   if (mod && k === "Enter" && S.sel && !typing) { e.preventDefault(); return askAbout(S.sel.file, S.sel.hunk, S.sel.a, S.sel.b); }
-  if (typing || mod || !$("palette").hidden || e.target.closest("#swin") || pop || !eff("singleKeys")) return;
-  const at = S.sel || (S.cursor?.idx >= 0 && { file: S.cursor.file, hunk: S.cursor.hunk, a: S.cursor.idx, b: S.cursor.idx });
-  if (k === "j") moveLine(1); else if (k === "k") moveLine(-1);
+  if (typing || mod || !$("palette").hidden || e.target.closest("#swin") || pop) return;
+  const at = cursorRange(), row = S.side == null ? null : sideRows()[S.side];
+  if (row && k === "ArrowDown") moveSide(1); else if (row && k === "ArrowUp") moveSide(-1);
+  else if (row && k === "Enter" && row.matches(".node")) row.click(); else if (row && k === " " && row.matches(".commit")) row.querySelector("input").click();
+  else if (!eff("singleKeys")) return;
+  else if (k === "j") moveLine(1); else if (k === "k") moveLine(-1);
   else if (k === "n") moveChange(1); else if (k === "p") moveChange(-1);
   else if (k === "N") moveThread(1); else if (k === "P") moveThread(-1);
   else if (k === "?") openPalette("keys");

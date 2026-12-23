@@ -1,20 +1,23 @@
-use gpui_kit::component::Disableable as _;
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
 use gpui_kit::component::diff::DiffMode;
 use std::sync::Arc;
 
-use gpui_kit::{Action, App, Entity, SharedString, Window};
+use gpui_kit::{
+    Action, App, Entity, InteractiveElement as _, SharedString, StatefulInteractiveElement as _,
+    Window,
+};
 use rever_ui::{file_row, key_text, option_row, palette, palette_footer, shortcut_row};
 
 use crate::review_pane::{
     NextChange, NextFile, NextLine, OpenInEditor, PreviousChange, PreviousFile, PreviousLine,
 };
 use crate::settings::OpenSettings;
-use crate::targets::display_text;
+use crate::targets::{display_text, text_tooltip};
 use crate::workspace::{
-    GoToFile, MarkViewedAndNext, OpenCommandPalette, OpenFolder, ShowKeyboardShortcuts,
-    ToggleAssistant, ToggleDiffMode, ToggleFileTree, ToggleSidebar, ToggleTerminal, ToggleTheme,
-    ToggleViewedHidden, ToggleWhitespace, ToggleZen,
+    FocusSidebar, GoToFile, MarkViewedAndNext, OpenCommandPalette, OpenFolder,
+    ShowKeyboardShortcuts, SwitchProject, SwitchReview, ToggleAssistant, ToggleDiffMode,
+    ToggleFileTree, ToggleSidebar, ToggleTerminal, ToggleTheme, ToggleViewedHidden,
+    ToggleWhitespace, ToggleZen,
 };
 
 type KeyPair = (&'static str, Box<dyn Action>, Box<dyn Action>);
@@ -67,18 +70,18 @@ pub fn view(
                 };
                 command_item(label, Box::new(ToggleViewedHidden))
             });
-            let mark_viewed = mode.map(|_| {
-                command_item(
-                    "Mark file as viewed and go to next",
-                    Box::new(MarkViewedAndNext),
-                )
-            });
+            let mark_viewed = mode
+                .map(|_| command_item("Mark viewed and go to next", Box::new(MarkViewedAndNext)));
             let file_tree = whitespace
                 .map(|_| command_item("Show files as tree or list", Box::new(ToggleFileTree)));
+            let go_to_file = whitespace.map(|_| command_item("Go to file", Box::new(GoToFile)));
+            let switch_review =
+                whitespace.map(|_| command_item("Switch review…", Box::new(SwitchReview)));
 
             let command = command.placeholder("Search commands").items(
                 [
                     command_item("Toggle files panel", Box::new(ToggleSidebar)),
+                    command_item("Focus files panel", Box::new(FocusSidebar)),
                     command_item("Toggle assistant panel", Box::new(ToggleAssistant)),
                     command_item("Toggle terminal panel", Box::new(ToggleTerminal)),
                     command_item("Toggle zen mode", Box::new(ToggleZen)),
@@ -93,7 +96,10 @@ pub fn view(
                 )])
                 .chain(mark_viewed)
                 .chain(file_tree)
+                .chain(go_to_file)
+                .chain(switch_review)
                 .chain([
+                    command_item("Switch project…", Box::new(SwitchProject)),
                     command_item("Open folder…", Box::new(OpenFolder)),
                     command_item("Toggle theme", Box::new(ToggleTheme)),
                     command_item("Open settings", Box::new(OpenSettings)),
@@ -109,16 +115,20 @@ pub fn view(
                         Some((folder, name)) => (Some(display_text(folder)), display_text(name)),
                         None => (None, display_text(path)),
                     };
-                    CommandItem::new()
-                        .label(display_text(path))
-                        .child(move |_, cx| file_row(name.clone(), folder.clone(), cx))
+                    let full = display_text(path);
+                    CommandItem::new().label(full.clone()).child(move |_, cx| {
+                        file_row(name.clone(), folder.clone(), cx)
+                            .id("file-tip")
+                            .tooltip(text_tooltip(full.clone()))
+                    })
                 }));
             palette_footer(command, "Open")
         }
         Overlay::Shortcuts(_) => {
-            let rows: [(&'static str, Box<dyn Action>); 7] = [
+            let rows: [(&'static str, Box<dyn Action>); 8] = [
                 ("Command palette", Box::new(OpenCommandPalette)),
                 ("Files panel", Box::new(ToggleSidebar)),
+                ("Focus files panel", Box::new(FocusSidebar)),
                 ("Assistant panel", Box::new(ToggleAssistant)),
                 ("Terminal panel", Box::new(ToggleTerminal)),
                 ("Zen mode", Box::new(ToggleZen)),
@@ -165,11 +175,12 @@ pub fn view(
                 },
             );
 
-            command.group(
+            let command = command.group(
                 CommandGroup::new()
                     .label("App")
                     .items(shortcut_items(rows, cx)),
-            )
+            );
+            palette_footer(command, "Run")
         }
     }
 }
@@ -195,7 +206,7 @@ fn shortcut_items(
     rows.into_iter()
         .filter_map(|(label, action)| {
             let keys = key_text(action.as_ref(), cx)?;
-            Some(shortcut_item(label, keys))
+            Some(shortcut_item(label, keys, action))
         })
         .collect()
 }
@@ -203,16 +214,19 @@ fn shortcut_items(
 fn pair_items(rows: impl IntoIterator<Item = KeyPair>, cx: &App) -> Vec<CommandItem> {
     rows.into_iter()
         .filter_map(|(label, next, previous)| {
-            let next = key_text(next.as_ref(), cx)?;
-            let previous = key_text(previous.as_ref(), cx)?;
-            Some(shortcut_item(label, format!("{next} / {previous}").into()))
+            let keys = format!(
+                "{} / {}",
+                key_text(next.as_ref(), cx)?,
+                key_text(previous.as_ref(), cx)?
+            );
+            Some(shortcut_item(label, keys.into(), next))
         })
         .collect()
 }
 
-fn shortcut_item(label: &'static str, keys: SharedString) -> CommandItem {
+fn shortcut_item(label: &'static str, keys: SharedString, action: Box<dyn Action>) -> CommandItem {
     CommandItem::new()
         .label(label)
-        .disabled(true)
+        .action(action)
         .child(move |_, cx| shortcut_row(label, keys.clone(), cx))
 }

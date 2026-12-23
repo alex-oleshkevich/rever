@@ -7,7 +7,7 @@ use rever::{
     logs, targets,
     workspace::{Workspace, apply_settings, bind_keys, bounds_from_layout},
 };
-use rever_core::{Core, CoreConfig, Source, StartError, UiMsg};
+use rever_core::{Core, CoreConfig, StartError, UiMsg};
 use rever_ui::Metrics;
 use tracing::{error, info};
 
@@ -47,8 +47,9 @@ fn main() -> Result<ExitCode> {
         }
     };
 
-    if let Some(path) = targets::folder_argument(std::env::args_os().nth(1)) {
-        core.send(UiMsg::OpenProject(Source::Local { path }));
+    let source = targets::start_source(std::env::args_os().nth(1), &core.state().borrow());
+    if let Some(source) = source {
+        core.send(UiMsg::OpenProject(source));
     }
 
     gpui_kit::application()

@@ -130,11 +130,20 @@ impl Core {
         let layout_path = config.state_dir.join("layout.json");
         let project_settings_path = config.state_dir.join("project-settings.json");
         let keymap_path = config.config_dir.join("keymap.toml");
+        let projects_path = config.state_dir.join("projects.json");
         let mut state = State::default();
         let _ = update(&mut state, Msg::Settings(settings::load(&settings_path)));
         let _ = update(&mut state, Msg::Keymap(keymap::load(&keymap_path)));
         state.layout = store::load_layout(&layout_path);
         state.project_settings = Arc::new(store::load_project_settings(&project_settings_path));
+        let remembered = store::load_projects(&projects_path)
+            .into_iter()
+            .map(|path| {
+                let name = git::short_name(&path, config.home_dir.as_deref()).into();
+                (Source::Local { path }, name)
+            })
+            .collect();
+        let _ = update(&mut state, Msg::Projects(remembered));
 
         let runtime = Builder::new_multi_thread()
             .worker_threads(WORKER_THREADS)
@@ -154,6 +163,7 @@ impl Core {
             layout_path,
             keymap_path,
             project_settings_path,
+            projects_path,
             reviews_dir: config.state_dir.join("reviews"),
             search_path,
             visual: config.visual,

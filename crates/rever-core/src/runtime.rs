@@ -19,6 +19,7 @@ pub(crate) struct Paths {
     pub(crate) layout_path: PathBuf,
     pub(crate) keymap_path: PathBuf,
     pub(crate) project_settings_path: PathBuf,
+    pub(crate) projects_path: PathBuf,
     pub(crate) reviews_dir: PathBuf,
     pub(crate) search_path: Option<OsString>,
     pub(crate) visual: Option<OsString>,
@@ -116,6 +117,14 @@ async fn effects_task(
                 let path = paths.layout_path.clone();
                 blocking(move || {
                     store::save_layout(&path, layout);
+                    None
+                })
+                .await
+            }
+            Effect::SaveProjects(projects) => {
+                let path = paths.projects_path.clone();
+                blocking(move || {
+                    store::save_projects(&path, &projects);
                     None
                 })
                 .await

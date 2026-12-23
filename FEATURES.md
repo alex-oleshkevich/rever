@@ -7,7 +7,7 @@
 | ✅ | done |
 | ❌ | cancelled |
 
-Epics are listed in build order. Each delivers one usable piece and needs only the epics listed under **Needs**, all of which come earlier. Size is a rough guide: S is days, M about a week, L two to three weeks, XL a month or more. Design lives in [PLAN.md](PLAN.md), [docs/architecture.md](docs/architecture.md) and [mockups/index.html](mockups/index.html); PLAN §11 groups the epics into milestones. No code exists yet.
+Epics are listed in build order. Each delivers one usable piece and needs only the epics listed under **Needs**, all of which come earlier. Size is a rough guide: S is days, M about a week, L two to three weeks, XL a month or more. Design lives in [PLAN.md](PLAN.md), [docs/architecture.md](docs/architecture.md) and [mockups/index.html](mockups/index.html); PLAN §11 groups the epics into milestones.
 
 ## E0. gpui spike, go/no-go (L)
 
@@ -132,6 +132,16 @@ Move through a review without the mouse, and jump to the code. Needs: E6.
 - ✅ `j` `k` lines, `n` `p` changes, `]` `[` files, across hunk and file boundaries
 - ✅ Visible cursor line
 - ✅ Open in editor (`Ctrl-O`, right-click): `$VISUAL` or Zed at the current file and line, `$EDITOR` split with `shlex`, for local sources
+
+## E26. Daily use (S)
+
+Come back to your work, and reach everything from the keyboard. Needs: E9, E10.
+
+- ✅ Projects are remembered, the latest opened first, one per repository; `rever` without a folder opens the last one
+- ✅ `Ctrl-Shift-E` focuses the sidebar and returns; History from the keyboard: arrows, `Space` checks a commit
+- ✅ Palette rows Go to file, Switch project, Switch review; the shortcut list runs its rows
+- ✅ One file order in Changes, the diff and Go to file: folders before files
+- ✅ A missing folder, a git that can't run and a broken repository inside another one each say so
 
 ## E11. Local drafts and export (M)
 

@@ -1,9 +1,9 @@
 use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, Window,
+    AppContext as _, Context, Entity, EventEmitter, Focusable as _, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
     base::{TestTextExt as _, actions::Confirm},
     component::{
         Icon, IconName,
@@ -49,6 +49,7 @@ pub struct ExplorerView {
     review: Option<Arc<Review>>,
     changed: Rc<HashMap<Arc<str>, FileStatus>>,
     active: Option<SharedString>,
+    _focus_out: Subscription,
 }
 
 impl EventEmitter<SidebarEvent> for ExplorerView {}
@@ -61,9 +62,30 @@ fn ready(listing: &Listing) -> Option<&Arc<[Arc<str>]>> {
 }
 
 impl ExplorerView {
-    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let tree = cx.new(|cx| TreeState::new(cx));
+        // a deactivated window blurs too, and the place in the tree has to survive that
+        let focus_out = cx.on_focus_out(
+            &tree.focus_handle(cx),
+            window,
+            |this: &mut Self, _, window, cx| {
+                let highlighted = this
+                    .tree
+                    .read(cx)
+                    .selected_item()
+                    .map(|item| item.id.clone());
+                // a jump blurs while the file it closes is still open in the state
+                let jumped = highlighted.is_some() && highlighted == this.active;
+                if window.is_window_active() && !jumped {
+                    // a change made while the focus moves asks for no new frame
+                    cx.defer_in(window, |this, _, cx| this.select_open(cx));
+                }
+            },
+        );
+
         Self {
-            tree: cx.new(|cx| TreeState::new(cx)),
+            tree,
+            _focus_out: focus_out,
             review: None,
             changed: Rc::default(),
             active: None,
@@ -132,6 +154,8 @@ impl ExplorerView {
             return;
         };
         let event = if self.changed.contains_key(&path) {
+            // the pane reports the file only once its diff is parsed
+            self.active = Some(path.clone().into());
             SidebarEvent::Jump(path)
         } else {
             SidebarEvent::Send(UiMsg::OpenFile(review.review_id, path))
