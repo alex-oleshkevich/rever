@@ -393,8 +393,8 @@ pub fn empty_repo() -> FixtureRepo {
 }
 
 #[cfg(unix)]
-fn script(dir: &Path, body: &str) -> PathBuf {
-    let path = dir.join("git");
+fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let path = dir.join(name);
     let mut child = Command::new("sh")
         .arg("-c")
         .arg(r#"cat > "$1" && chmod 755 "$1""#)
@@ -416,7 +416,32 @@ fn script(dir: &Path, body: &str) -> PathBuf {
 
 #[cfg(unix)]
 pub fn fake_git(dir: &Path, version: &str) -> PathBuf {
-    script(dir, &format!("#!/bin/sh\necho \"git version {version}\"\n"))
+    script(
+        dir,
+        "git",
+        &format!("#!/bin/sh\necho \"git version {version}\"\n"),
+    )
+}
+
+#[cfg(unix)]
+pub fn fake_editor(dir: &Path, name: &str, out: &Path, code: i32) -> PathBuf {
+    let body = format!(
+        "#!/bin/sh\n{{ basename \"$0\"; printf '%s\\n' \"$@\"; }} > '{}'\nexit {code}\n",
+        out.display()
+    );
+    script(dir, name, &body)
+}
+
+#[cfg(unix)]
+pub fn editor_bin(dir: &Path) -> PathBuf {
+    fs::create_dir_all(dir).expect("create editor bin dir");
+    let path = env::var_os("PATH").expect("PATH is set");
+    let git = env::split_paths(&path)
+        .map(|entry| entry.join("git"))
+        .find(|candidate| candidate.is_file())
+        .expect("git on PATH");
+    std::os::unix::fs::symlink(git, dir.join("git")).expect("link git");
+    dir.to_path_buf()
 }
 
 #[cfg(unix)]
@@ -433,5 +458,9 @@ for a in "$@"; do
 done
 exit 2
 "#;
-    script(dir, &body.replace("<PIDS>", &pids.display().to_string()))
+    script(
+        dir,
+        "git",
+        &body.replace("<PIDS>", &pids.display().to_string()),
+    )
 }

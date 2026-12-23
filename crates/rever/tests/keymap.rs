@@ -1,6 +1,9 @@
 use gpui_kit::component::menu::ShowContextMenu;
 use gpui_kit::{Action, App, TestAppContext};
 use rever::keymap::bind;
+use rever::review_pane::{
+    NextChange, NextFile, NextLine, OpenInEditor, PreviousChange, PreviousFile, PreviousLine,
+};
 use rever::workspace::{
     ClosePalette, OpenCommandPalette, ShowKeyboardShortcuts, ToggleAssistant, ToggleSidebar,
     ToggleTerminal, ToggleZen, bind_keys,
@@ -211,5 +214,30 @@ fn invalid_context_is_reported(cx: &mut TestAppContext) {
             bind(&user, true, cx),
             Some("keymap.toml: invalid context \"Workspace &&\"".into())
         );
+    });
+}
+
+// AC 42
+// GIVEN gpui_kit is initialized
+// WHEN bind_keys is called
+// THEN each of NextLine, PreviousLine, NextChange, PreviousChange, NextFile, PreviousFile and
+//   OpenInEditor has a key binding
+// AND key_text of NextFile is "]", of PreviousFile "[", of OpenInEditor "Ctrl-O" (Linux)
+#[gpui_kit::test]
+fn navigation_keys_are_bound(cx: &mut TestAppContext) {
+    start(cx);
+
+    cx.update(|cx| {
+        assert!(bound(&NextLine, cx) > 0);
+        assert!(bound(&PreviousLine, cx) > 0);
+        assert!(bound(&NextChange, cx) > 0);
+        assert!(bound(&PreviousChange, cx) > 0);
+        assert!(bound(&NextFile, cx) > 0);
+        assert!(bound(&PreviousFile, cx) > 0);
+        assert!(bound(&OpenInEditor, cx) > 0);
+        assert_eq!(text(&NextFile, cx), Some("]".to_string()));
+        assert_eq!(text(&PreviousFile, cx), Some("[".to_string()));
+        #[cfg(target_os = "linux")]
+        assert_eq!(text(&OpenInEditor, cx), Some("Ctrl-O".to_string()));
     });
 }

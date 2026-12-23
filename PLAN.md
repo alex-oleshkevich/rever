@@ -94,8 +94,8 @@ Status: design approved for planning. Reviewed by Gemini 4 Neon twice on 2026-12
     - A command palette and keys for navigation, commenting and marking files viewed.
     - `?` opens the shortcut list. A Diff setting turns off single-key shortcuts for people who prefer only modified keys.
 15. **Open in editor**
-    - `Ctrl-O` opens the current file at the current line, for local and ssh sources.
-    - A GUI editor (`$VISUAL`, else Zed when installed) starts directly. A terminal editor (`$EDITOR` set to vim, Neovim, Helix, nano, micro, Kakoune or `emacs -nw`) opens in a new terminal tab; for an ssh source that tab runs the host's `$EDITOR` there.
+    - `Ctrl-O` opens the current file at the current line, or at the first selected one, for local and ssh sources.
+    - A GUI editor (`$VISUAL`, else Zed when installed, else a GUI editor in `$EDITOR`) starts directly. A terminal editor (`$EDITOR` set to vim, Neovim, Helix, nano, micro, Kakoune or `emacs -nw`) opens in a new terminal tab; for an ssh source that tab runs the host's `$EDITOR` there.
 16. **Terminal panel**
     - A panel under the diff with tabs, one shell per tab, as many as you open. A tab's title comes from the shell (its OSC title), else the shell's name; a tab closes when its shell exits.
     - A new tab starts in the project: your checkout for a local source; for an ssh source an interactive `ssh -t <host>` that changes to the repo path and starts the login shell (the one ssh call without `BatchMode`, so password and 2FA prompts work).
@@ -160,7 +160,8 @@ The app looks and behaves like a native desktop app, Zed-style. Design rules are
 | Status bar | Panel toggles. Text appears only for exceptional state: offline, errors, background work, results of an action, and lasting filters (whitespace hidden, viewed files hidden, some commits hidden), each clickable to undo |
 
 - All panels collapse and resize. Panel sizes and collapsed state, and the window's size, position and maximized state, are saved (`layout.json` in the state directory); zen mode is not.
-- **Right-click a line:** Comment, Suggest change, Ask assistant, Copy, Open in editor, Hide whitespace changes.
+- **Right-click a line:** Comment, Suggest change, Ask assistant, Copy, Open in editor, Hide whitespace changes. On selected lines they act on the selection, and the editor opens at its first line. In an unchanged file opened from Explorer: Copy, Open in editor.
+- **The cursor:** a motion always leaves it in view. On a file without lines, or a collapsed one, it is drawn in the file's header. The wheel leaves it where it is, and the next key goes on from there. While viewed files are hidden, every motion skips them.
 - **Right-click a file** (in the sidebar or its header): Comment on file, Mark viewed, Open in editor, Copy path; Tree/list in the sidebar.
 - **Right-click a commit:** Select new since last review, Select all. **Right-click a push:** Show or hide rebase-only changes.
 - **Composer:** Add to review (primary) and Comment now, for MRs; Comment for other targets.

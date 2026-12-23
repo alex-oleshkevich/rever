@@ -159,6 +159,8 @@ main.work { display: flex; min-height: 0; }
 .file.collapsed .fbody { display: none; }
 .fhead .dir { color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fhead .fname { white-space: nowrap; }
+.fhead.cursor .fname { position: relative; }
+.fhead.cursor .fname::before { content: ""; position: absolute; left: -5px; top: 0; bottom: 0; width: 2px; background: var(--accent); }
 .fhead .vw[aria-pressed="true"] { color: var(--add); background: transparent; }
 .sep-row { display: flex; align-items: center; height: 26px; color: var(--faint); font-size: 12px; background: var(--bg); border-block: 1px solid var(--line); }
 .sep-row .hctx { font: 12px var(--mono); white-space: pre; overflow: hidden; text-overflow: ellipsis; padding-left: 4px; }
@@ -966,7 +968,7 @@ function renderDiff() {
   diffFiles().forEach((fi) => {
     const f = FILES[fi], parts = f.path.split("/"), name = parts.pop(), dir = parts.join("/"), v = S.viewed.has(fi);
     html += `<div class="file ${isCollapsed(fi) ? "collapsed" : ""}" id="file-${fi}" data-file="${fi}">
-      <div class="fhead" data-toggle="${fi}" tabindex="0"><span class="chev">${icon("chev")}</span>
+      <div class="fhead${S.cursor?.file === fi && (S.cursor.idx < 0 || isCollapsed(fi)) ? " cursor" : ""}" data-toggle="${fi}" tabindex="0"><span class="chev">${icon("chev")}</span>
         <span class="fname">${esc(name)}</span><span class="dir">${esc(dir)}${f.old ? ` ← ${esc(f.old)}` : ""}</span><span class="spacer"></span>
         <button class="ib vw" data-viewed="${fi}" aria-pressed="${v}" title="${v ? "Viewed" : "Mark as viewed"}  v" aria-label="Viewed">${icon(v ? "check" : "eye")}</button>
       </div><div class="fbody">${fileBlocks(fi)}`;
@@ -1267,7 +1269,7 @@ function jump(fi) {
   if (!diffFiles().includes(fi)) return;
   if (S.hideViewed && S.viewed.has(fi)) { S.hideViewed = false; renderFlags(); renderToolbar(); renderLeft(); }
   S.active = fi; S.collapsed.delete(fi);
-  S.cursor = { file: fi, hunk: 0, idx: Math.max(0, FILES[fi].hunks[0].lines.findIndex(([k]) => k !== " ")) };
+  S.cursor = { file: fi, hunk: 0, idx: FILES[fi].hunks.length ? Math.max(0, FILES[fi].hunks[0].lines.findIndex(([k]) => k !== " ")) : -1 };
   renderDiff(); renderLeft();
   const el = $("file-" + fi); if (el) $("diff").scrollTop = el.offsetTop;
 }
@@ -1290,8 +1292,10 @@ function moveChange(dir) {
 function moveLine(dir) {
   if (!S.cursor) return moveChange(1);
   const lines = diffFiles().filter((fi) => !isCollapsed(fi)).flatMap((fi) => FILES[fi].hunks.flatMap((h, hi) => h.lines.map((l, idx) => ({ file: fi, hunk: hi, idx }))));
-  const at = lines.findIndex((l) => l.file === S.cursor.file && l.hunk === S.cursor.hunk && l.idx === S.cursor.idx);
-  const next = lines[Math.max(0, Math.min(lines.length - 1, at + dir))], moved = next.file !== S.cursor.file;
+  const key = (l) => l.file * 1e6 + l.hunk * 1e3 + l.idx, ck = key(S.cursor);
+  const next = dir > 0 ? lines.find((l) => key(l) > ck) : lines.findLast((l) => key(l) < ck);
+  if (!next) return;
+  const moved = next.file !== S.cursor.file;
   S.cursor = next; S.sel = null;
   if (moved) { S.active = next.file; renderLeft(); }
   renderDiff();
@@ -1331,7 +1335,7 @@ function renderChat() {
 }
 function answerToDraft(i) {
   const tmp = document.createElement("div"); tmp.innerHTML = S.transcript[i].html;
-  const at = S.sel ? { file: S.sel.file, hunk: S.sel.hunk, a: S.sel.a, b: S.sel.b } : S.cursor && { file: S.cursor.file, hunk: S.cursor.hunk, a: S.cursor.idx, b: S.cursor.idx };
+  const at = S.sel ? { file: S.sel.file, hunk: S.sel.hunk, a: S.sel.a, b: S.sel.b } : S.cursor?.idx >= 0 && { file: S.cursor.file, hunk: S.cursor.hunk, a: S.cursor.idx, b: S.cursor.idx };
   if (at) openComposer(at.file, at.hunk, at.a, at.b, tmp.innerText.trim());
 }
 function answer(q, chips) {
@@ -1867,9 +1871,10 @@ document.addEventListener("keydown", (e) => {
   if (mod && k.toLowerCase() === "b") { e.preventDefault(); return togglePanel("left"); }
   if (mod && k.toLowerCase() === "r") { e.preventDefault(); return togglePanel("right"); }
   if (mod && k === ",") { e.preventDefault(); return openSettings(); }
+  if (mod && k.toLowerCase() === "o" && S.cursor && !typing) { e.preventDefault(); const { file, hunk } = S.sel || S.cursor, idx = S.sel ? Math.min(S.sel.a, S.sel.b) : S.cursor.idx; return say(`Opening ${FILES[file].path}:${idx < 0 ? 1 : lineNo(file, hunk, idx)}`); }
   if (mod && k === "Enter" && S.sel && !typing) { e.preventDefault(); return askAbout(S.sel.file, S.sel.hunk, S.sel.a, S.sel.b); }
   if (typing || mod || !$("palette").hidden || e.target.closest("#swin") || pop || !eff("singleKeys")) return;
-  const at = S.sel || (S.cursor && { file: S.cursor.file, hunk: S.cursor.hunk, a: S.cursor.idx, b: S.cursor.idx });
+  const at = S.sel || (S.cursor?.idx >= 0 && { file: S.cursor.file, hunk: S.cursor.hunk, a: S.cursor.idx, b: S.cursor.idx });
   if (k === "j") moveLine(1); else if (k === "k") moveLine(-1);
   else if (k === "n") moveChange(1); else if (k === "p") moveChange(-1);
   else if (k === "N") moveThread(1); else if (k === "P") moveThread(-1);

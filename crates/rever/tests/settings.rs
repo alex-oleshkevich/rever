@@ -58,6 +58,8 @@ async fn start(cx: &mut TestAppContext, search_path: Option<OsString>) -> (TempD
         state_dir: root.path().join("state"),
         search_path,
         home_dir: None,
+        visual: None,
+        editor: None,
     };
     fs::create_dir_all(&config.config_dir).unwrap();
     let core = Core::start(config).unwrap();

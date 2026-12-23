@@ -52,6 +52,8 @@ async fn harness_in<R>(
         state_dir: root.path().join("state"),
         search_path: std::env::var_os("PATH"),
         home_dir: None,
+        visual: None,
+        editor: None,
     };
     fs::create_dir_all(&config.config_dir).unwrap();
     let core = Core::start(config).unwrap();

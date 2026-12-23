@@ -759,6 +759,21 @@ pub(crate) fn close_file(state: &mut State, review_id: ReviewId) -> Vec<Effect> 
     }
 }
 
+pub(crate) fn open_in_editor(
+    state: &State,
+    review_id: ReviewId,
+    path: &str,
+    line: u32,
+) -> Vec<Effect> {
+    let Some(review) = state.reviews.get(&review_id) else {
+        return Vec::new();
+    };
+    let Some(repo) = repo_path(state, review.project_id) else {
+        return Vec::new();
+    };
+    vec![Effect::OpenInEditor(repo.join(path), line)]
+}
+
 fn repo_path(state: &State, project_id: ProjectId) -> Option<Arc<Path>> {
     let project = state
         .projects

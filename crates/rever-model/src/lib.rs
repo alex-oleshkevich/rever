@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -422,6 +422,7 @@ pub enum UiMsg {
     ListFiles(ReviewId),
     OpenFile(ReviewId, Arc<str>),
     CloseFile(ReviewId),
+    OpenInEditor(ReviewId, Arc<str>, u32),
 }
 
 #[derive(Debug)]
@@ -449,6 +450,7 @@ pub enum Effect {
     OpenSettingsFile,
     LoadReviewState(ReviewId, Arc<Path>, Target),
     SaveReviewState(Arc<Path>, Target, Arc<BTreeMap<Arc<str>, Arc<str>>>),
+    OpenInEditor(PathBuf, u32),
 }
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
@@ -581,6 +583,10 @@ fn step(state: &mut State, msg: Msg) -> Vec<Effect> {
             vec![Effect::SaveProjectSettings(state.project_settings.clone())]
         }
         Msg::Ui(UiMsg::EditSettingsFile) => vec![Effect::OpenSettingsFile],
+        Msg::Ui(UiMsg::OpenInEditor(review_id, path, line)) => {
+            retain_notices(state, |notice| notice.source != NoticeSource::Action);
+            review::open_in_editor(state, review_id, &path, line)
+        }
         Msg::ActionFailed(text) => {
             show_notice(state, NoticeSource::Action, text);
             Vec::new()

@@ -1,3 +1,4 @@
+mod editor;
 mod git;
 mod keymap;
 mod runtime;
@@ -58,6 +59,8 @@ pub struct CoreConfig {
     pub state_dir: PathBuf,
     pub search_path: Option<OsString>,
     pub home_dir: Option<PathBuf>,
+    pub visual: Option<OsString>,
+    pub editor: Option<OsString>,
 }
 
 impl CoreConfig {
@@ -73,6 +76,8 @@ impl CoreConfig {
             state_dir,
             search_path: std::env::var_os("PATH"),
             home_dir: Some(strategy.home_dir().to_path_buf()),
+            visual: std::env::var_os("VISUAL"),
+            editor: std::env::var_os("EDITOR"),
         })
     }
 }
@@ -151,6 +156,8 @@ impl Core {
             project_settings_path,
             reviews_dir: config.state_dir.join("reviews"),
             search_path,
+            visual: config.visual,
+            editor: config.editor,
         };
         let thread = thread::Builder::new()
             .name("rever-core".into())

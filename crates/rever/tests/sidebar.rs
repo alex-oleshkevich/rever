@@ -176,6 +176,8 @@ async fn launch<R>(
         state_dir: root.path().join("state"),
         search_path: std::env::var_os("PATH"),
         home_dir: None,
+        visual: None,
+        editor: None,
     };
     std::fs::create_dir_all(&config.config_dir).unwrap();
     let core = Core::start(config).unwrap();
@@ -851,6 +853,7 @@ async fn scrolling_the_diff_selects_the_changes_row(cx: &mut TestAppContext) {
 // GIVEN a branch review on the Changes tab
 // WHEN "change-src/b.rs" is right-clicked
 // THEN the menu holds "Mark as viewed" (hint "v"), "Copy path", "Show as list"
+// Superseded 2026-12-22 (E10, AC 37a): "Open in editor" comes between "Mark as viewed" and "Copy path"
 // AND "Mark as viewed" sends MarkViewed(.., "src/b.rs", true), after it the label is "Mark as not viewed"
 // AND "Copy path" puts "src/b.rs" on the clipboard and the message is "Path copied"
 // AND "Show as list" gives AC 64's rows, then the entry reads "Show as tree"
@@ -876,6 +879,12 @@ async fn the_change_row_menu_marks_copies_and_toggles(cx: &mut TestAppContext) {
         has_label(cx, env.window, "Copy path"),
         has_label(cx, env.window, "Show as list"),
     );
+    let order = ["Mark as viewed", "Open in editor", "Copy path"].map(|label| {
+        cx.update_window(env.window, |_, window, _| {
+            window.find_by_label(label).bounds().center().y
+        })
+        .unwrap()
+    });
 
     click_label(cx, env.window, "Mark as viewed");
     wait_state!(env, |s| viewed_has(s, B));
@@ -893,6 +902,7 @@ async fn the_change_row_menu_marks_copies_and_toggles(cx: &mut TestAppContext) {
     let list_menu = has_label(cx, env.window, "Show as tree");
 
     assert_eq!(first_menu, (true, true, true, true));
+    assert!(order[0] < order[1] && order[1] < order[2]);
     assert!(marked_menu);
     assert_eq!(clipboard.as_deref(), Some("src/b.rs"));
     assert_eq!(message.as_deref(), Some("Path copied"));

@@ -600,3 +600,38 @@ fn retry_keeps_hidden_whitespace() {
         )]
     );
 }
+
+// Opening a line resolves the file under the review's repository.
+// GIVEN ready() with review 2 on the repository /r
+// WHEN the user opens src/a.rs at line 12 in an editor
+// THEN the effects are Effect::OpenInEditor for /r/src/a.rs at line 12
+#[test]
+fn open_in_editor_resolves_the_repository_path() {
+    let mut state = ready();
+
+    let effects = update(
+        &mut state,
+        Msg::Ui(UiMsg::OpenInEditor(ReviewId(2), "src/a.rs".into(), 12)),
+    );
+
+    assert_eq!(
+        effects,
+        vec![Effect::OpenInEditor(PathBuf::from("/r/src/a.rs"), 12)]
+    );
+}
+
+// An editor request for an unknown review does nothing.
+// GIVEN ready() with review 2 as the only review
+// WHEN the user opens src/a.rs at line 12 for review 9
+// THEN no effect is returned
+#[test]
+fn open_in_editor_ignores_an_unknown_review() {
+    let mut state = ready();
+
+    let effects = update(
+        &mut state,
+        Msg::Ui(UiMsg::OpenInEditor(ReviewId(9), "src/a.rs".into(), 12)),
+    );
+
+    assert!(effects.is_empty());
+}

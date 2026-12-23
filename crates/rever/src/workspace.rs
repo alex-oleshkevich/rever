@@ -38,7 +38,10 @@ use crate::{
     file_view::FileView,
     history::HistoryView,
     keymap,
-    review_pane::{PaneEvent, ReviewPane, SPLIT_MIN_WIDTH},
+    review_pane::{
+        NextChange, NextFile, NextLine, OpenInEditor, PaneEvent, PreviousChange, PreviousFile,
+        PreviousLine, ReviewPane, SPLIT_MIN_WIDTH,
+    },
     settings::{OpenSettings, SettingsView, settings_window_options},
     sidebar::{SidebarEvent, selected_file},
     targets::{
@@ -303,7 +306,8 @@ impl Workspace {
             window.defer(cx, |window, _| window.refresh());
         }));
         let review_pane = cx.new(|cx| ReviewPane::new(focus.clone(), window, cx));
-        subscriptions.push(cx.subscribe(&review_pane, |this, _, message: &UiMsg, _| {
+        subscriptions.push(cx.subscribe(&review_pane, |this, _, message: &UiMsg, cx| {
+            this.say_opening(message, cx);
             this.core.send(message.clone());
         }));
         subscriptions.push(cx.subscribe(
@@ -423,6 +427,15 @@ impl Workspace {
             }));
         }
 
+        let new_notice = state
+            .notices
+            .iter()
+            .any(|notice| !old.notices.contains(notice));
+        if new_notice {
+            self.message = None;
+            self.message_task = None;
+        }
+
         let opened_name = opened_project(&state).and_then(|(project, repo)| {
             let reopened = opened_project(old).is_some_and(|(_, old)| Arc::ptr_eq(old, repo));
             (!reopened).then(|| display_text(&project.name))
@@ -493,9 +506,18 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
-            SidebarEvent::Send(message) => self.core.send(message.clone()),
+            SidebarEvent::Send(message) => {
+                self.say_opening(message, cx);
+                self.core.send(message.clone());
+            }
             SidebarEvent::Jump(path) => self.jump(path.clone(), window, cx),
             SidebarEvent::Say(text) => self.say(*text, cx),
+        }
+    }
+
+    fn say_opening(&mut self, message: &UiMsg, cx: &mut Context<Self>) {
+        if let UiMsg::OpenInEditor(_, path, line) = message {
+            self.say(format!("Opening {}:{line}", display_text(path)), cx);
         }
     }
 
@@ -589,6 +611,37 @@ impl Workspace {
     // a plain file opened from Explorer lies over the diff
     fn diff_on_screen(&self) -> bool {
         self.has_diff() && !file_shown(&self.state)
+    }
+
+    fn open_in_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(review) = drawn_review(&self.state) else {
+            return;
+        };
+        let tree_path = selected_file(&self.changes.read(cx).tree, window, cx)
+            .or_else(|| selected_file(&self.explorer.read(cx).tree, window, cx));
+        let target = match (tree_path, &review.open_file) {
+            (Some(path), _) => Some((path, 1)),
+            (None, Some(file)) => Some((file.path.clone(), self.file_view.read(cx).line(cx))),
+            (None, None) => None,
+        };
+        match target {
+            Some((path, line)) => {
+                let message = UiMsg::OpenInEditor(review.review_id, path, line);
+                self.handle_sidebar(&SidebarEvent::Send(message), window, cx);
+            }
+            None => self.drive_pane(cx, |pane, cx| pane.open_in_editor(cx)),
+        }
+    }
+
+    // the pane's keys are handled on the root: they also work while a sidebar tree has the focus
+    fn drive_pane(
+        &self,
+        cx: &mut Context<Self>,
+        drive: impl FnOnce(&mut ReviewPane, &mut Context<ReviewPane>),
+    ) {
+        if self.diff_on_screen() {
+            self.review_pane.update(cx, drive);
+        }
     }
 
     fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -753,7 +806,12 @@ impl Workspace {
                     UiMsg::OpenReview(review.project_id, review.target.clone()),
                     cx,
                 ),
-                _ if review.open_file.is_some() => self.file_view.clone().into_any_element(),
+                // the keymap reaches the plain file's editor only through the diff's context
+                _ if review.open_file.is_some() => div()
+                    .key_context("Diff")
+                    .size_full()
+                    .child(self.file_view.clone())
+                    .into_any_element(),
                 _ if !review.files.is_empty() => self
                     .review_pane
                     .clone()
@@ -1068,14 +1126,11 @@ impl Render for Workspace {
             .iter()
             .map(|notice| {
                 let notice_id = notice.notice_id;
-                notice_button(
-                    ("notice", notice_id.0),
-                    SharedString::from(notice.text.clone()),
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, _, _| {
-                    this.core.send(UiMsg::DismissNotice(notice_id));
-                }))
+                notice_button(("notice", notice_id.0), display_text(&notice.text), cx)
+                    .tooltip("Dismiss")
+                    .on_click(cx.listener(move |this, _, _, _| {
+                        this.core.send(UiMsg::DismissNotice(notice_id));
+                    }))
             })
             .collect::<Vec<_>>();
         let note = self.loading_text(cx).map(|text| status_note(text, cx));
@@ -1187,6 +1242,27 @@ impl Render for Workspace {
                         .update(cx, |pane, cx| pane.mark_viewed_and_next(highlighted, cx));
                 }
             }))
+            .on_action(cx.listener(|this, _: &NextLine, _, cx| {
+                this.drive_pane(cx, |pane, cx| pane.move_line(true, cx));
+            }))
+            .on_action(cx.listener(|this, _: &PreviousLine, _, cx| {
+                this.drive_pane(cx, |pane, cx| pane.move_line(false, cx));
+            }))
+            .on_action(cx.listener(|this, _: &NextChange, _, cx| {
+                this.drive_pane(cx, |pane, cx| pane.move_change(true, cx));
+            }))
+            .on_action(cx.listener(|this, _: &PreviousChange, _, cx| {
+                this.drive_pane(cx, |pane, cx| pane.move_change(false, cx));
+            }))
+            .on_action(cx.listener(|this, _: &NextFile, _, cx| {
+                this.drive_pane(cx, |pane, cx| pane.move_file(true, cx));
+            }))
+            .on_action(cx.listener(|this, _: &PreviousFile, _, cx| {
+                this.drive_pane(cx, |pane, cx| pane.move_file(false, cx));
+            }))
+            .on_action(
+                cx.listener(|this, _: &OpenInEditor, window, cx| this.open_in_editor(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &ToggleViewedHidden, _, _| {
                 if active_review(&this.state).is_some() {
                     this.core.send(UiMsg::HideViewed(!this.state.hide_viewed));
@@ -1200,16 +1276,8 @@ impl Render for Workspace {
                 match active_review(&this.state).filter(|review| review.open_file.is_some()) {
                     Some(review) => {
                         this.core.send(UiMsg::CloseFile(review.review_id));
-                        let workbench = this.workbench.read(cx);
-                        if this.sidebar_tab == EXPLORER_TAB
-                            && workbench.panels().left.open
-                            && !workbench.zen()
-                        {
-                            let tree = this.explorer.read(cx).tree.read(cx).focus_handle(cx);
-                            tree.focus(window, cx);
-                        } else {
-                            this.focus_review(window, cx);
-                        }
+                        let tree = this.explorer.read(cx).tree.read(cx).focus_handle(cx);
+                        tree.focus(window, cx);
                     }
                     None => cx.propagate(),
                 }

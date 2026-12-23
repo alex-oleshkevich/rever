@@ -7,7 +7,7 @@ use std::{
 use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, TestSupportExt as _, Window,
+    Styled as _, Subscription, TestSupportExt as _, WeakEntity, Window,
     base::{TestTextExt as _, actions::Confirm},
     component::{
         Icon, IconName, h_flex,
@@ -19,11 +19,12 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px,
 };
-use rever_core::{FileDiff, FileStatus, Review, UiMsg, is_shown, is_viewed};
+use rever_core::{FileDiff, FileStatus, Review, ReviewId, UiMsg, is_shown, is_viewed};
 use rever_ui::{MENU_ROW_HEIGHT, Palette, key_text, menu, option_row, path_tree};
 
 use crate::{
     explorer::tree_note,
+    review_pane::OpenInEditor,
     sidebar::{
         ROW_HEIGHT, SidebarEvent, TREE_ICON_SIZE, copy_path_item, file_color, folder_icon,
         menu_row, selected_file, tree_row,
@@ -155,6 +156,22 @@ impl ChangesView {
             }
         });
     }
+}
+
+pub(crate) fn open_in_editor_item<V: EventEmitter<SidebarEvent>>(
+    view: WeakEntity<V>,
+    review_id: ReviewId,
+    path: Arc<str>,
+) -> PopupMenuItem {
+    PopupMenuItem::element(|_, cx| {
+        option_row("Open in editor", key_text(&OpenInEditor, cx), cx).h(px(MENU_ROW_HEIGHT))
+    })
+    .accessibility_label("Open in editor")
+    .on_click(move |_, _, cx| {
+        let message = UiMsg::OpenInEditor(review_id, path.clone(), 1);
+        view.update(cx, |_, cx| cx.emit(SidebarEvent::Send(message)))
+            .ok();
+    })
 }
 
 impl Render for ChangesView {
@@ -327,6 +344,7 @@ impl Render for ChangesView {
 
             menu(popup)
                 .item(mark)
+                .item(open_in_editor_item(view.clone(), review_id, path.clone()))
                 .item(copy_path_item(view.clone(), path))
                 .separator()
                 .item(toggle)

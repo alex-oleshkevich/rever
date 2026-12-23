@@ -7,7 +7,7 @@ pub use repo::{
     build_stress_repo, clean_repo, diff_repo, empty_repo, repo_with_changes, sidebar_repo,
 };
 #[cfg(unix)]
-pub use repo::{fake_git, slow_git};
+pub use repo::{editor_bin, fake_editor, fake_git, slow_git};
 
 pub const FILE_COUNT: usize = 2_000;
 pub const BIG_FILE_INDEX: usize = 0;

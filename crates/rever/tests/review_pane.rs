@@ -9,10 +9,10 @@ use gpui_kit::component::diff::{
 use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, ClipboardItem, Entity, Focusable as _, InputEvent as _,
-    MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, WindowBounds,
-    WindowOptions, point, px, size,
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    ScrollDelta, ScrollEvent, TestAppContext, WindowBounds, WindowOptions, point, px, size,
 };
-use rever::review_pane::{PaneEvent, ReviewPane, shown_mode};
+use rever::review_pane::{Cursor, PaneEvent, ReviewPane, shown_mode};
 use rever_core::{
     DiffView, FileDiff, FileKind, FileStatus, Listing, Load, ProjectId, Review, ReviewId, Settings,
     Target, UiMsg,
@@ -31,6 +31,7 @@ const METRICS: Metrics = Metrics {
 
 const WIDE: f32 = 1400.;
 const NARROW: f32 = 700.;
+const CODE_X: f32 = 120.;
 const HEIGHT: f32 = 900.;
 const READY_ROUNDS: usize = 20;
 const FULL_CONTEXT: u16 = 999;
@@ -174,6 +175,24 @@ impl Harness {
         self.settle(cx);
     }
 
+    // a real click: the pointer moves there first, and frames are drawn before the release
+    fn slow_click_label(&self, cx: &mut TestAppContext, label: &str) {
+        let at = cx
+            .update_window(self.window, |_, window, _| {
+                window.find_by_label(label).bounds().center()
+            })
+            .unwrap();
+        for step in 0..3 {
+            cx.update_window(self.window, |_, window, cx| match step {
+                0 => window.pointer_move(at, None, cx),
+                1 => window.pointer_down(at, MouseButton::Left, cx),
+                _ => window.pointer_up(at, MouseButton::Left, cx),
+            })
+            .unwrap();
+            self.settle(cx);
+        }
+    }
+
     fn seed_clipboard(&self, cx: &mut TestAppContext) {
         cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(SENTINEL.to_string())));
     }
@@ -257,6 +276,26 @@ impl Harness {
             })
         })
         .unwrap()
+    }
+
+    fn first_line_20(&self, cx: &mut TestAppContext) -> Point<Pixels> {
+        cx.update_window(self.window, |_, window, _| {
+            let elements = window.elements();
+            let line = elements.iter().find(|element| {
+                element.label().is_some_and(|label| {
+                    label.starts_with("Select ") && label.ends_with(" line 20")
+                })
+            });
+            line.unwrap().bounds().center()
+        })
+        .unwrap()
+    }
+
+    fn press(&self, cx: &mut TestAppContext, key: &str) {
+        cx.update_window(self.window, |_, window, cx| window.press(key, cx))
+            .unwrap();
+        self.settle(cx);
+        self.settle(cx);
     }
 
     fn on_code_line(&self, cx: &mut TestAppContext, position: Point<Pixels>) -> bool {
@@ -1009,17 +1048,7 @@ async fn a_line_paged_away_from_the_pointer_is_not_copied(cx: &mut TestAppContex
 // where the pointer rests on line 20 of lines.txt, the short diff that follows has only empty space
 async fn right_click_after_a_shorter_diff(cx: &mut TestAppContext, id: u64) -> (String, String) {
     let harness = two_long_files(cx).await;
-    let at = cx
-        .update_window(harness.window, |_, window, _| {
-            let elements = window.elements();
-            let line = elements.iter().find(|element| {
-                element.label().is_some_and(|label| {
-                    label.starts_with("Select ") && label.ends_with(" line 20")
-                })
-            });
-            line.unwrap().bounds().center()
-        })
-        .unwrap();
+    let at = harness.first_line_20(cx);
     harness.rest_at(cx, at);
     let patch = "diff --git a/lines.txt b/lines.txt\nindex 1111111..3333333 100644\n--- a/lines.txt\n+++ b/lines.txt\n@@ -18,5 +18,5 @@\n line 18\n line 19\n-line 20\n+LINE 20\n line 21\n line 22\n";
     let short = file("lines.txt", patch.to_string(), true, false);
@@ -1053,6 +1082,286 @@ async fn a_reload_forgets_the_hovered_line(cx: &mut TestAppContext) {
     let (selected, copied) = right_click_after_a_shorter_diff(cx, 1).await;
 
     assert_eq!([selected.as_str(), copied.as_str()], ["", SENTINEL]);
+}
+
+// E10, AC 47
+// GIVEN the pointer resting on line 20 of lines.txt
+// WHEN a key is pressed, and the line is right-clicked, the pointer not moved
+// THEN "Copy" copies "line 20\n"
+// WHEN the same is done again and "Open in editor" is clicked
+// THEN the last event is OpenInEditor(ReviewId(1), "lines.txt", 20)
+#[gpui_kit::test]
+async fn a_right_click_after_a_key_is_about_the_line_under_the_pointer(cx: &mut TestAppContext) {
+    let harness = two_long_files(cx).await;
+    let at = harness.first_line_20(cx);
+    harness.rest_at(cx, at);
+    harness.press(cx, "shift");
+    harness.press(cx, "escape");
+
+    let (selected, copied) = harness.right_click_in_place(cx, at);
+
+    assert_eq!(
+        [selected.as_str(), copied.as_str()],
+        ["line 20\n", "line 20\n"]
+    );
+
+    harness.press(cx, "escape");
+    cx.update_window(harness.window, |_, window, cx| {
+        window.pointer_down(at, MouseButton::Right, cx);
+        window.pointer_up(at, MouseButton::Right, cx);
+    })
+    .unwrap();
+    harness.settle(cx);
+    harness.click_label(cx, "Open in editor");
+
+    assert_eq!(
+        harness.events().last(),
+        Some(&UiMsg::OpenInEditor(ReviewId(1), "lines.txt".into(), 20))
+    );
+}
+
+// E10, AC 48
+// GIVEN ten files with folds, the pointer resting on a code line in the upper part of the pane
+// WHEN pagedown brings a header, hunk or fold row under it, the pointer not moved
+// AND it is right-clicked there
+// THEN nothing gets selected
+// AND "Copy" is disabled: a click on it leaves the clipboard alone
+#[gpui_kit::test]
+async fn a_line_paged_away_near_the_top_is_not_copied(cx: &mut TestAppContext) {
+    let harness = open(cx, WIDE).await;
+    let files = (0..10)
+        .map(|ix| long_file(&format!("f{ix}.txt"), 60, 30))
+        .collect();
+    harness.show(cx, &review(1, files), &Settings::default());
+    harness.seed_clipboard(cx);
+    let body = cx
+        .update_window(harness.window, |_, window, _| {
+            window.find("review-body").bounds()
+        })
+        .unwrap();
+    let rows = (15..75)
+        .map(|step| point(body.center().x, body.top() + px(step as f32 * 4.)))
+        .collect::<Vec<_>>();
+    let before = rows
+        .iter()
+        .map(|&at| harness.on_code_line(cx, at))
+        .collect::<Vec<_>>();
+    harness.press(cx, "pagedown");
+    let at = rows
+        .iter()
+        .zip(before)
+        .find(|&(&at, code)| code && !harness.on_code_line(cx, at))
+        .map(|(&at, _)| at)
+        .unwrap();
+    harness.press(cx, "pageup");
+    harness.rest_at(cx, at);
+    assert!(harness.on_code_line(cx, at));
+
+    harness.press(cx, "pagedown");
+    assert!(!harness.on_code_line(cx, at));
+
+    let (selected, copied) = harness.right_click_in_place(cx, at);
+
+    assert_eq!([selected.as_str(), copied.as_str()], ["", SENTINEL]);
+}
+
+// E10, AC 49
+// GIVEN the cursor on line 3 of src/a.rs, the pointer resting on line 1
+// WHEN shift-f10 is pressed
+// THEN "Copy" copies "three\n"
+// WHEN shift-f10 is pressed again and "Open in editor" is clicked
+// THEN the last event is OpenInEditor(ReviewId(1), "src/a.rs", 3)
+#[gpui_kit::test]
+async fn a_menu_from_the_keyboard_is_about_the_cursors_line(cx: &mut TestAppContext) {
+    let harness = open(cx, WIDE).await;
+    harness.show(cx, &review(1, vec![a()]), &Settings::default());
+    harness.seed_clipboard(cx);
+    harness.hover_label(cx, "Select Modified line 1");
+    for _ in 0..2 {
+        cx.update(|cx| harness.pane.update(cx, |pane, cx| pane.move_line(true, cx)));
+        harness.settle(cx);
+    }
+
+    harness.press(cx, "shift-f10");
+    harness.click_label(cx, "Copy");
+    let copied = harness.clipboard(cx);
+    harness.press(cx, "shift-f10");
+    harness.click_label(cx, "Open in editor");
+
+    assert_eq!(copied, "three\n");
+    assert_eq!(
+        harness.events().last(),
+        Some(&UiMsg::OpenInEditor(ReviewId(1), "src/a.rs".into(), 3))
+    );
+}
+
+// E10, AC 52
+// GIVEN review 2 with lines.txt and next.txt shown, its patches not parsed yet
+// WHEN jump("next.txt") is called and the patches are parsed
+// THEN next.txt is the active file, its header is at the top, and the cursor is in it
+// WHEN the same happens with review 3, but review 4 is shown before the patches are parsed
+// THEN lines.txt is the active file
+#[gpui_kit::test]
+async fn a_jump_before_the_diff_is_parsed_is_made_later(cx: &mut TestAppContext) {
+    let harness = two_long_files(cx).await;
+    let settings = Settings {
+        context_lines: 99,
+        ..Settings::default()
+    };
+    let files = || {
+        vec![
+            long_file("lines.txt", 60, 30),
+            long_file("next.txt", 60, 30),
+        ]
+    };
+    let jump = |cx: &mut TestAppContext| {
+        assert!(!harness.is_ready(cx));
+        harness
+            .pane
+            .update(cx, |pane, cx| pane.jump("next.txt", cx));
+    };
+    let active = |cx: &mut TestAppContext| {
+        cx.read(|cx| harness.pane.read(cx).active_file().map(ToString::to_string))
+    };
+
+    harness.begin(cx, &review(2, files()), &settings, false);
+    jump(cx);
+    harness.wait_ready(cx);
+    harness.settle(cx);
+
+    assert_eq!(active(cx).as_deref(), Some("next.txt"));
+    let (header, body) = cx
+        .update_window(harness.window, |_, window, _| {
+            let header = window.find_by_label("Collapse next.txt").bounds();
+            (header, window.find("review-body").bounds())
+        })
+        .unwrap();
+    assert!(header.center().y < body.top() + px(40.));
+    let cursor = cx.read(|cx| harness.pane.read(cx).cursor().cloned());
+    assert!(matches!(cursor, Some(Cursor::Line(line)) if line.path() == "next.txt"));
+
+    harness.begin(cx, &review(3, files()), &settings, false);
+    jump(cx);
+    harness.begin(cx, &review(4, files()), &settings, false);
+    harness.wait_ready(cx);
+    harness.settle(cx);
+
+    assert_eq!(active(cx).as_deref(), Some("lines.txt"));
+}
+
+// E10, AC 59
+// GIVEN lines.txt, lines 4 to 9 selected with a click on number 4 and a Shift-click on number 9
+// WHEN line 6 is right-clicked and "Copy" is clicked
+// THEN the clipboard holds lines 4 to 9
+// WHEN they are selected again, line 6 is right-clicked and "Open in editor" is clicked
+// THEN OpenInEditor names line 4
+// WHEN they are selected again, line 12, outside the selection, is right-clicked and "Copy" is clicked
+// THEN the clipboard holds line 12
+// Added 2026-12-23 (second review, AC 71)
+// WHEN they are selected again and open_in_editor runs
+// THEN OpenInEditor names line 4, and after move_line(true) line 10, the cursor's own
+#[gpui_kit::test]
+async fn the_line_menu_is_about_the_selection_it_was_opened_on(cx: &mut TestAppContext) {
+    let harness = open(cx, WIDE).await;
+    let settings = Settings {
+        context_lines: 99,
+        ..Settings::default()
+    };
+    let shown = review(1, vec![long_file("lines.txt", 60, 30)]);
+    harness.show(cx, &shown, &settings);
+    harness.seed_clipboard(cx);
+    let number = |line: usize| format!("Select Modified line {line}");
+    let at = |cx: &mut TestAppContext, line: usize| {
+        cx.update_window(harness.window, |_, window, _| {
+            window.find_by_label(&number(line)).bounds().center()
+        })
+        .unwrap()
+    };
+    let (first, last) = (at(cx, 4), at(cx, 9));
+    let select = |cx: &mut TestAppContext| {
+        cx.update_window(harness.window, |_, window, cx| {
+            for (position, shift) in [(first, false), (last, true)] {
+                let modifiers = Modifiers {
+                    shift,
+                    ..Modifiers::default()
+                };
+                window.dispatch_event(
+                    MouseMoveEvent {
+                        position,
+                        pressed_button: None,
+                        modifiers,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.dispatch_event(
+                    MouseDownEvent {
+                        button: MouseButton::Left,
+                        position,
+                        modifiers,
+                        click_count: 1,
+                        first_mouse: false,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.dispatch_event(
+                    MouseUpEvent {
+                        button: MouseButton::Left,
+                        position,
+                        modifiers,
+                        click_count: 1,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            }
+        })
+        .unwrap();
+        harness.settle(cx);
+    };
+    select(cx);
+    let lines = |from: usize, to: usize| {
+        (from..=to)
+            .map(|line| format!("line {line}\n"))
+            .collect::<String>()
+    };
+    let selected = |cx: &mut TestAppContext| {
+        let diff = harness.diff(cx);
+        cx.update(|cx| diff.update(cx, |diff, cx| diff.selected_text(cx)))
+    };
+    assert_eq!(selected(cx), lines(4, 9));
+    let row = (last.y - first.y) / 5.;
+    let code = |line: usize| point(first.x + px(CODE_X), first.y + row * (line as f32 - 4.));
+
+    harness.right_click_at(cx, code(6));
+    harness.slow_click_label(cx, "Copy");
+
+    assert_eq!(harness.clipboard(cx), lines(4, 9));
+
+    select(cx);
+    harness.right_click_at(cx, code(6));
+    harness.slow_click_label(cx, "Open in editor");
+
+    let opened = UiMsg::OpenInEditor(ReviewId(1), "lines.txt".into(), 4);
+    assert_eq!(harness.events().last(), Some(&opened));
+
+    select(cx);
+    harness.right_click_at(cx, code(12));
+    harness.slow_click_label(cx, "Copy");
+
+    assert_eq!(harness.clipboard(cx), lines(12, 12));
+
+    select(cx);
+    for line in [4, 10] {
+        cx.update(|cx| harness.pane.update(cx, |pane, cx| pane.open_in_editor(cx)));
+
+        let opened = UiMsg::OpenInEditor(ReviewId(1), "lines.txt".into(), line);
+        assert_eq!(harness.events().last(), Some(&opened));
+
+        cx.update(|cx| harness.pane.update(cx, |pane, cx| pane.move_line(true, cx)));
+        harness.settle(cx);
+    }
 }
 
 // AC 156

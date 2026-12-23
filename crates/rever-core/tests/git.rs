@@ -35,6 +35,8 @@ fn start_in(root: &Path, search_path: Option<OsString>, home_dir: Option<PathBuf
         state_dir: root.join("state"),
         search_path,
         home_dir,
+        visual: None,
+        editor: None,
     })
     .unwrap()
 }

@@ -11,6 +11,8 @@ fn dirs() -> (TempDir, CoreConfig) {
         state_dir: root.path().join("state"),
         search_path: None,
         home_dir: None,
+        visual: None,
+        editor: None,
     };
     (root, config)
 }
@@ -21,6 +23,8 @@ fn config_again(config: &CoreConfig) -> CoreConfig {
         state_dir: config.state_dir.clone(),
         search_path: None,
         home_dir: None,
+        visual: None,
+        editor: None,
     }
 }
 

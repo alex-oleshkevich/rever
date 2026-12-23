@@ -26,6 +26,8 @@ fn config(root: &Path) -> CoreConfig {
         state_dir: root.join("state"),
         search_path: std::env::var_os("PATH"),
         home_dir: None,
+        visual: None,
+        editor: None,
     }
 }
 

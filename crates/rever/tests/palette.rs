@@ -42,6 +42,8 @@ async fn harness<R>(
         state_dir: root.path().join("state"),
         search_path: std::env::var_os("PATH"),
         home_dir: None,
+        visual: None,
+        editor: None,
     };
     fs::create_dir_all(&config.config_dir).unwrap();
     if let Some(text) = settings {
@@ -118,6 +120,15 @@ fn has_label(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) -> b
 fn has_id(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> bool {
     cx.update_window(window, |_, window, _| window.try_find(id).is_some())
         .unwrap()
+}
+
+// the list is virtual: a row below the fold is painted only once a search brings it up
+fn assert_found(cx: &mut TestAppContext, window: AnyWindowHandle, labels: &[&str]) {
+    for label in labels {
+        press(cx, window, "secondary-a");
+        input(cx, window, label);
+        assert!(has_row(cx, window, label), "missing row {label:?}");
+    }
 }
 
 fn assert_rows(cx: &mut TestAppContext, window: AnyWindowHandle, labels: &[&str]) {
@@ -236,7 +247,7 @@ async fn question_mark_opens_the_shortcut_list(cx: &mut TestAppContext) {
     press(cx, window, "?");
 
     assert!(is_open(cx, window));
-    assert_rows(
+    assert_found(
         cx,
         window,
         &[
@@ -441,7 +452,7 @@ async fn shortcut_list_has_settings(cx: &mut TestAppContext) {
     press(cx, window, "?");
 
     assert!(is_open(cx, window));
-    assert!(has_row(cx, window, "Settings"));
+    assert_found(cx, window, &["Settings"]);
 }
 
 // AC 16

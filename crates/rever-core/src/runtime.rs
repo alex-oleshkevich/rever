@@ -10,7 +10,7 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 
-use crate::{git::Git, keymap, settings, store};
+use crate::{editor, git::Git, keymap, settings, store};
 
 const RESULTS_CAPACITY: usize = 64;
 
@@ -21,6 +21,8 @@ pub(crate) struct Paths {
     pub(crate) project_settings_path: PathBuf,
     pub(crate) reviews_dir: PathBuf,
     pub(crate) search_path: Option<OsString>,
+    pub(crate) visual: Option<OsString>,
+    pub(crate) editor: Option<OsString>,
 }
 
 pub async fn run(
@@ -150,6 +152,18 @@ async fn effects_task(
                 let results = results.clone();
                 tokio::spawn(async move {
                     if let Err(text) = settings::open_file(path, search_path).await {
+                        results.send(Msg::ActionFailed(text)).await.ok();
+                    }
+                });
+                None
+            }
+            Effect::OpenInEditor(path, line) => {
+                let visual = paths.visual.clone();
+                let editor = paths.editor.clone();
+                let search_path = paths.search_path.clone();
+                let results = results.clone();
+                tokio::spawn(async move {
+                    if let Err(text) = editor::open(path, line, visual, editor, search_path).await {
                         results.send(Msg::ActionFailed(text)).await.ok();
                     }
                 });

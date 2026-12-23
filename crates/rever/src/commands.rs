@@ -3,9 +3,12 @@ use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandSt
 use gpui_kit::component::diff::DiffMode;
 use std::sync::Arc;
 
-use gpui_kit::{Action, App, Entity, Window};
+use gpui_kit::{Action, App, Entity, SharedString, Window};
 use rever_ui::{file_row, key_text, option_row, palette, palette_footer, shortcut_row};
 
+use crate::review_pane::{
+    NextChange, NextFile, NextLine, OpenInEditor, PreviousChange, PreviousFile, PreviousLine,
+};
 use crate::settings::OpenSettings;
 use crate::targets::display_text;
 use crate::workspace::{
@@ -13,6 +16,8 @@ use crate::workspace::{
     ToggleAssistant, ToggleDiffMode, ToggleFileTree, ToggleSidebar, ToggleTerminal, ToggleTheme,
     ToggleViewedHidden, ToggleWhitespace, ToggleZen,
 };
+
+type KeyPair = (&'static str, Box<dyn Action>, Box<dyn Action>);
 
 pub enum Overlay {
     Commands(Entity<CommandState>),
@@ -120,14 +125,35 @@ pub fn view(
                 ("Settings", Box::new(OpenSettings)),
                 ("Keyboard shortcuts", Box::new(ShowKeyboardShortcuts)),
             ];
-            let navigate: [(&'static str, Box<dyn Action>); 1] =
-                [("Go to file", Box::new(GoToFile))];
+            let pairs: [KeyPair; 3] = [
+                (
+                    "Next or previous line",
+                    Box::new(NextLine),
+                    Box::new(PreviousLine),
+                ),
+                (
+                    "Next or previous change",
+                    Box::new(NextChange),
+                    Box::new(PreviousChange),
+                ),
+                (
+                    "Next or previous file",
+                    Box::new(NextFile),
+                    Box::new(PreviousFile),
+                ),
+            ];
+            let navigate: [(&'static str, Box<dyn Action>); 2] = [
+                ("Go to file", Box::new(GoToFile)),
+                ("Open in editor", Box::new(OpenInEditor)),
+            ];
+            let mut navigate_items = pair_items(pairs, cx);
+            navigate_items.extend(shortcut_items(navigate, cx));
             let review: [(&'static str, Box<dyn Action>); 2] = [
                 ("Mark viewed and go to next", Box::new(MarkViewedAndNext)),
                 ("Unified or split", Box::new(ToggleDiffMode)),
             ];
             let command = [
-                ("Navigate", shortcut_items(navigate, cx)),
+                ("Navigate", navigate_items),
                 ("Review", shortcut_items(review, cx)),
             ]
             .into_iter()
@@ -169,12 +195,24 @@ fn shortcut_items(
     rows.into_iter()
         .filter_map(|(label, action)| {
             let keys = key_text(action.as_ref(), cx)?;
-            Some(
-                CommandItem::new()
-                    .label(label)
-                    .disabled(true)
-                    .child(move |_, cx| shortcut_row(label, keys.clone(), cx)),
-            )
+            Some(shortcut_item(label, keys))
         })
         .collect()
+}
+
+fn pair_items(rows: impl IntoIterator<Item = KeyPair>, cx: &App) -> Vec<CommandItem> {
+    rows.into_iter()
+        .filter_map(|(label, next, previous)| {
+            let next = key_text(next.as_ref(), cx)?;
+            let previous = key_text(previous.as_ref(), cx)?;
+            Some(shortcut_item(label, format!("{next} / {previous}").into()))
+        })
+        .collect()
+}
+
+fn shortcut_item(label: &'static str, keys: SharedString) -> CommandItem {
+    CommandItem::new()
+        .label(label)
+        .disabled(true)
+        .child(move |_, cx| shortcut_row(label, keys.clone(), cx))
 }

@@ -7,14 +7,18 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::base::test_support::texts;
+use gpui_kit::component::diff::{DiffLinePosition, DiffSide};
 use gpui_kit::test::{TestAppContextExt, TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, MouseButton, Pixels, Point, TestAppContext, Window,
-    WindowBounds, WindowOptions, px, size,
+    AnyWindowHandle, AppContext as _, Bounds, Entity, MouseButton, Pixels, Point, TestAppContext,
+    Window, WindowBounds, WindowOptions, point, px, size,
 };
+use rever::review_pane::Cursor;
 use rever::workspace::{Workspace, apply_settings, bind_keys};
-use rever_core::{Core, CoreConfig, Load, ProjectLoad, Settings, Source, State, UiMsg};
-use rever_testkit::{clean_repo, diff_repo};
+use rever_core::{Core, CoreConfig, FileLoad, Load, ProjectLoad, Settings, Source, State, UiMsg};
+#[cfg(unix)]
+use rever_testkit::{FixtureRepo, editor_bin, fake_editor};
+use rever_testkit::{clean_repo, diff_repo, sidebar_repo};
 use rever_ui::Metrics;
 use tempfile::TempDir;
 
@@ -41,6 +45,7 @@ const TALL_WINDOW: f32 = 1000.;
 const SAVED_TERMINAL: u16 = 700;
 const DIFF_ROOM: f32 = 200.;
 const HANDLE_AND_BORDER: f32 = 5.;
+const PLAIN_VIEW_FIRST_LINE: f32 = 48.;
 
 async fn harness<R>(
     cx: &mut TestAppContext,
@@ -55,8 +60,15 @@ async fn harness_with<R>(
     folder: Option<&Path>,
     receiver: fn(&Core) -> R,
 ) -> (TempDir, AnyWindowHandle, R) {
-    let (root, window, state) =
-        build(cx, settings, folder, std::env::var_os("PATH"), receiver).await;
+    let (root, window, _, state) = build(
+        cx,
+        settings,
+        folder,
+        std::env::var_os("PATH"),
+        None,
+        receiver,
+    )
+    .await;
     settle(cx, window);
 
     (root, window, state)
@@ -67,8 +79,9 @@ async fn build<R>(
     settings: Option<&str>,
     folder: Option<&Path>,
     search_path: Option<OsString>,
+    visual: Option<OsString>,
     receiver: fn(&Core) -> R,
-) -> (TempDir, AnyWindowHandle, R) {
+) -> (TempDir, AnyWindowHandle, Entity<Workspace>, R) {
     cx.executor().allow_parking();
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -83,6 +96,8 @@ async fn build<R>(
         state_dir: root.path().join("state"),
         search_path,
         home_dir: None,
+        visual,
+        editor: None,
     };
     fs::create_dir_all(&config.config_dir).unwrap();
     if let Some(text) = settings {
@@ -105,7 +120,7 @@ async fn build<R>(
     }
     let state = receiver(&core);
 
-    let (window, _) = cx
+    let (window, workspace) = cx
         .update(|cx| {
             let options = rever_ui::window_options("rever", "rever", cx);
             gpui_kit::open_window(options, cx, move |window, cx| {
@@ -115,7 +130,7 @@ async fn build<R>(
         .await
         .unwrap();
 
-    (root, window, state)
+    (root, window, workspace, state)
 }
 
 fn settle(cx: &mut TestAppContext, window: AnyWindowHandle) {
@@ -259,11 +274,12 @@ async fn opening_a_repo_shows_the_diff(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn a_review_ready_before_the_window_shows_the_diff(cx: &mut TestAppContext) {
     let fixture = diff_repo();
-    let (_root, window, _state) = build(
+    let (_root, window, _, _state) = build(
         cx,
         None,
         Some(fixture.path()),
         std::env::var_os("PATH"),
+        None,
         Core::state,
     )
     .await;
@@ -798,11 +814,12 @@ async fn palette_has_no_view_row_while_loading(cx: &mut TestAppContext) {
     let bin = TempDir::new().unwrap();
     let hold = bin.path().join("hold");
     holdable_git(bin.path(), &hold);
-    let (_root, window, mut state) = build(
+    let (_root, window, _, mut state) = build(
         cx,
         None,
         None,
         Some(bin.path().as_os_str().to_owned()),
+        None,
         Core::state,
     )
     .await;
@@ -854,11 +871,12 @@ async fn the_loading_note_stays_until_the_diff_is_drawn(cx: &mut TestAppContext)
     let bin = TempDir::new().unwrap();
     let hold = bin.path().join("hold");
     holdable_git(bin.path(), &hold);
-    let (_root, window, mut state) = build(
+    let (_root, window, _, mut state) = build(
         cx,
         None,
         None,
         Some(bin.path().as_os_str().to_owned()),
+        None,
         Core::state,
     )
     .await;
@@ -918,6 +936,8 @@ async fn split_with_a_saved_terminal(cx: &mut TestAppContext, height: f32) -> Sp
         state_dir: root.path().join("state"),
         search_path: std::env::var_os("PATH"),
         home_dir: None,
+        visual: None,
+        editor: None,
     };
     fs::create_dir_all(&config.config_dir).unwrap();
     let core = Core::start(config).unwrap();
@@ -1007,4 +1027,432 @@ async fn a_saved_terminal_is_drawn_whole_in_a_high_window(cx: &mut TestAppContex
         split.terminal
     );
     assert_eq!(split.saved, SAVED_TERMINAL);
+}
+
+fn cursor_of(cx: &mut TestAppContext, workspace: &Entity<Workspace>) -> Option<Cursor> {
+    cx.read(|cx| workspace.read(cx).review_pane().read(cx).cursor().cloned())
+}
+
+async fn wait_for_id(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
+    cx.wait_for(window, UI_TIMEOUT, |window, _| {
+        window.try_find(id).is_some()
+    })
+    .await;
+    settle_panels(cx, window);
+}
+
+#[cfg(unix)]
+struct Editor {
+    _root: TempDir,
+    tmp: TempDir,
+    _fixture: FixtureRepo,
+    window: AnyWindowHandle,
+    repo: Arc<Path>,
+}
+
+#[cfg(unix)]
+impl Editor {
+    async fn open(cx: &mut TestAppContext, name: &str, code: i32) -> Self {
+        Self::open_on(cx, diff_repo(), name, code).await
+    }
+
+    async fn open_on(cx: &mut TestAppContext, fixture: FixtureRepo, name: &str, code: i32) -> Self {
+        let tmp = TempDir::new().unwrap();
+        let bin = editor_bin(&tmp.path().join("bin"));
+        let visual = fake_editor(&bin, name, &tmp.path().join("out"), code);
+        let (root, window, _, state) = build(
+            cx,
+            None,
+            Some(fixture.path()),
+            Some(bin.into()),
+            Some(visual.into()),
+            Core::state,
+        )
+        .await;
+        cx.update_window(window, |_, window, _| window.activate_window())
+            .unwrap();
+        settle(cx, window);
+        wait_for_id(cx, window, "cursor-bar").await;
+        let repo = state
+            .borrow()
+            .projects
+            .iter()
+            .find_map(|project| match &project.load {
+                ProjectLoad::Ready(repo) => Some(repo.path.clone()),
+                _ => None,
+            })
+            .unwrap();
+
+        Self {
+            _root: root,
+            tmp,
+            _fixture: fixture,
+            window,
+            repo,
+        }
+    }
+
+    fn wrote(&self, cx: &mut TestAppContext, line: u32, file: &str) {
+        let out = self.tmp.path().join("out");
+        let expected = format!("fake-visual\n+{line}\n{}\n", self.repo.join(file).display());
+        let started = Instant::now();
+        while !fs::read_to_string(&out).is_ok_and(|text| text == expected) {
+            assert!(
+                started.elapsed() < UI_TIMEOUT,
+                "the editor got {:?}, not {expected:?}",
+                fs::read_to_string(&out)
+            );
+            std::thread::sleep(IDLE_WAIT);
+            settle(cx, self.window);
+        }
+        fs::remove_file(out).unwrap();
+    }
+
+    fn right_click(&self, cx: &mut TestAppContext, id: &'static str) {
+        cx.update_window(self.window, |_, window, cx| {
+            let at = window.find(id).bounds().center();
+            window.pointer_move(at, None, cx);
+            window.pointer_down(at, MouseButton::Right, cx);
+            window.pointer_up(at, MouseButton::Right, cx);
+        })
+        .unwrap();
+        settle(cx, self.window);
+    }
+
+    fn label_y(&self, cx: &mut TestAppContext, label: &str) -> Pixels {
+        cx.update_window(self.window, |_, window, _| {
+            window.find_by_label(label).bounds().center().y
+        })
+        .unwrap()
+    }
+}
+
+// AC 37
+// GIVEN the diff_repo fixture, on a fake $VISUAL and a PATH of only git and the fakes
+// WHEN secondary-o is pressed, then after each of n, ], k, j, [ and p
+// THEN the editor gets (+1, .gitattributes), (+2, .gitattributes), (+6, gen.js), (+5, gen.js),
+//   (+6, gen.js), (+1, .gitattributes), (+6, gen.js)
+// AND after the first the text "Opening .gitattributes:1" exists
+#[cfg(unix)]
+#[gpui_kit::test]
+async fn secondary_o_opens_the_cursor_line(cx: &mut TestAppContext) {
+    let editor = Editor::open(cx, "fake-visual", 0).await;
+    let window = editor.window;
+
+    press(cx, window, "secondary-o");
+
+    editor.wrote(cx, 1, ".gitattributes");
+    assert!(has_label(cx, window, "Opening .gitattributes:1"));
+
+    for (key, line, file) in [
+        ("n", 2, ".gitattributes"),
+        ("]", 6, "gen.js"),
+        ("k", 5, "gen.js"),
+        ("j", 6, "gen.js"),
+        ("[", 1, ".gitattributes"),
+        ("p", 6, "gen.js"),
+    ] {
+        press(cx, window, key);
+        press(cx, window, "secondary-o");
+
+        editor.wrote(cx, line, file);
+    }
+}
+
+// AC 37a
+// GIVEN the diff_repo fixture on the Changes tab
+// WHEN "change-gen.js" is right-clicked
+// THEN the menu holds "Mark as viewed", "Open in editor", "Copy path" in that order
+// WHEN "Open in editor" is clicked
+// THEN the editor gets (+1, gen.js)
+// AND the text "Opening gen.js:1" exists
+#[cfg(unix)]
+#[gpui_kit::test]
+async fn the_changes_menu_opens_in_the_editor(cx: &mut TestAppContext) {
+    let editor = Editor::open(cx, "fake-visual", 0).await;
+    let window = editor.window;
+    wait_for_id(cx, window, "change-gen.js").await;
+
+    editor.right_click(cx, "change-gen.js");
+
+    let mark = editor.label_y(cx, "Mark as viewed");
+    let open = editor.label_y(cx, "Open in editor");
+    let copy = editor.label_y(cx, "Copy path");
+    assert!(mark < open && open < copy);
+
+    click_label(cx, window, "Open in editor");
+
+    editor.wrote(cx, 1, "gen.js");
+    assert!(has_label(cx, window, "Opening gen.js:1"));
+}
+
+// AC 37b
+// GIVEN the diff_repo fixture on the Explorer tab
+// WHEN "entry-gen.js" is right-clicked
+// THEN the menu holds "Open in editor", "Copy path" in that order
+// WHEN "Open in editor" is clicked
+// THEN the editor gets (+1, gen.js)
+#[cfg(unix)]
+#[gpui_kit::test]
+async fn the_explorer_menu_opens_in_the_editor(cx: &mut TestAppContext) {
+    let editor = Editor::open(cx, "fake-visual", 0).await;
+    let window = editor.window;
+    click(cx, window, "sidebar-tab-explorer");
+    wait_for_id(cx, window, "entry-gen.js").await;
+
+    editor.right_click(cx, "entry-gen.js");
+
+    let open = editor.label_y(cx, "Open in editor");
+    let copy = editor.label_y(cx, "Copy path");
+    assert!(open < copy);
+
+    click_label(cx, window, "Open in editor");
+
+    editor.wrote(cx, 1, "gen.js");
+}
+
+// AC 53
+// GIVEN the sidebar_repo working tree, its diff shown, the Explorer tree focused by a click on "docs/guide"
+// WHEN down highlights the unchanged file docs/guide/intro.md and secondary-o is pressed
+// THEN the editor gets (+1, docs/guide/intro.md)
+// AC 54
+// WHEN enter opens that file in the plain file view, a click there takes the focus and secondary-o is pressed
+// THEN the editor gets (+1, docs/guide/intro.md)
+// Added 2026-12-23 (AC 60): the editor's own cursor counts, so it goes to line 1 first
+#[cfg(unix)]
+#[gpui_kit::test]
+async fn secondary_o_takes_the_highlighted_row_and_the_open_file(cx: &mut TestAppContext) {
+    let editor = Editor::open_on(cx, sidebar_repo(), "fake-visual", 0).await;
+    let window = editor.window;
+    click(cx, window, "sidebar-tab-explorer");
+    wait_for_id(cx, window, "entry-docs").await;
+    click(cx, window, "entry-docs");
+    wait_for_id(cx, window, "entry-docs/guide").await;
+    click(cx, window, "entry-docs/guide");
+    wait_for_id(cx, window, "entry-docs/guide/intro.md").await;
+
+    press(cx, window, "down");
+    press(cx, window, "secondary-o");
+
+    editor.wrote(cx, 1, "docs/guide/intro.md");
+
+    press(cx, window, "enter");
+    wait_for_id(cx, window, "file-view").await;
+    click(cx, window, "file-view");
+    press(cx, window, "secondary-home");
+    press(cx, window, "secondary-o");
+
+    editor.wrote(cx, 1, "docs/guide/intro.md");
+}
+
+// AC 60, AC 60a
+// GIVEN the unchanged new.txt of the diff_repo fixture open in the plain file view
+// WHEN down is pressed twice there, then secondary-o
+// THEN the editor gets (+3, new.txt)
+// WHEN the view is right-clicked on its first line
+// THEN the menu holds "Copy" and "Open in editor", not "Go to Definition", "Cut" or "Paste"
+// Added 2026-12-23 (second review): nothing is selected, so "Copy" is disabled
+// WHEN "Open in editor" is clicked
+// THEN the editor gets (+1, new.txt)
+#[cfg(unix)]
+#[gpui_kit::test]
+async fn the_plain_view_opens_its_own_line(cx: &mut TestAppContext) {
+    let editor = Editor::open(cx, "fake-visual", 0).await;
+    let window = editor.window;
+    click(cx, window, "sidebar-tab-explorer");
+    wait_for_id(cx, window, "entry-new.txt").await;
+    click(cx, window, "entry-new.txt");
+    wait_for_id(cx, window, "file-view").await;
+    click(cx, window, "file-view");
+    press(cx, window, "secondary-home");
+    for _ in 0..2 {
+        press(cx, window, "down");
+    }
+
+    press(cx, window, "secondary-o");
+
+    editor.wrote(cx, 3, "new.txt");
+
+    let first_line = cx
+        .update_window(window, |_, window, _| {
+            let view = window.find("file-view").bounds();
+            view.origin + point(px(200.), px(PLAIN_VIEW_FIRST_LINE))
+        })
+        .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        window.pointer_move(first_line, None, cx);
+        window.pointer_down(first_line, MouseButton::Right, cx);
+        window.pointer_up(first_line, MouseButton::Right, cx);
+    })
+    .unwrap();
+    settle(cx, window);
+
+    for (label, there) in [
+        ("Copy", true),
+        ("Open in editor", true),
+        ("Go to Definition", false),
+        ("Cut", false),
+        ("Paste", false),
+    ] {
+        assert_eq!(has_label(cx, window, label), there, "{label}");
+    }
+    let copy_disabled = cx
+        .update_window(window, |_, window, _| {
+            window.find_by_label("Copy").disabled()
+        })
+        .unwrap();
+    assert_eq!(copy_disabled, Some(true));
+
+    click_label(cx, window, "Open in editor");
+
+    editor.wrote(cx, 1, "new.txt");
+}
+
+// AC 62
+// GIVEN the diff_repo fixture, on a $VISUAL that exits 3
+// WHEN secondary-o is pressed and the failure arrives
+// THEN the notice is shown and "Opening .gitattributes:1" is not
+#[cfg(unix)]
+#[gpui_kit::test]
+async fn one_note_at_a_time_about_the_editor(cx: &mut TestAppContext) {
+    let editor = Editor::open(cx, "fake-fail", 3).await;
+    let window = editor.window;
+    let failure = "Couldn't open in editor: fake-fail failed (exit status: 3)";
+    press(cx, window, "secondary-o");
+    cx.wait_for(window, UI_TIMEOUT, |window, _| {
+        window.try_find_by_label(failure).is_some()
+    })
+    .await;
+    settle(cx, window);
+
+    assert!(!has_label(cx, window, "Opening .gitattributes:1"));
+}
+
+// AC 38
+// GIVEN the diff_repo fixture, on a $VISUAL that exits 3
+// WHEN secondary-o is pressed
+// THEN the text "Couldn't open in editor: fake-fail failed (exit status: 3)" exists
+#[cfg(unix)]
+#[gpui_kit::test]
+async fn a_failing_editor_shows_a_notice(cx: &mut TestAppContext) {
+    let editor = Editor::open(cx, "fake-fail", 3).await;
+    press(cx, editor.window, "secondary-o");
+
+    cx.wait_for(editor.window, UI_TIMEOUT, |window, _| {
+        window
+            .try_find_by_label("Couldn't open in editor: fake-fail failed (exit status: 3)")
+            .is_some()
+    })
+    .await;
+}
+
+// AC 37c
+// GIVEN the sidebar_repo working tree, README.md the first change, the cursor moved off it
+// WHEN the Explorer tree is focused by a click on the folder row "docs" and n is pressed
+// THEN the pane's cursor() is on the first change
+// WHEN the unchanged file docs/guide/intro.md is opened from Explorer and n is pressed
+// THEN cursor() is the same as before
+#[gpui_kit::test]
+async fn motions_work_from_a_tree_but_not_over_a_plain_file(cx: &mut TestAppContext) {
+    let fixture = sidebar_repo();
+    let (_root, window, workspace, mut state) = build(
+        cx,
+        None,
+        Some(fixture.path()),
+        std::env::var_os("PATH"),
+        None,
+        Core::state,
+    )
+    .await;
+    cx.update_window(window, |_, window, _| window.activate_window())
+        .unwrap();
+    settle(cx, window);
+    wait_for_id(cx, window, "change-README.md").await;
+    let first = cursor_of(cx, &workspace);
+    let readme = DiffLinePosition::new("README.md", DiffSide::Modified, 2);
+    assert_eq!(first, Some(Cursor::Line(readme)));
+    press(cx, window, "n");
+    assert_ne!(cursor_of(cx, &workspace), first);
+
+    click(cx, window, "sidebar-tab-explorer");
+    wait_for_id(cx, window, "entry-docs").await;
+    click(cx, window, "entry-docs");
+    press(cx, window, "n");
+
+    assert_eq!(cursor_of(cx, &workspace), first);
+
+    click(cx, window, "entry-docs/guide");
+    click(cx, window, "entry-docs/guide/intro.md");
+    state
+        .wait_for(|s| {
+            s.reviews.values().any(|review| {
+                review
+                    .open_file
+                    .as_ref()
+                    .is_some_and(|file| matches!(file.load, FileLoad::Ready(_)))
+            })
+        })
+        .await
+        .unwrap();
+    settle_panels(cx, window);
+    press(cx, window, "n");
+
+    assert_eq!(cursor_of(cx, &workspace), first);
+}
+
+// AC 40
+// GIVEN the diff_repo fixture opened
+// WHEN ? is pressed
+// THEN the rows "Next or previous line", "Next or previous change", "Next or previous file"
+//   and "Open in editor" exist
+// AND the texts "j / k", "n / p", "] / [" and "Ctrl-O" exist
+#[gpui_kit::test]
+async fn shortcut_list_has_the_navigation_rows(cx: &mut TestAppContext) {
+    let fixture = diff_repo();
+    let (_root, window, mut state) = harness(cx, Core::state).await;
+    open_fixture(cx, window, fixture.path()).await;
+    state.wait_for(review_ready).await.unwrap();
+    wait_for_text(cx, window, "+1").await;
+
+    press(cx, window, "?");
+
+    for row in [
+        "Next or previous line",
+        "Next or previous change",
+        "Next or previous file",
+        "Open in editor",
+    ] {
+        assert!(has_row(cx, window, row), "no row {row}");
+    }
+    for keys in ["j / k", "n / p", "] / [", "Ctrl-O"] {
+        assert!(has_text(cx, window, keys), "no keys {keys}");
+    }
+}
+
+// AC 41
+// GIVEN settings "single_key_shortcuts = false" and the diff_repo fixture opened
+// WHEN the shortcut list is opened through the palette
+// THEN the rows "Open in editor" and "Go to file" exist
+// AND no row "Next or previous line" exists
+#[gpui_kit::test]
+async fn shortcut_list_without_single_keys_keeps_open_in_editor(cx: &mut TestAppContext) {
+    let fixture = diff_repo();
+    let (_root, window, mut state) = harness_with(
+        cx,
+        Some("single_key_shortcuts = false\n"),
+        None,
+        Core::state,
+    )
+    .await;
+    open_fixture(cx, window, fixture.path()).await;
+    state.wait_for(review_ready).await.unwrap();
+    wait_for_text(cx, window, "+1").await;
+
+    press(cx, window, "secondary-shift-p");
+    input(cx, window, "keyboard shortcuts");
+    press(cx, window, "enter");
+
+    assert!(has_row(cx, window, "Open in editor"));
+    assert!(has_row(cx, window, "Go to file"));
+    assert!(!has_label(cx, window, "Next or previous line"));
 }

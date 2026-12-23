@@ -130,6 +130,8 @@ async fn launch<R>(
         state_dir: root.path().join("state"),
         search_path: std::env::var_os("PATH"),
         home_dir: None,
+        visual: None,
+        editor: None,
     };
     fs::create_dir_all(&config.config_dir).unwrap();
     if let Some(text) = settings {
@@ -972,6 +974,7 @@ async fn a_mark_survives_a_restart(cx: &mut TestAppContext) {
 // GIVEN the branch review shown
 // WHEN the header of src/b.rs is right-clicked
 // THEN the menu rows are "Mark as viewed" (key hint "v") above "Copy path"
+// Superseded 2026-12-22 (E10, AC 34): "Open in editor" comes between them
 // WHEN "Copy path" is clicked
 // THEN the clipboard holds "src/b.rs"
 // AND the status message is "Path copied"
@@ -996,15 +999,16 @@ async fn the_header_menu_marks_and_copies_the_path(cx: &mut TestAppContext) {
         Point::new(toggle.x - px(HEADER_OFFSET), toggle.y),
     );
 
-    let (mark_y, copy_y) = cx
+    let (mark_y, open_y, copy_y) = cx
         .update_window(env.window, |_, window, _| {
             (
                 window.find_by_label("Mark as viewed").bounds().center().y,
+                window.find_by_label("Open in editor").bounds().center().y,
                 window.find_by_label("Copy path").bounds().center().y,
             )
         })
         .unwrap();
-    assert!(mark_y < copy_y);
+    assert!(mark_y < open_y && open_y < copy_y);
     assert!(has_text(cx, env.window, "v"));
 
     click_label(cx, env.window, "Copy path");
@@ -1830,6 +1834,7 @@ async fn go_to_file_needs_a_review(cx: &mut TestAppContext) {
 // THEN the sheet lists "Go to file" with the keys "Ctrl-P"
 // AND then "Mark viewed and go to next" with "v" and "Unified or split"
 // (the group headings "Navigate" and "Review" are not observable)
+// Superseded 2026-12-22 (E10, AC 40): the three pairs come before "Go to file"
 #[cfg(target_os = "linux")]
 #[gpui_kit::test]
 async fn the_shortcut_sheet_lists_go_to_file_and_mark_viewed(cx: &mut TestAppContext) {
@@ -1839,9 +1844,13 @@ async fn the_shortcut_sheet_lists_go_to_file_and_mark_viewed(cx: &mut TestAppCon
 
     let rows = overlay_rows(cx, env.window);
     assert_eq!(
-        rows[..3],
+        rows[..7],
         [
+            "Next or previous line",
+            "Next or previous change",
+            "Next or previous file",
             "Go to file",
+            "Open in editor",
             "Mark viewed and go to next",
             "Unified or split"
         ]
@@ -2278,8 +2287,9 @@ async fn unmarking_expands_a_file_when_all_are_collapsed(cx: &mut TestAppContext
 // GIVEN the branch review launched with src/a/x.rs viewed: it is collapsed at the very top
 // WHEN settle_frames runs
 // THEN env.active(app) is src/a/x.rs
+// Superseded 2026-12-23 (E10, AC 63): the active file is src/b.rs, where the cursor starts
 #[gpui_kit::test]
-async fn a_collapsed_file_at_the_top_is_active(cx: &mut TestAppContext) {
+async fn a_collapsed_file_at_the_top_leaves_the_cursors_file_active(cx: &mut TestAppContext) {
     let fixture = sidebar_repo();
     let env = launch(
         cx,
@@ -2296,7 +2306,7 @@ async fn a_collapsed_file_at_the_top_is_active(cx: &mut TestAppContext) {
     settle_frames(cx, env.window);
 
     assert!(cx.read(|app| env.collapsed(app, X)));
-    assert_eq!(cx.read(|app| env.active(app)).as_deref(), Some(X));
+    assert_eq!(cx.read(|app| env.active(app)).as_deref(), Some("src/b.rs"));
 }
 
 // AC 103
@@ -2305,6 +2315,7 @@ async fn a_collapsed_file_at_the_top_is_active(cx: &mut TestAppContext) {
 // THEN src/a/x.rs is expanded
 // AND y(src/a/x.rs) == top within 1 px
 // AND env.active(app) is src/a/x.rs
+// Superseded 2026-12-23 (E10, AC 63): the active file stays src/b.rs, where the cursor is
 #[gpui_kit::test]
 async fn unmarking_the_collapsed_file_at_the_top_keeps_it_there(cx: &mut TestAppContext) {
     let fixture = sidebar_repo();
@@ -2327,7 +2338,7 @@ async fn unmarking_the_collapsed_file_at_the_top_keeps_it_there(cx: &mut TestApp
 
     assert!(!cx.read(|app| env.collapsed(app, X)));
     assert_near(toggle_y(cx, env.window, X), top);
-    assert_eq!(cx.read(|app| env.active(app)).as_deref(), Some(X));
+    assert_eq!(cx.read(|app| env.active(app)).as_deref(), Some("src/b.rs"));
 }
 
 // AC 104
@@ -2451,6 +2462,7 @@ fn reloaded(review: &Review) -> Review {
 // WHEN the same files are shown again as new Arcs
 // THEN y(a.txt) == top within 1 px
 // AND active_file() is still Some("a.txt")
+// Superseded 2026-12-23 (E10, AC 63): active_file() is Some("b.txt"), where the cursor is, before and after
 #[gpui_kit::test]
 async fn a_reload_keeps_a_collapsed_header_at_the_top(cx: &mut TestAppContext) {
     let harness = open_pane(cx).await;
@@ -2465,14 +2477,14 @@ async fn a_reload_keeps_a_collapsed_header_at_the_top(cx: &mut TestAppContext) {
     harness.show(cx, &review, false);
     settle_frames(cx, harness.window);
     assert!(harness.collapsed(cx, "a.txt"));
-    assert_eq!(harness.active(cx).as_deref(), Some("a.txt"));
+    assert_eq!(harness.active(cx).as_deref(), Some("b.txt"));
     let top = toggle_y(cx, harness.window, "a.txt");
 
     harness.show(cx, &reloaded(&review), false);
     settle_frames(cx, harness.window);
 
     assert_near(toggle_y(cx, harness.window, "a.txt"), top);
-    assert_eq!(harness.active(cx).as_deref(), Some("a.txt"));
+    assert_eq!(harness.active(cx).as_deref(), Some("b.txt"));
 }
 
 // AC 118

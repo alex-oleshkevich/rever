@@ -8,7 +8,7 @@ use std::{
 };
 
 use gpui_kit::{
-    AppContext, Bounds, Entity, Modifiers, PlatformInput, Point, ScrollDelta, ScrollEvent,
+    AppContext, Bounds, Context, Entity, Modifiers, PlatformInput, Point, ScrollDelta, ScrollEvent,
     ScrollSource, TestAppContext, TouchPhase, WindowBounds, WindowHandle, WindowOptions,
     component::diff::{DiffMode, DiffSide},
     px, size,
@@ -33,6 +33,7 @@ const TOGGLES: usize = 10;
 const VIEWED_MARKS: usize = 50;
 const VIEWED_FILES: usize = 100;
 const TYPED_LINES: usize = 20;
+const MOTIONS: usize = 200;
 const LOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const METRICS: Metrics = Metrics {
     title_bar: px(34.),
@@ -46,6 +47,8 @@ const METRICS: Metrics = Metrics {
 
 #[global_allocator]
 static GLOBAL: MiMalloc = MiMalloc;
+
+type Motion = fn(&mut ReviewPane, bool, &mut Context<ReviewPane>);
 
 struct Stats(Vec<Duration>);
 
@@ -426,6 +429,34 @@ async fn review_suite(cx: &mut TestAppContext) {
         Stats(toggles).line("mode toggle (unified/split)")
     );
     println!("[review pane] peak RSS {:.0} MB", rss_mb("VmHWM"));
+
+    let motions: [(&str, DiffMode, Motion); 4] = [
+        ("j (move_line)", DiffMode::Unified, ReviewPane::move_line),
+        (
+            "n (move_change)",
+            DiffMode::Unified,
+            ReviewPane::move_change,
+        ),
+        ("] (move_file)", DiffMode::Unified, ReviewPane::move_file),
+        (
+            "j (move_line, split)",
+            DiffMode::Split,
+            ReviewPane::move_line,
+        ),
+    ];
+    for (name, mode, motion) in motions {
+        timed(cx, handle, |_, cx| {
+            pane.update(cx, |p, cx| p.ask_mode(mode, cx))
+        });
+        let presses = (0..MOTIONS)
+            .map(|_| {
+                timed(cx, handle, |_, cx| {
+                    pane.update(cx, |p, cx| motion(p, true, cx))
+                })
+            })
+            .collect();
+        println!("[review pane] {}", Stats(presses).line(name));
+    }
 
     cx.update_window(handle.into(), |_, window, _| window.remove_window())
         .unwrap();

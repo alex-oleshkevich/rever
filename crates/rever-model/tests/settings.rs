@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use rever_model::{
-    Control, DiffView, Effect, Msg, NoticeSource, Page, ProjectSettings, REGISTRY, Scope, Setting,
-    SettingKey, Settings, State, Theme, UiMsg, settings_pages, settings_rows, update,
+    Control, DiffView, Effect, Msg, NoticeSource, Page, ProjectSettings, REGISTRY, ReviewId, Scope,
+    Setting, SettingKey, Settings, State, Theme, UiMsg, settings_pages, settings_rows, update,
 };
 
 const DEFAULT_UI_FONT_SIZE: u16 = 14;
@@ -407,6 +407,33 @@ fn action_notice_survives_a_reload() {
     assert_eq!(state.notices.len(), 1);
     assert_eq!(state.notices[0].source, NoticeSource::Action);
     assert_eq!(&*state.notices[0].text, "Couldn't open settings.toml: x");
+}
+
+// E10, AC 61
+// GIVEN the notice "Couldn't open in editor: a failed" and a settings notice
+// WHEN the user opens a file in the editor again
+// THEN only the settings notice is left
+// WHEN that fails too
+// THEN the new notice is shown
+#[test]
+fn opening_in_the_editor_again_clears_the_last_failure() {
+    let mut state = State::default();
+    let failed = |name: &str| format!("Couldn't open in editor: {name} failed");
+    update(&mut state, Msg::Settings(Err("settings.toml: x".into())));
+    update(&mut state, Msg::ActionFailed(failed("a")));
+    assert_eq!(state.notices.len(), 2);
+
+    update(
+        &mut state,
+        Msg::Ui(UiMsg::OpenInEditor(ReviewId(9), "a.txt".into(), 1)),
+    );
+
+    assert_eq!(state.notices.len(), 1);
+    assert_eq!(state.notices[0].source, NoticeSource::Settings);
+
+    update(&mut state, Msg::ActionFailed(failed("b")));
+
+    assert_eq!(&*state.notices[1].text, failed("b"));
 }
 
 // GIVEN a fresh state

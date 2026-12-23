@@ -19,6 +19,7 @@ use rever_core::{FileStatus, Listing, Review, UiMsg};
 use rever_ui::{Palette, error_detail, menu, path_tree};
 
 use crate::{
+    changes::open_in_editor_item,
     sidebar::{
         INDENT_BASE, ROW_HEIGHT, SidebarEvent, TREE_ICON_SIZE, copy_path_item, file_color,
         folder_icon, selected_file, tree_row,
@@ -186,6 +187,7 @@ impl Render for ExplorerView {
         let view = cx.entity().downgrade();
         let changed = self.changed.clone();
         let menu_view = view.clone();
+        let review_id = review.review_id;
 
         let tree = Tree::new(&self.tree, move |_, entry, selected, _, _| {
             let item = entry.item();
@@ -241,7 +243,13 @@ impl Render for ExplorerView {
                 return popup;
             }
             let path: Arc<str> = Arc::from(&*entry.item().id);
-            menu(popup).item(copy_path_item(menu_view.clone(), path))
+            menu(popup)
+                .item(open_in_editor_item(
+                    menu_view.clone(),
+                    review_id,
+                    path.clone(),
+                ))
+                .item(copy_path_item(menu_view.clone(), path))
         });
 
         let no_files = ready(&review.listing).is_some_and(|paths| paths.is_empty());

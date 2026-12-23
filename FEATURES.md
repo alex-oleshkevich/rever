@@ -129,9 +129,9 @@ Track what you've read. Needs: E8.
 
 Move through a review without the mouse, and jump to the code. Needs: E6.
 
-- 📋 `j` `k` lines, `n` `p` changes, `]` `[` files, across hunk and file boundaries
-- 📋 Visible cursor line
-- 📋 Open in editor (`Ctrl-O`, right-click): `$VISUAL` or Zed at the current file and line, `$EDITOR` split with `shlex`, for local sources
+- ✅ `j` `k` lines, `n` `p` changes, `]` `[` files, across hunk and file boundaries
+- ✅ Visible cursor line
+- ✅ Open in editor (`Ctrl-O`, right-click): `$VISUAL` or Zed at the current file and line, `$EDITOR` split with `shlex`, for local sources
 
 ## E11. Local drafts and export (M)
 

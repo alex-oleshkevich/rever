@@ -5,6 +5,7 @@ pub mod file_view;
 pub mod history;
 pub mod keymap;
 pub mod logs;
+pub mod nav;
 pub mod review_pane;
 pub mod settings;
 pub mod sidebar;

@@ -7,7 +7,7 @@ use gpui_kit::{
     base::TestTextExt as _,
     component::{
         IconName,
-        input::{Editor, EditorState},
+        input::{Copy, Editor, EditorState},
         v_flex,
     },
     div, px,
@@ -16,7 +16,8 @@ use rever_core::{FileLoad, FileText, OpenFile, ReviewId, UiMsg};
 use rever_ui::{Palette, empty_state, error_detail, icon_button, panel_head};
 
 use crate::{
-    commands::key_tooltip, sidebar::SidebarEvent, targets::display_text, workspace::CloseFile,
+    commands::key_tooltip, review_pane::OpenInEditor, sidebar::SidebarEvent, targets::display_text,
+    workspace::CloseFile,
 };
 
 const HEAD_HEIGHT: f32 = 34.;
@@ -50,6 +51,13 @@ impl FileView {
     pub fn editor_focus(&self, cx: &App) -> Option<FocusHandle> {
         self.file.as_ref().and_then(text)?;
         Some(self.editor.read(cx).focus_handle(cx))
+    }
+
+    pub fn line(&self, cx: &App) -> u32 {
+        if self.file.as_ref().and_then(text).is_none() {
+            return 1;
+        }
+        self.editor.read(cx).cursor_position().line + 1
     }
 
     pub fn show(
@@ -124,16 +132,27 @@ impl Render for FileView {
 
         let body = match &file.load {
             FileLoad::Loading { .. } => div().flex_1().into_any_element(),
-            FileLoad::Ready(FileText::Text(_)) => div()
-                .flex_1()
-                .min_h_0()
-                .child(
-                    Editor::new(&self.editor)
-                        .readonly(true)
-                        .bordered(false)
-                        .size_full(),
-                )
-                .into_any_element(),
+            FileLoad::Ready(FileText::Text(_)) => {
+                let editor = self.editor.clone();
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        Editor::new(&self.editor)
+                            .readonly(true)
+                            .bordered(false)
+                            .size_full()
+                            .context_menu(move |menu, _, cx| {
+                                menu.menu_with_disabled(
+                                    "Copy",
+                                    !editor.read(cx).is_copyable(),
+                                    Box::new(Copy),
+                                )
+                                .menu("Open in editor", Box::new(OpenInEditor))
+                            }),
+                    )
+                    .into_any_element()
+            }
             FileLoad::Ready(FileText::Binary) => empty_state("Binary file", cx).into_any_element(),
             FileLoad::Ready(FileText::TooLarge) => {
                 empty_state("File too large to show", cx).into_any_element()

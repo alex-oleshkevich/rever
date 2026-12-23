@@ -15,6 +15,7 @@ mimalloc = "0.1.52"
 tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "sync", "macros", "process", "time", "io-util"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
+shlex = "2.0.1"
 tempfile = "3.27.0"
 which = "8.0.7"
 thiserror = "2.0.21"
