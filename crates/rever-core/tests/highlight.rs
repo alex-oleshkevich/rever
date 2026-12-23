@@ -31,6 +31,20 @@ const PYTHON_FSTRINGS: [usize; 3] = [200, 384, 385];
 const PYTHON_LAST_SAFE: usize = 200;
 const PYTHON_LAST_TABS: usize = 25;
 const FSTRING_OPENERS: usize = 255;
+const RUBY_QUOTES: [usize; 3] = [202, 203, 204];
+const RUBY_LONG_WORD: usize = 300;
+const RUBY_STRINGS: usize = 200;
+const RUBY_SLASHES_LAST_SAFE: usize = 199;
+const RUBY_LETTERS_LAST_SAFE: usize = 255;
+const KOTLIN_DOLLARS: [usize; 3] = [512, 513, 514];
+const KOTLIN_DOLLARS_LAST_SAFE: usize = 500;
+const SCANNER_CHARS: usize = 200_000;
+const SCANNER_LIMIT: Duration = Duration::from_millis(500);
+const SCANNER_BOUND: Duration = Duration::from_secs(5);
+const ACCENTS_IN_COMMENT: usize = 3_000;
+const ALIGNMENTS: usize = 4;
+const EURO_LIMITS_MS: [u64; 4] = [1, 2, 5, 10];
+const EUROS_IN_TEXT: usize = 690_000;
 
 // a word, which occurrence of it, and its color
 type Word<'a> = (&'a str, usize, Option<Kind>);
@@ -296,6 +310,142 @@ fn every_language_colors_its_sample() {
 }
 
 #[test]
+fn slice_three_languages_color_their_samples() {
+    // AC 1 for the eleven languages of slice 3.
+    // GIVEN the eleven samples of slice 3 with their words
+    // WHEN each sample is highlighted with a limit of 60 s
+    // THEN every byte of the first occurrence of each listed word has its kind
+    // AND a word listed as plain has no color on any byte
+    let highlights = Highlights::new(GENEROUS);
+    let cases: &[(&str, &str, &[Word])] = &[
+        (
+            "c",
+            "int main(void) { return 1; } // c\n",
+            &[
+                ("int", 0, Some(Kind::Type)),
+                ("main", 0, Some(Kind::Function)),
+                ("return", 0, Some(Kind::Keyword)),
+                ("1", 0, Some(Kind::Number)),
+                ("// c", 0, Some(Kind::Comment)),
+            ],
+        ),
+        (
+            "cpp",
+            "class A { int b; }; // c\n",
+            &[
+                ("class", 0, Some(Kind::Keyword)),
+                ("A", 0, Some(Kind::Type)),
+                ("int", 0, Some(Kind::Type)),
+                ("// c", 0, Some(Kind::Comment)),
+            ],
+        ),
+        (
+            "java",
+            "class A { int f() { return 1; } } // c\n",
+            &[
+                ("class", 0, Some(Kind::Keyword)),
+                ("A", 0, Some(Kind::Type)),
+                ("int", 0, Some(Kind::Type)),
+                ("f", 0, Some(Kind::Function)),
+                ("1", 0, Some(Kind::Number)),
+                ("// c", 0, Some(Kind::Comment)),
+            ],
+        ),
+        (
+            "csharp",
+            "class A { int F() { return 1; } } // c\n",
+            &[
+                ("class", 0, Some(Kind::Keyword)),
+                ("A", 0, Some(Kind::Type)),
+                ("int", 0, Some(Kind::Type)),
+                ("F", 0, Some(Kind::Function)),
+                ("1", 0, Some(Kind::Number)),
+                ("// c", 0, Some(Kind::Comment)),
+            ],
+        ),
+        (
+            "ruby",
+            "def run(a)\n  a.go(\"s\", 1)\nend # c\n",
+            &[
+                ("def", 0, Some(Kind::Keyword)),
+                ("run", 0, Some(Kind::Function)),
+                ("a", 0, None),
+                ("go", 0, Some(Kind::Function)),
+                ("\"s\"", 0, Some(Kind::String)),
+                ("1", 0, Some(Kind::Number)),
+                ("# c", 0, Some(Kind::Comment)),
+            ],
+        ),
+        (
+            "php",
+            "<?php\nfunction run() { return \"s\"; } // c\n",
+            &[
+                ("function", 0, Some(Kind::Keyword)),
+                ("run", 0, Some(Kind::Function)),
+                ("\"s\"", 0, Some(Kind::String)),
+                ("// c", 0, Some(Kind::Comment)),
+            ],
+        ),
+        (
+            "swift",
+            "func run() { let a = \"s\" } // c\n",
+            &[
+                ("func", 0, Some(Kind::Keyword)),
+                ("run", 0, Some(Kind::Function)),
+                ("let", 0, Some(Kind::Keyword)),
+                ("\"s\"", 0, Some(Kind::String)),
+                ("// c", 0, Some(Kind::Comment)),
+            ],
+        ),
+        (
+            "kotlin",
+            "fun run() { val a = \"s\" } // c\n",
+            &[
+                ("fun", 0, Some(Kind::Keyword)),
+                ("run", 0, Some(Kind::Function)),
+                ("val", 0, Some(Kind::Keyword)),
+                ("\"s\"", 0, Some(Kind::String)),
+                ("// c", 0, Some(Kind::Comment)),
+            ],
+        ),
+        (
+            "lua",
+            "local function run() return \"s\" end -- c\n",
+            &[
+                ("local", 0, Some(Kind::Keyword)),
+                ("function", 0, Some(Kind::Keyword)),
+                ("run", 0, Some(Kind::Function)),
+                ("\"s\"", 0, Some(Kind::String)),
+                ("-- c", 0, Some(Kind::Comment)),
+            ],
+        ),
+        (
+            "sql",
+            "SELECT a FROM t WHERE b = 1; -- c\n",
+            &[
+                ("SELECT", 0, Some(Kind::Keyword)),
+                ("t", 0, Some(Kind::Type)),
+                ("1", 0, Some(Kind::Number)),
+                ("-- c", 0, Some(Kind::Comment)),
+            ],
+        ),
+        (
+            "diff",
+            "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n",
+            &[
+                ("@@ -1 +1 @@", 0, Some(Kind::Macro)),
+                ("-old", 0, Some(Kind::Keyword)),
+                ("+new", 0, Some(Kind::String)),
+            ],
+        ),
+    ];
+    for (language, text, words) in cases {
+        let spans = highlights.highlight(language, text);
+        assert_words(language, text, &spans, words);
+    }
+}
+
+#[test]
 fn unknown_languages_stay_plain() {
     // AC 2: an unknown language or an empty text has no spans.
     // GIVEN the pairs make/"a: b", text/"fn", ""/"fn" and rust/""
@@ -483,6 +633,7 @@ fn hostile_text_never_breaks_the_highlighter() {
     // THEN the spans are in order, do not overlap and are not empty
     // AND they end within the text
     // AND they start and end on character boundaries
+    // Superseded 2026-12-23 (E7): the list also has the eleven languages of slice 3.
     let languages = [
         "rust",
         "go",
@@ -497,6 +648,17 @@ fn hostile_text_never_breaks_the_highlighter() {
         "yaml",
         "html",
         "markdown",
+        "c",
+        "cpp",
+        "java",
+        "csharp",
+        "ruby",
+        "php",
+        "swift",
+        "kotlin",
+        "lua",
+        "sql",
+        "diff",
     ];
     let pieces = [
         "(",
@@ -562,6 +724,64 @@ fn markdown_colors_its_fences_and_headings() {
             &[
                 ("div", 0, Some(Kind::Type)),
                 ("let", 0, Some(Kind::Keyword)),
+            ],
+        ),
+    ];
+    for (text, words) in cases {
+        let spans = highlights.highlight("markdown", text);
+        assert_words(&format!("{text:?}"), text, &spans, words);
+    }
+}
+
+#[test]
+fn markdown_colors_the_fences_of_slice_three() {
+    // AC 18 for the fence names of slice 3: each names its language and its inner text is colored.
+    // GIVEN markdown fences named c++, cs, c#, rb, kt and patch, each with a sample of its language
+    // WHEN each is highlighted with a limit of 60 s
+    // THEN each listed word is colored as in the sample of its language
+    let highlights = Highlights::new(GENEROUS);
+    let cases: &[(&str, &[Word])] = &[
+        (
+            "```c++\nclass A { int b; }; // c\n```\n",
+            &[
+                ("class", 0, Some(Kind::Keyword)),
+                ("int", 0, Some(Kind::Type)),
+            ],
+        ),
+        (
+            "```cs\nclass A { int F() { return 1; } } // c\n```\n",
+            &[
+                ("class", 0, Some(Kind::Keyword)),
+                ("F", 0, Some(Kind::Function)),
+            ],
+        ),
+        (
+            "```c#\nclass A { int F() { return 1; } } // c\n```\n",
+            &[
+                ("class", 0, Some(Kind::Keyword)),
+                ("F", 0, Some(Kind::Function)),
+            ],
+        ),
+        (
+            "```rb\ndef run(a)\n  a.go(\"s\", 1)\nend # c\n```\n",
+            &[
+                ("def", 0, Some(Kind::Keyword)),
+                ("run", 0, Some(Kind::Function)),
+                ("\"s\"", 0, Some(Kind::String)),
+            ],
+        ),
+        (
+            "```kt\nfun run() { val a = \"s\" } // c\n```\n",
+            &[
+                ("fun", 0, Some(Kind::Keyword)),
+                ("val", 0, Some(Kind::Keyword)),
+            ],
+        ),
+        (
+            "```patch\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n```\n",
+            &[
+                ("@@ -1 +1 @@", 0, Some(Kind::Macro)),
+                ("+new", 0, Some(Kind::String)),
             ],
         ),
     ];
@@ -782,4 +1002,254 @@ fn the_guards_leave_normal_text_alone() {
             .to_vec(),
         vec![]
     );
+}
+
+#[test]
+fn nested_ruby_heredocs_stay_plain() {
+    // AC 22: ruby texts past the guard end no process and stay plain, alone and in a fence.
+    // GIVEN ruby "\"#{" repeated n times, then "<<AAAA" and a line feed, for n = 202, 203 and 204
+    // AND ruby "<<", then "A" repeated 300 times, and a line feed
+    // AND ruby "x = 1", a line feed, then "<<-" and 300 "A"; "<<~'" and 300 "A" and "'"; "<<" and 150 "é", each with a line feed
+    // AND each text alone and in a markdown fence "# T\n\n```ruby\n" + text + "\n```\n"
+    // WHEN each is highlighted with a limit of 60 s
+    // THEN no text ends the process
+    // AND alone each returns no spans
+    // AND in the fence "# T" is Function and no byte of a refused text is in a span
+    let highlights = Highlights::new(GENEROUS);
+    let mut cases: Vec<(String, String)> = RUBY_QUOTES
+        .iter()
+        .map(|&n| (format!("{n} quotes"), "\"#{".repeat(n) + "<<AAAA\n"))
+        .collect();
+    cases.push((
+        format!("a heredoc word of {RUBY_LONG_WORD}"),
+        "<<".to_owned() + &"A".repeat(RUBY_LONG_WORD) + "\n",
+    ));
+    let long = "A".repeat(RUBY_LONG_WORD);
+    let accents = "é".repeat(RUBY_LONG_WORD / "é".len());
+    for (label, heredoc) in [
+        ("a dash", format!("<<-{long}")),
+        ("a quoted word", format!("<<~'{long}'")),
+        ("accents", format!("<<{accents}")),
+    ] {
+        cases.push((label.into(), format!("x = 1\n{heredoc}\n")));
+    }
+    for (label, text) in &cases {
+        assert_eq!(
+            highlights.highlight("ruby", text).to_vec(),
+            vec![],
+            "{label} alone"
+        );
+        assert_in_markdown(
+            &highlights,
+            &format!("{label} in a fence"),
+            "# T\n\n```ruby\n",
+            "\n```\n",
+            text,
+            true,
+        );
+    }
+}
+
+#[test]
+fn nested_kotlin_strings_stay_plain() {
+    // AC 23: kotlin texts with more than 500 dollar signs end no process and stay plain.
+    // GIVEN kotlin "\"${" repeated n times, for n = 512, 513 and 514
+    // AND each text alone and in a markdown fence "# T\n\n```kotlin\n" + text + "\n```\n"
+    // WHEN each is highlighted with a limit of 60 s
+    // THEN no text ends the process
+    // AND alone each returns no spans
+    // AND in the fence "# T" is Function and no byte of a refused text is in a span
+    let highlights = Highlights::new(GENEROUS);
+    for n in KOTLIN_DOLLARS {
+        let text = "\"${".repeat(n);
+        assert_eq!(
+            highlights.highlight("kotlin", &text).to_vec(),
+            vec![],
+            "{n} dollars alone"
+        );
+        assert_in_markdown(
+            &highlights,
+            &format!("{n} dollars in a fence"),
+            "# T\n\n```kotlin\n",
+            "\n```\n",
+            &text,
+            true,
+        );
+    }
+}
+
+#[test]
+fn the_guards_count_comment_text_too() {
+    // AC 24: comment text counts toward the ruby and kotlin guards, one past the limit stays plain.
+    // GIVEN ruby "# <<A " and "/" repeated 199 times, then the same with 200
+    // AND ruby "# <<" and "A" repeated 255 times, then the same with 256
+    // AND kotlin "// " and "$" repeated 500 times, then the same with 501
+    // WHEN each is highlighted with a limit of 60 s
+    // THEN the first of each pair returns one Comment span over the whole text, 0..205, 0..259 and 0..503
+    // AND the second of each pair returns no spans
+    let highlights = Highlights::new(GENEROUS);
+    let slashes = |n: usize| format!("# <<A {}", "/".repeat(n));
+    let letters = |n: usize| format!("# <<{}", "A".repeat(n));
+    let dollars = |n: usize| format!("// {}", "$".repeat(n));
+    assert_eq!(
+        highlights
+            .highlight("ruby", &slashes(RUBY_SLASHES_LAST_SAFE))
+            .to_vec(),
+        vec![(0..205, Kind::Comment)]
+    );
+    assert_eq!(
+        highlights
+            .highlight("ruby", &slashes(RUBY_SLASHES_LAST_SAFE + 1))
+            .to_vec(),
+        vec![]
+    );
+    assert_eq!(
+        highlights
+            .highlight("ruby", &letters(RUBY_LETTERS_LAST_SAFE))
+            .to_vec(),
+        vec![(0..259, Kind::Comment)]
+    );
+    assert_eq!(
+        highlights
+            .highlight("ruby", &letters(RUBY_LETTERS_LAST_SAFE + 1))
+            .to_vec(),
+        vec![]
+    );
+    assert_eq!(
+        highlights
+            .highlight("kotlin", &dollars(KOTLIN_DOLLARS_LAST_SAFE))
+            .to_vec(),
+        vec![(0..503, Kind::Comment)]
+    );
+    assert_eq!(
+        highlights
+            .highlight("kotlin", &dollars(KOTLIN_DOLLARS_LAST_SAFE + 1))
+            .to_vec(),
+        vec![]
+    );
+}
+
+#[test]
+fn ruby_shifts_are_no_heredocs() {
+    // AC 24a: "<<" without a word behind it doesn't count toward the ruby guard.
+    // GIVEN ruby "items << 1", a line feed, then "x = \"s\"" and a line feed 200 times
+    // AND the same with "class << self" in front
+    // WHEN each is highlighted with a limit of 60 s
+    // THEN "s" is String in both
+    let highlights = Highlights::new(GENEROUS);
+    for start in ["items << 1\n", "class << self\n"] {
+        let text = start.to_owned() + &"x = \"s\"\n".repeat(RUBY_STRINGS);
+        let spans = highlights.highlight("ruby", &text);
+        assert_words(start, &text, &spans, &[("\"s\"", 0, Some(Kind::String))]);
+    }
+}
+
+#[test]
+fn read_ahead_scanners_stop_at_the_limit() {
+    // AC 26: a bash, swift or kotlin text whose scanner reads ahead ends within the limit, with no spans.
+    // GIVEN bash with 200_000 NUL characters
+    // AND swift with 200_000 "#"
+    // AND kotlin with a quote and 200_000 "^"
+    // WHEN each is highlighted with a limit of 500 ms
+    // THEN each returns no spans
+    // AND each returns within 5 s
+    let highlights = Highlights::new(SCANNER_LIMIT);
+    let cases = [
+        ("bash", "\u{0}".repeat(SCANNER_CHARS)),
+        ("swift", "#".repeat(SCANNER_CHARS)),
+        ("kotlin", format!("\"{}", "^".repeat(SCANNER_CHARS))),
+    ];
+    for (language, text) in &cases {
+        let started = Instant::now();
+        let spans = highlights.highlight(language, text);
+        let took = started.elapsed();
+        assert_eq!(spans.to_vec(), vec![], "{language}");
+        assert!(took < SCANNER_BOUND, "{language} took {took:?}");
+    }
+}
+
+#[test]
+fn php_is_colored_with_and_without_the_tag() {
+    // AC 27: php is colored with or without its opening tag, alone and in a markdown fence.
+    // GIVEN php "function run() { return \"s\"; } // c" and a line feed
+    // AND the same after "<?php" and a line feed
+    // AND the same in a markdown fence "```php" and "```"
+    // AND php "<p class=\"a\">it's a new function</p>" and a line feed, then "<?php echo \"s\"; ?>" and a line feed
+    // WHEN each is highlighted with a limit of 60 s
+    // THEN the first three have "function" Keyword, "s" String and "// c" Comment
+    // AND in the fourth "s" is String, and the HTML before the tag is plain
+    // AND php "return \"<?xml version='1.0'?>\"; // c" and a line feed has "return" Keyword and "// c" Comment
+    let highlights = Highlights::new(GENEROUS);
+    let code = "function run() { return \"s\"; } // c\n";
+    let words: &[Word] = &[
+        ("function", 0, Some(Kind::Keyword)),
+        ("\"s\"", 0, Some(Kind::String)),
+        ("// c", 0, Some(Kind::Comment)),
+    ];
+
+    let bare = highlights.highlight("php", code);
+    assert_words("php without the tag", code, &bare, words);
+
+    let tagged = format!("<?php\n{code}");
+    let tagged_spans = highlights.highlight("php", &tagged);
+    assert_words("php with the tag", &tagged, &tagged_spans, words);
+
+    let fenced = format!("```php\n{code}```\n");
+    let fenced_spans = highlights.highlight("markdown", &fenced);
+    assert_words("php in a fence", &fenced, &fenced_spans, words);
+
+    let html = "<p class=\"a\">it's a new function</p>\n<?php echo \"s\"; ?>\n";
+    let html_spans = highlights.highlight("php", html);
+    assert_words(
+        "php after html",
+        html,
+        &html_spans,
+        &[
+            ("\"a\"", 0, None),
+            ("new", 0, None),
+            ("function", 0, None),
+            ("\"s\"", 0, Some(Kind::String)),
+        ],
+    );
+
+    let xml = "return \"<?xml version='1.0'?>\"; // c\n";
+    let xml_spans = highlights.highlight("php", xml);
+    assert_words(
+        "php with another tag in a string",
+        xml,
+        &xml_spans,
+        &[
+            ("return", 0, Some(Kind::Keyword)),
+            ("// c", 0, Some(Kind::Comment)),
+        ],
+    );
+}
+
+#[test]
+fn the_reader_keeps_characters_whole() {
+    // AC 28: a text longer than one read piece keeps its characters whole, and a text cut off while it is read ends no process.
+    // GIVEN rust "// " and 3,000 "é", then a line feed, "let a = \"s\";" and a line feed
+    // AND the same with 0, 1, 2 and 3 spaces in front
+    // AND rust 690,000 "€" alone: three bytes each, so every piece of 4096 bytes would end inside one
+    // WHEN the first four are highlighted with a limit of 60 s, and the last with 1, 2, 5 and 10 ms
+    // THEN the string "s" in each of the first four has its color
+    // AND the last returns no spans
+    let highlights = Highlights::new(GENEROUS);
+    let accents = "\u{e9}".repeat(ACCENTS_IN_COMMENT);
+    for spaces in 0..ALIGNMENTS {
+        let text = format!("{}// {accents}\nlet a = \"s\";\n", " ".repeat(spaces));
+        let spans = highlights.highlight("rust", &text);
+        assert_words(
+            &format!("{spaces} spaces in front"),
+            &text,
+            &spans,
+            &[("\"s\"", 0, Some(Kind::String))],
+        );
+    }
+
+    let euros = "\u{20ac}".repeat(EUROS_IN_TEXT);
+    for limit in EURO_LIMITS_MS {
+        let quick = Highlights::new(Duration::from_millis(limit));
+        assert_eq!(quick.highlight("rust", &euros).to_vec(), vec![]);
+    }
 }

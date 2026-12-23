@@ -18,6 +18,10 @@ const MAX_SLOW: usize = 4;
 const MAX_INJECTION_DEPTH: u8 = 2;
 const MAX_YAML_NESTING: usize = 200;
 const MAX_PYTHON_INDENT: usize = 200;
+const MAX_RUBY_HEREDOC_WORD: usize = 255;
+const MAX_RUBY_STATE: usize = 1000;
+const MAX_KOTLIN_DOLLARS: usize = 500;
+const READ_SIZE: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -60,7 +64,7 @@ impl Highlights {
     }
 
     pub fn highlight(&self, language: &str, text: &str) -> Spans {
-        let Some(grammar) = grammar_named(language) else {
+        let Some(grammar) = grammar_named(language, text) else {
             return Spans::default();
         };
         if text.is_empty() || text.len() > MAX_TEXT {
@@ -210,7 +214,7 @@ impl Grammar {
 }
 
 // a later capture paints over an earlier one, so "ours" goes last
-static GRAMMARS: [Grammar; 14] = [
+static GRAMMARS: [Grammar; 26] = [
     Grammar::new(
         "rust",
         || tree_sitter_rust::LANGUAGE.into(),
@@ -327,9 +331,79 @@ static GRAMMARS: [Grammar; 14] = [
         || tree_sitter_md::INLINE_LANGUAGE.into(),
         &["(code_span) @text.literal"],
     ),
+    Grammar::new(
+        "c",
+        || tree_sitter_c::LANGUAGE.into(),
+        &[tree_sitter_c::HIGHLIGHT_QUERY],
+    ),
+    Grammar::new(
+        "cpp",
+        || tree_sitter_cpp::LANGUAGE.into(),
+        &[
+            tree_sitter_c::HIGHLIGHT_QUERY,
+            tree_sitter_cpp::HIGHLIGHT_QUERY,
+        ],
+    ),
+    Grammar::new(
+        "java",
+        || tree_sitter_java::LANGUAGE.into(),
+        &[tree_sitter_java::HIGHLIGHTS_QUERY],
+    ),
+    Grammar::new(
+        "csharp",
+        || tree_sitter_c_sharp::LANGUAGE.into(),
+        &[tree_sitter_c_sharp::HIGHLIGHTS_QUERY],
+    ),
+    Grammar::new(
+        "ruby",
+        || tree_sitter_ruby::LANGUAGE.into(),
+        &[tree_sitter_ruby::HIGHLIGHTS_QUERY],
+    )
+    .guarded(ruby_safe),
+    Grammar::new(
+        "php",
+        || tree_sitter_php::LANGUAGE_PHP.into(),
+        &[tree_sitter_php::HIGHLIGHTS_QUERY],
+    ),
+    Grammar::new(
+        "php_only",
+        || tree_sitter_php::LANGUAGE_PHP_ONLY.into(),
+        &[tree_sitter_php::HIGHLIGHTS_QUERY],
+    ),
+    Grammar::new(
+        "swift",
+        || tree_sitter_swift::LANGUAGE.into(),
+        &[tree_sitter_swift::HIGHLIGHTS_QUERY],
+    ),
+    Grammar::new(
+        "kotlin",
+        || tree_sitter_kotlin_sg::LANGUAGE.into(),
+        &[tree_sitter_kotlin_sg::HIGHLIGHTS_QUERY],
+    )
+    .guarded(kotlin_safe),
+    Grammar::new(
+        "lua",
+        || tree_sitter_lua::LANGUAGE.into(),
+        &[tree_sitter_lua::HIGHLIGHTS_QUERY],
+    ),
+    Grammar::new(
+        "sql",
+        || tree_sitter_sequel::LANGUAGE.into(),
+        &[tree_sitter_sequel::HIGHLIGHTS_QUERY],
+    ),
+    Grammar::new(
+        "diff",
+        || tree_sitter_diff::LANGUAGE.into(),
+        &[tree_sitter_diff::HIGHLIGHTS_QUERY],
+    ),
 ];
 
-fn grammar_named(name: &str) -> Option<&'static Grammar> {
+fn grammar_named(name: &str, text: &str) -> Option<&'static Grammar> {
+    // most hunks and many fences start inside PHP code, without its opening tag
+    let name = match name {
+        "php" if !text.contains("<?php") && !text.contains("<?=") => "php_only",
+        _ => name,
+    };
     GRAMMARS.iter().find(|grammar| grammar.name == name)
 }
 
@@ -386,6 +460,11 @@ fn fence_language(name: &str) -> &str {
         "md" => "markdown",
         "jsonc" => "json",
         "golang" => "go",
+        "c++" => "cpp",
+        "cs" | "c#" => "csharp",
+        "rb" => "ruby",
+        "kt" => "kotlin",
+        "patch" => "diff",
         _ => name,
     }
 }
@@ -426,6 +505,50 @@ fn python_safe(text: &str) -> bool {
     })
 }
 
+// Ruby's scanner overflows with many open literals plus a heredoc, or a long heredoc word
+fn ruby_safe(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let openers = bytes
+        .iter()
+        .filter(|byte| matches!(byte, b'"' | b'\'' | b'`' | b'/' | b'%'))
+        .count();
+    let mut heredocs = 0;
+    for (at, _) in text.match_indices('<') {
+        let Some(rest) = bytes[at + 1..].strip_prefix(b"<") else {
+            continue;
+        };
+        let rest = match rest {
+            [b'-' | b'~', rest @ ..] => rest,
+            _ => rest,
+        };
+        let word = match rest {
+            [quote @ (b'"' | b'\'' | b'`'), word @ ..] => {
+                word.iter().take_while(|&byte| byte != quote).count()
+            }
+            _ => rest
+                .iter()
+                .take_while(|&&byte| {
+                    byte.is_ascii_alphanumeric() || byte == b'_' || !byte.is_ascii()
+                })
+                .count(),
+        };
+        // `a << 1` opens no heredoc
+        if word == 0 {
+            continue;
+        }
+        if word > MAX_RUBY_HEREDOC_WORD {
+            return false;
+        }
+        heredocs += 4 + word;
+    }
+    heredocs == 0 || 5 * openers + heredocs <= MAX_RUBY_STATE
+}
+
+// Kotlin's scanner aborts at 513 nested strings, and nesting takes a `$` each
+fn kotlin_safe(text: &str) -> bool {
+    text.bytes().filter(|&byte| byte == b'$').count() <= MAX_KOTLIN_DOLLARS
+}
+
 fn paint(
     grammar: &Grammar,
     compiled: &Compiled,
@@ -451,8 +574,16 @@ fn paint(
         return true;
     }
     let mut parsing = |_: &ParseState| check();
+    let mut reading = |at: usize, _| {
+        if Instant::now() >= deadline {
+            return &[][..];
+        }
+        let from = at.min(bytes.len());
+        // the empty piece stops a scanner reading ahead; a piece cut inside a char reads a null pointer
+        &bytes[from..text.floor_char_boundary(from + READ_SIZE)]
+    };
     let Some(tree) = parser.parse_with_options(
-        &mut |at, _| &bytes[at.min(bytes.len())..],
+        &mut reading,
         None,
         Some(ParseOptions::new().progress_callback(&mut parsing)),
     ) else {
@@ -506,7 +637,8 @@ fn paint(
             let (Some(language), Some(content)) = (language, content) else {
                 continue;
             };
-            let Some(grammar) = grammar_named(fence_language(&language)) else {
+            let Some(grammar) = grammar_named(fence_language(&language), &text[content.clone()])
+            else {
                 continue;
             };
             let Some(compiled) = grammar.compiled() else {

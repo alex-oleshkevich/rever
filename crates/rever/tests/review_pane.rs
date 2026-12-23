@@ -162,6 +162,17 @@ impl Harness {
         })
     }
 
+    fn languages(&self, cx: &mut TestAppContext) -> Vec<String> {
+        let diff = self.diff(cx);
+        cx.read(|cx| {
+            diff.read(cx)
+                .files()
+                .iter()
+                .map(|file| file.language().to_string())
+                .collect()
+        })
+    }
+
     fn collapsed(&self, cx: &mut TestAppContext, path: &str) -> bool {
         let diff = self.diff(cx);
         cx.read(|cx| diff.read(cx).is_file_collapsed(path))
@@ -878,6 +889,26 @@ async fn unparsable_patch_is_left_out(cx: &mut TestAppContext) {
     let paths = harness.paths(cx);
     assert!(paths.contains(&"src/a.rs".to_string()));
     assert!(!paths.contains(&"bad.txt".to_string()));
+}
+
+// E7, AC 25
+// GIVEN src/a.rs and fix.patch in one review
+// WHEN the pane shows them
+// THEN fix.patch is colored as a diff
+// AND src/a.rs still as Rust
+#[gpui_kit::test]
+async fn patch_files_are_read_as_diffs(cx: &mut TestAppContext) {
+    let harness = open(cx, WIDE).await;
+    let patch = small_patch("fix.patch", " one\n-two\n+TWO\n three\n");
+
+    harness.show(
+        cx,
+        &review(1, vec![file("fix.patch", patch, true, false), a()]),
+        &Settings::default(),
+    );
+
+    assert!(harness.is_ready(cx));
+    assert_eq!(harness.languages(cx), ["diff", "rust"]);
 }
 
 // AC 137

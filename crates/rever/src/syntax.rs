@@ -48,6 +48,9 @@ pub fn highlighter(
 
 // the diff view's path table is private to the kit, so a one-line patch asks it
 pub fn language(path: &str) -> SharedString {
+    if path.ends_with(".patch") {
+        return "diff".into();
+    }
     let name = path.rsplit('/').next().unwrap_or(path);
     let patch = format!("--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-a\n+b\n");
     DiffFile::parse(&patch)

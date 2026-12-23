@@ -2468,6 +2468,10 @@ fn parse(files: &[Arc<FileDiff>]) -> Vec<DiffFile> {
         .iter()
         .flat_map(
             |file| match DiffFile::parse_with(&file.patch, DiffParseOptions::new()) {
+                Ok(parsed) if file.new_path.ends_with(".patch") => parsed
+                    .into_iter()
+                    .map(|file| file.with_language("diff"))
+                    .collect(),
                 Ok(parsed) => parsed,
                 Err(error) => {
                     warn!(path = %file.new_path, error = %error, "patch parse failed");

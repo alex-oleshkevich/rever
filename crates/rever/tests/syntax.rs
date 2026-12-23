@@ -162,3 +162,12 @@ fn language_is_the_diff_language() {
         assert_eq!(files[0].language(), language(path), "{path}");
     }
 }
+
+// E7, AC 25
+// GIVEN the path fixes/a.patch, which the kit takes for plain text
+// WHEN language is called for it
+// THEN the name is diff, so the file view colors it too
+#[test]
+fn a_patch_file_is_a_diff() {
+    assert_eq!(language("fixes/a.patch"), "diff");
+}
