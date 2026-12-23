@@ -392,7 +392,7 @@ fn fence_language(name: &str) -> &str {
 
 // too deep for a scanner's saved state ends the process: YAML at 254 levels, Python at 384
 fn yaml_safe(text: &str) -> bool {
-    text.split(['\n', '\r']).all(|line| {
+    text.split(['\n', '\r']).enumerate().all(|(row, line)| {
         let line = line.as_bytes();
         let indicator = |at: usize| {
             matches!(line[at], b'-' | b'?' | b':')
@@ -402,8 +402,10 @@ fn yaml_safe(text: &str) -> bool {
             .find(|&at| !(matches!(line[at], b' ' | b'\t' | b'>') || indicator(at)))
             .unwrap_or(line.len());
         let rest = (lead..line.len()).filter(|&at| indicator(at)).count();
-        // past that its column counter wraps, and nesting starts over from below zero
-        line.len() <= i16::MAX as usize && 2 * lead + rest <= MAX_YAML_NESTING
+        // past that its row or column counter wraps, and nesting starts over from below zero
+        row <= i16::MAX as usize
+            && line.len() <= i16::MAX as usize
+            && 2 * lead + rest <= MAX_YAML_NESTING
     })
 }
 

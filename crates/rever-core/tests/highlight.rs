@@ -24,6 +24,8 @@ const YAML_LAST_SAFE: usize = 50;
 const WRAP_COLUMNS: usize = 32_768;
 const WRAP_DASHES: usize = 150;
 const WRAP_ROWS: usize = 98;
+const WRAP_LINES: usize = 65_535;
+const LINES_LAST_SAFE: usize = 32_767;
 const PYTHON_ROWS: [usize; 3] = [510, 511, 512];
 const PYTHON_FSTRINGS: [usize; 3] = [200, 384, 385];
 const PYTHON_LAST_SAFE: usize = 200;
@@ -647,6 +649,33 @@ fn yaml_columns_never_wrap() {
     assert_eq!(
         highlights.highlight("yaml", "\u{feff}a: \"s\"\n").to_vec(),
         vec![(6..9, Kind::String)]
+    );
+}
+
+#[test]
+fn yaml_rows_never_wrap() {
+    // AC 19b: a text whose rows wrap in the scanner stays plain, it would end the process.
+    // GIVEN rows for d = 0 to 97: d spaces, "?", a line feed, d spaces, "-", a line feed
+    // AND line feeds up to 65_535 of them, 98 spaces, "a:", a line feed, and the same rows again
+    // WHEN it is highlighted as yaml, alone and in a markdown fence, with a limit of 60 s
+    // THEN no text ends the process
+    // AND alone it returns no spans
+    // AND "\"s\"" after 32_767 line feeds has its color, after 32_768 it has none
+    let highlights = Highlights::new(GENEROUS);
+    let rows: String = (0..WRAP_ROWS)
+        .map(|d| format!("{pad}?\n{pad}-\n", pad = " ".repeat(d)))
+        .collect();
+    let blank = "\n".repeat(WRAP_LINES - 2 * WRAP_ROWS);
+    let text = format!("{rows}{blank}{}a:\n{rows}", " ".repeat(WRAP_ROWS));
+
+    assert_eq!(highlights.highlight("yaml", &text).to_vec(), vec![]);
+    highlights.highlight("markdown", &format!("# T\n\n```yaml\n{text}\n```\n"));
+
+    let last = "\n".repeat(LINES_LAST_SAFE) + "\"s\"";
+    assert_eq!(highlights.highlight("yaml", &last).len(), 1);
+    assert_eq!(
+        highlights.highlight("yaml", &format!("\n{last}")).to_vec(),
+        vec![]
     );
 }
 
