@@ -31,5 +31,8 @@ rever-model = { path = "crates/rever-model" }
 rever-testkit = { path = "crates/rever-testkit" }
 rever-ui = { path = "crates/rever-ui" }
 
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 debug = "line-tables-only"
