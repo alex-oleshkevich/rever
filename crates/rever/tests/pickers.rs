@@ -5,8 +5,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use gpui_kit::base::test_support::texts;
-use gpui_kit::test::{TestAppContextExt, TestQueryExt, TestWindowExt};
-use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, px, size};
+use gpui_kit::test::{TestAppContextExt, TestEventExt, TestQueryExt, TestWindowExt};
+use gpui_kit::{AnyWindowHandle, AppContext as _, MouseButton, Role, TestAppContext, px, size};
 use rever::workspace::{SwitchProject, SwitchReview, Workspace, apply_settings, bind_keys};
 use rever_core::{Core, CoreConfig, Load, ProjectLoad, Settings, Source, UiMsg};
 use rever_testkit::{build_repo_with_changes, repo_with_changes};
@@ -15,6 +15,13 @@ use tempfile::TempDir;
 
 const UI_TIMEOUT: Duration = Duration::from_secs(5);
 const NOTHING: &str = "zzzz";
+const START_ROWS: [&str; 5] = [
+    "open-folder",
+    "add-ssh",
+    "start-palette",
+    "start-settings",
+    "start-shortcuts",
+];
 
 const METRICS: Metrics = Metrics {
     title_bar: px(34.),
@@ -456,6 +463,7 @@ async fn project_picker_lists_the_remembered_projects_first(cx: &mut TestAppCont
 // THEN the palette is closed
 // WHEN secondary-shift-p is pressed
 // THEN the palette is open, so the focus was not lost
+// Superseded 2026-12-23 (E27, Changed): the palette row is "Switch project", without the ellipsis
 #[gpui_kit::test]
 async fn escape_after_switch_project_keeps_the_focus(cx: &mut TestAppContext) {
     let fixture = repo_with_changes();
@@ -576,4 +584,177 @@ async fn switch_review_without_a_review_opens_nothing_later(cx: &mut TestAppCont
     settle(cx, window);
 
     assert!(picker_rows(cx, window).is_empty());
+}
+
+fn exists(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> bool {
+    cx.update_window(window, |_, window, _| window.try_find(id).is_some())
+        .unwrap()
+}
+
+fn menu_rows(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
+    cx.update_window(window, |_, window, _| {
+        if window.try_find("popup-menu").is_none() {
+            return Vec::new();
+        }
+        window
+            .within("popup-menu")
+            .find_all_by_role(Role::MenuItem)
+            .iter()
+            .filter_map(|row| row.label().map(str::to_string))
+            .collect()
+    })
+    .unwrap()
+}
+
+fn click_menu_row(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) {
+    cx.update_window(window, |_, window, cx| {
+        let at = window
+            .within("popup-menu")
+            .find_by_label(label)
+            .bounds()
+            .center();
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+// AC 19
+// GIVEN the review of the repo_with_changes fixture open
+// THEN "project-picker" is labelled with the folder's name
+// AND its description is the project's name
+// AND no element "open-settings" exists
+#[gpui_kit::test]
+async fn the_project_button_shows_the_folder_name(cx: &mut TestAppContext) {
+    let fixture = repo_with_changes();
+    let (_root, window, state) = harness_in(cx, Some(fixture.path()), Core::state).await;
+    let folder = fixture
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let name = state.borrow().projects[0].name.to_string();
+
+    cx.update_window(window, |_, window, _| {
+        let picker = window.find("project-picker");
+        assert_eq!(picker.label(), Some(folder.as_str()));
+        assert_eq!(picker.description(), Some(name.as_str()));
+        assert!(window.try_find("open-settings").is_none());
+    })
+    .unwrap();
+}
+
+// AC 20
+// GIVEN a project open
+// AND the menu rows are none before "app-menu" is clicked
+// AND "app-menu" is no switch
+// WHEN "app-menu" is clicked
+// THEN the menu rows, read within "app-menu", are "Open folder…", "Command palette", "Settings", "Keyboard shortcuts" and "Quit"
+#[gpui_kit::test]
+async fn the_app_menu_lists_its_commands(cx: &mut TestAppContext) {
+    let fixture = repo_with_changes();
+    let (_root, window, _state) = harness_in(cx, Some(fixture.path()), Core::state).await;
+    assert!(menu_rows(cx, window).is_empty());
+    let switch = cx
+        .update_window(window, |_, window, _| window.find("app-menu").checked())
+        .unwrap();
+    assert_eq!(switch, None);
+
+    click(cx, window, "app-menu");
+    settle(cx, window);
+
+    assert_eq!(
+        menu_rows(cx, window),
+        [
+            "Open folder…",
+            "Command palette",
+            "Settings",
+            "Keyboard shortcuts",
+            "Quit"
+        ]
+    );
+}
+
+// AC 23
+// GIVEN a project open and one window
+// WHEN "app-menu" is clicked, then the row "Settings" within the menu
+// THEN there are two windows
+#[gpui_kit::test]
+async fn the_app_menu_settings_row_opens_a_second_window(cx: &mut TestAppContext) {
+    let fixture = repo_with_changes();
+    let (_root, window, _state) = harness_in(cx, Some(fixture.path()), Core::state).await;
+    assert_eq!(cx.windows().len(), 1);
+
+    click(cx, window, "app-menu");
+    click_menu_row(cx, window, "Settings");
+
+    assert_eq!(cx.windows().len(), 2);
+}
+
+// AC 23
+// GIVEN a fresh window with no project and one window
+// WHEN "app-menu" is clicked, then the row "Quit" within the menu
+// THEN there is no window
+#[gpui_kit::test]
+async fn the_app_menu_quit_row_closes_the_window(cx: &mut TestAppContext) {
+    let (_root, window, _state) = harness(cx, Core::state).await;
+    assert_eq!(cx.windows().len(), 1);
+
+    click(cx, window, "app-menu");
+    click_menu_row(cx, window, "Quit");
+
+    assert!(cx.windows().is_empty());
+}
+
+// AC 24
+// GIVEN a window with no project
+// THEN the buttons "open-folder", "add-ssh", "start-palette", "start-settings" and "start-shortcuts" exist
+// WHEN "start-palette" is clicked
+// THEN the palette is open
+// WHEN escape is pressed, then secondary-b
+// THEN the core's state shows the sidebar closed
+#[gpui_kit::test]
+async fn the_start_screen_has_its_five_rows(cx: &mut TestAppContext) {
+    let (_root, window, mut state) = harness(cx, Core::state).await;
+    for id in START_ROWS {
+        assert!(exists(cx, window, id), "missing {id}");
+    }
+    assert!(state.borrow().layout.sidebar.open);
+
+    click(cx, window, "start-palette");
+    assert!(is_open(cx, window));
+
+    press(cx, window, "escape");
+    press(cx, window, "secondary-b");
+
+    state.wait_for(|s| !s.layout.sidebar.open).await.unwrap();
+}
+
+// AC 43
+// GIVEN a window with no project, 800 px wide
+// WHEN the assistant panel is opened beside the open sidebar
+// THEN each of the five start rows lies inside the center from left to right
+#[gpui_kit::test]
+async fn the_start_rows_stay_inside_a_narrow_center(cx: &mut TestAppContext) {
+    let (_root, window, _state) = harness(cx, Core::state).await;
+    cx.simulate_window_resize(window, METRICS.window_min);
+    let bounds = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(window, |_, window, _| window.find(id).bounds())
+            .unwrap()
+    };
+    let wide = bounds(cx, "start");
+
+    click(cx, window, "toggle-assistant");
+    settle(cx, window);
+
+    let center = bounds(cx, "start");
+    assert!(center.size.width < wide.size.width);
+    for id in START_ROWS {
+        let row = bounds(cx, id);
+        assert!(row.left() >= center.left(), "{id}");
+        assert!(row.right() <= center.right(), "{id}");
+    }
 }

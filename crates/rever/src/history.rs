@@ -19,7 +19,10 @@ use rever_core::{Review, Target, UiMsg, commit_span};
 use rever_ui::{Palette, menu};
 
 use crate::{
-    sidebar::{COMMIT_ROW_HEIGHT, INDENT_BASE, SidebarEvent, menu_row},
+    sidebar::{
+        COMMIT_ROW_HEIGHT, INDENT_BASE, SidebarEvent, TREE_PADDING_BOTTOM, TREE_PADDING_TOP,
+        focus_border, menu_row,
+    },
     targets::{display_text, text_tooltip},
     workspace::ToggleCommit,
 };
@@ -121,7 +124,8 @@ impl HistoryView {
 }
 
 impl Render for HistoryView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let focused = self.focus.is_focused(window);
         let palette = *cx.global::<Palette>();
         let mono = cx.theme().mono_font_family.clone();
         let highlight = cx.theme().list_active;
@@ -165,6 +169,8 @@ impl Render for HistoryView {
                     let highlighted = selected.as_ref() == Some(&sha);
                     let press_view = view.clone();
                     let press_sha = sha.clone();
+                    let right_view = view.clone();
+                    let right_sha = sha.clone();
 
                     let only_checked = branch && span == Some((index, index));
 
@@ -175,8 +181,17 @@ impl Render for HistoryView {
                         .px(px(INDENT_BASE))
                         .gap(px(ROW_GAP))
                         .items_center()
+                        .relative()
                         .aria_selected(highlighted)
                         .when(highlighted, |row| row.bg(highlight))
+                        // a conditional registration leaves a stale hover style behind
+                        .hover(|style| {
+                            if highlighted {
+                                style
+                            } else {
+                                style.bg(palette.hover)
+                            }
+                        })
                         // the checkbox keeps the press from moving focus
                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                             press_view
@@ -186,6 +201,16 @@ impl Render for HistoryView {
                                     cx.notify();
                                 })
                                 .ok();
+                        })
+                        .when(branch, |row| {
+                            row.on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                                right_view
+                                    .update(cx, |this, cx| {
+                                        this.selected = Some(right_sha.clone());
+                                        cx.notify();
+                                    })
+                                    .ok();
+                            })
                         })
                         .child(
                             Checkbox::new(SharedString::from(format!("check-{sha}")))
@@ -217,6 +242,9 @@ impl Render for HistoryView {
                                 .text_color(palette.faint)
                                 .child(short),
                         )
+                        .when(highlighted && focused, |row| {
+                            row.child(focus_border(&palette))
+                        })
                         .tooltip(text_tooltip(subject))
                         .test_support()
                         .context_menu(move |popup, _, _| {
@@ -237,7 +265,9 @@ impl Render for HistoryView {
                 .collect::<Vec<_>>()
         })
         .track_scroll(&self.scroll)
-        .size_full();
+        .size_full()
+        .pt(px(TREE_PADDING_TOP))
+        .pb(px(TREE_PADDING_BOTTOM));
 
         root.child(list).test_support()
     }

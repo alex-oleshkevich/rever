@@ -1499,3 +1499,21 @@ async fn a_header_cuts_the_folder_before_the_name(cx: &mut TestAppContext) {
     );
     assert!(toggle.right() <= px(HALF_PANE), "{toggle:?}");
 }
+
+// E27 AC 38
+// GIVEN a ReviewPane in a 1400 by 900 window
+// WHEN rs (src/a.rs, Cargo.lock folded, gen.js generated) is shown with Settings::default()
+// THEN the drawn "+3" and the drawn "a.rs" start within 1 px of each other
+#[gpui_kit::test]
+async fn the_totals_start_where_the_header_name_starts(cx: &mut TestAppContext) {
+    let harness = open(cx, WIDE).await;
+    harness.show(cx, &rs(), &Settings::default());
+
+    let totals = drawn_text(&harness, cx, "+3");
+    let name = drawn_text(&harness, cx, "a.rs");
+
+    assert!(
+        (f32::from(totals.left() - name.left())).abs() <= TOLERANCE,
+        "{totals:?} {name:?}"
+    );
+}

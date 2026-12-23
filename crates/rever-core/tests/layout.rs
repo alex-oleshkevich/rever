@@ -1,6 +1,6 @@
 use std::{fs, time::Duration};
 
-use rever_core::{Core, CoreConfig, Layout, PanelLayout, State, UiMsg, WindowLayout};
+use rever_core::{Appearance, Core, CoreConfig, Layout, PanelLayout, State, UiMsg, WindowLayout};
 use tempfile::TempDir;
 use tokio::time::timeout;
 
@@ -76,6 +76,7 @@ async fn layout_survives_restart() {
             size: 420,
         },
         window: None,
+        appearance: None,
     };
     let core = Core::start(config_again(&config)).unwrap();
 
@@ -134,6 +135,58 @@ fn layout_without_window_loads() {
     );
     assert_eq!(state.layout.window, None);
     core.shutdown();
+}
+
+// AC 6
+// GIVEN layout.json saved before the window and the appearance were stored
+// WHEN the core starts
+// THEN the appearance is not set
+// AND the sidebar is closed at 300 px, the terminal open at 200 px, the assistant closed at 400 px
+// WHEN SetAppearance(Dark) is sent
+// AND the core shuts down
+// AND a new core starts on the same dirs
+// THEN the new core's appearance is dark
+// AND the sizes are the saved ones
+#[tokio::test]
+async fn appearance_survives_restart_with_old_layout() {
+    let (_root, config) = dirs();
+    fs::create_dir_all(&config.state_dir).unwrap();
+    fs::write(
+        config.state_dir.join("layout.json"),
+        r#"{"sidebar":{"open":false,"size":300},"terminal":{"open":true,"size":200},"assistant":{"open":false,"size":400}}"#,
+    )
+    .unwrap();
+    let core = Core::start(config_again(&config)).unwrap();
+
+    let state = core.state().borrow().clone();
+    assert_eq!(state.layout.appearance, None);
+    assert_eq!(state.layout.sidebar.size, 300);
+    core.send(UiMsg::SetAppearance(Appearance::Dark));
+    wait_for(&core, |state| {
+        state.layout.appearance == Some(Appearance::Dark)
+    })
+    .await;
+    core.shutdown();
+
+    let again = Core::start(config).unwrap();
+    let state = again.state().borrow().clone();
+    assert_eq!(state.layout.appearance, Some(Appearance::Dark));
+    assert_eq!(state.layout.sidebar.size, 300);
+    assert_eq!(
+        state.layout.terminal,
+        PanelLayout {
+            open: true,
+            size: 200,
+        }
+    );
+    assert_eq!(
+        state.layout.assistant,
+        PanelLayout {
+            open: false,
+            size: 400,
+        }
+    );
+    again.shutdown();
 }
 
 // GIVEN a running core with no window saved

@@ -1,12 +1,14 @@
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::ShowContextMenu;
-use gpui_kit::{Action, App, TestAppContext};
+use gpui_kit::{Action, AnyWindowHandle, App, AppContext as _, TestAppContext};
+use rever::commands::TOOLTIP_CONTEXT;
 use rever::keymap::bind;
 use rever::review_pane::{
     NextChange, NextFile, NextLine, OpenInEditor, PreviousChange, PreviousFile, PreviousLine,
 };
 use rever::workspace::{
-    ClosePalette, OpenCommandPalette, ShowKeyboardShortcuts, ToggleAssistant, ToggleSidebar,
-    ToggleTerminal, ToggleZen, bind_keys,
+    CloseFile, ClosePalette, MarkViewedAndNext, OpenCommandPalette, ShowKeyboardShortcuts,
+    ToggleAssistant, ToggleDiffMode, ToggleSidebar, ToggleTerminal, ToggleZen, bind_keys,
 };
 use rever_core::Binding;
 use rever_ui::key_text;
@@ -35,6 +37,13 @@ fn start(cx: &mut TestAppContext) {
         gpui_kit::init(cx);
         bind_keys(cx);
     });
+}
+
+fn tooltip_bound(cx: &mut TestAppContext, window: AnyWindowHandle, action: &dyn Action) -> bool {
+    cx.update_window(window, |_, window, _| {
+        Kbd::binding_for_action(action, Some(TOOLTIP_CONTEXT), window).is_some()
+    })
+    .unwrap()
 }
 
 // GIVEN gpui_kit is initialized
@@ -81,6 +90,8 @@ fn rebinding_keeps_component_keys(cx: &mut TestAppContext) {
 // WHEN bind is called with the user entry ("Workspace", "ctrl-alt-b", "rever::ToggleSidebar")
 // THEN it returns None
 // AND key_text(&ToggleSidebar) is Some("Ctrl-Alt-B")
+// Superseded 2026-12-23 (E27, Changed): key_text(&ToggleSidebar) is Some("Ctrl+Alt+B")
+#[cfg(not(target_os = "macos"))]
 #[gpui_kit::test]
 fn user_binding_wins(cx: &mut TestAppContext) {
     start(cx);
@@ -89,7 +100,7 @@ fn user_binding_wins(cx: &mut TestAppContext) {
         let user = [binding("Workspace", "ctrl-alt-b", "rever::ToggleSidebar")];
 
         assert_eq!(bind(&user, true, cx), None);
-        assert_eq!(text(&ToggleSidebar, cx), Some("Ctrl-Alt-B".into()));
+        assert_eq!(text(&ToggleSidebar, cx), Some("Ctrl+Alt+B".into()));
     });
 }
 
@@ -137,6 +148,8 @@ fn single_keys_off_drops_question_mark(cx: &mut TestAppContext) {
 // THEN key_text(&ToggleTerminal) is Some("Ctrl-`")
 // WHEN bind is called with it and single_key_shortcuts true
 // THEN key_text(&ToggleTerminal) is Some("t")
+// Superseded 2026-12-23 (E27, Changed): key_text(&ToggleTerminal) is Some("Ctrl+`") and then Some("T")
+#[cfg(not(target_os = "macos"))]
 #[gpui_kit::test]
 fn single_keys_off_drops_user_single_keys(cx: &mut TestAppContext) {
     start(cx);
@@ -146,11 +159,11 @@ fn single_keys_off_drops_user_single_keys(cx: &mut TestAppContext) {
 
         bind(&user, false, cx);
 
-        assert_eq!(text(&ToggleTerminal, cx), Some("Ctrl-`".into()));
+        assert_eq!(text(&ToggleTerminal, cx), Some("Ctrl+`".into()));
 
         bind(&user, true, cx);
 
-        assert_eq!(text(&ToggleTerminal, cx), Some("t".into()));
+        assert_eq!(text(&ToggleTerminal, cx), Some("T".into()));
     });
 }
 
@@ -159,6 +172,8 @@ fn single_keys_off_drops_user_single_keys(cx: &mut TestAppContext) {
 // AND ("Workspace", "ctrl-alt-t", "rever::ToggleTerminal")
 // THEN it returns Some("keymap.toml: unknown action \"rever::Nope\"")
 // AND key_text(&ToggleTerminal) is Some("Ctrl-Alt-T")
+// Superseded 2026-12-23 (E27, Changed): key_text(&ToggleTerminal) is Some("Ctrl+Alt+T")
+#[cfg(not(target_os = "macos"))]
 #[gpui_kit::test]
 fn unknown_action_is_reported_and_skipped(cx: &mut TestAppContext) {
     start(cx);
@@ -175,7 +190,7 @@ fn unknown_action_is_reported_and_skipped(cx: &mut TestAppContext) {
             notice,
             Some("keymap.toml: unknown action \"rever::Nope\"".into())
         );
-        assert_eq!(text(&ToggleTerminal, cx), Some("Ctrl-Alt-T".into()));
+        assert_eq!(text(&ToggleTerminal, cx), Some("Ctrl+Alt+T".into()));
     });
 }
 
@@ -223,6 +238,7 @@ fn invalid_context_is_reported(cx: &mut TestAppContext) {
 // THEN each of NextLine, PreviousLine, NextChange, PreviousChange, NextFile, PreviousFile and
 //   OpenInEditor has a key binding
 // AND key_text of NextFile is "]", of PreviousFile "[", of OpenInEditor "Ctrl-O" (Linux)
+// Superseded 2026-12-23 (E27, Changed): key_text of OpenInEditor is "Ctrl+O" (Linux)
 #[gpui_kit::test]
 fn navigation_keys_are_bound(cx: &mut TestAppContext) {
     start(cx);
@@ -238,6 +254,48 @@ fn navigation_keys_are_bound(cx: &mut TestAppContext) {
         assert_eq!(text(&NextFile, cx), Some("]".to_string()));
         assert_eq!(text(&PreviousFile, cx), Some("[".to_string()));
         #[cfg(target_os = "linux")]
-        assert_eq!(text(&OpenInEditor, cx), Some("Ctrl-O".to_string()));
+        assert_eq!(text(&OpenInEditor, cx), Some("Ctrl+O".to_string()));
     });
+}
+
+// AC 41
+// GIVEN gpui_kit is initialized, bind_keys has run, and an empty window is open
+// WHEN Kbd::binding_for_action is called in TOOLTIP_CONTEXT for ToggleSidebar, ToggleAssistant,
+//   ToggleTerminal, CloseFile, ToggleDiffMode and MarkViewedAndNext
+// THEN each gives Some
+// WHEN the user entry ("Workspace", "x", "rever::ToggleDiffMode") is bound
+// THEN each still gives Some
+// AND key_text(&ToggleDiffMode) is Some("X")
+#[gpui_kit::test]
+fn tooltip_keys_follow_the_user_bindings(cx: &mut TestAppContext) {
+    start(cx);
+    cx.add_empty_window();
+    let window = cx.windows()[0];
+    let tooltip_actions: [&dyn Action; 6] = [
+        &ToggleSidebar,
+        &ToggleAssistant,
+        &ToggleTerminal,
+        &CloseFile,
+        &ToggleDiffMode,
+        &MarkViewedAndNext,
+    ];
+
+    assert!(
+        tooltip_actions
+            .iter()
+            .all(|action| tooltip_bound(cx, window, *action))
+    );
+
+    cx.update(|cx| {
+        let user = [binding("Workspace", "x", "rever::ToggleDiffMode")];
+
+        bind(&user, true, cx);
+
+        assert_eq!(text(&ToggleDiffMode, cx), Some("X".into()));
+    });
+    assert!(
+        tooltip_actions
+            .iter()
+            .all(|action| tooltip_bound(cx, window, *action))
+    );
 }

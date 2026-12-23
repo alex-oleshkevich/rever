@@ -1,9 +1,11 @@
 use std::sync::Arc;
 
-use gpui_kit::component::{Theme, ThemeMode, oklch};
-use gpui_kit::{App, Global, Hsla, Pixels, Rgba, SharedString};
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, oklch};
+use gpui_kit::{App, Global, Hsla, Pixels, Rgba, SharedString, px};
 
 const ACCENT_SOFT_WEIGHT: f32 = 0.16;
+const WINDOW_RADIUS: f32 = 10.;
+const WINDOWS_WINDOW_RADIUS: f32 = 8.;
 const UI_FONTS: [&str; 7] = [
     "Adwaita Sans",
     "Cantarell",
@@ -122,8 +124,8 @@ impl Global for Palette {}
 
 #[derive(Clone)]
 struct SystemFonts {
-    ui: Option<SharedString>,
-    code: Option<SharedString>,
+    ui: SharedString,
+    code: SharedString,
 }
 
 impl Global for SystemFonts {}
@@ -148,15 +150,32 @@ pub fn first_installed(candidates: &[&str], installed: &[String]) -> Option<Shar
 }
 
 pub(crate) fn find_system_fonts(cx: &mut App) {
+    let theme = cx.theme();
+    let mut fonts = SystemFonts {
+        ui: theme.font_family.clone(),
+        code: theme.mono_font_family.clone(),
+    };
+
     // elsewhere the kit's default font is the system one
-    if !cfg!(target_os = "linux") {
-        return;
+    if cfg!(target_os = "linux") {
+        let installed = cx.text_system().all_font_names();
+        if let Some(ui) = first_installed(&UI_FONTS, &installed) {
+            fonts.ui = ui;
+        }
+        if let Some(code) = first_installed(&CODE_FONTS, &installed) {
+            fonts.code = code;
+        }
     }
 
-    let installed = cx.text_system().all_font_names();
-    cx.set_global(SystemFonts {
-        ui: first_installed(&UI_FONTS, &installed),
-        code: first_installed(&CODE_FONTS, &installed),
+    cx.set_global(fonts);
+}
+
+pub fn set_fonts(ui: Option<SharedString>, code: Option<SharedString>, cx: &mut App) {
+    let system = cx.global::<SystemFonts>().clone();
+
+    Theme::update(cx, |theme| {
+        theme.font_family = ui.unwrap_or(system.ui);
+        theme.mono_font_family = code.unwrap_or(system.code);
     });
 }
 
@@ -186,6 +205,7 @@ pub fn apply_theme(
                 &mut colors.secondary_foreground,
                 &mut colors.popover_foreground,
                 &mut colors.sidebar_foreground,
+                &mut colors.sidebar_accent_foreground,
                 &mut colors.tab_active_foreground,
                 &mut colors.caret,
             ],
@@ -207,7 +227,11 @@ pub fn apply_theme(
             palette.hover,
         );
         fill(
-            [&mut colors.secondary_active, &mut colors.tab_bar_segmented],
+            [
+                &mut colors.secondary_active,
+                &mut colors.tab_bar_segmented,
+                &mut colors.sidebar_accent,
+            ],
             palette.active,
         );
         colors.list_active = palette.accent_soft;
@@ -264,20 +288,22 @@ pub fn apply_theme(
         colors.success = palette.add;
         colors.selection = palette.selection;
         colors.danger_foreground = palette.on_close_hover;
+        let style = &mut Arc::make_mut(&mut theme.highlight_theme).style;
         // without it the kit's Editor falls back to the input field color
-        Arc::make_mut(&mut theme.highlight_theme)
-            .style
-            .editor_background = Some(palette.editor);
+        style.editor_background = Some(palette.editor);
+        style.editor_gutter_background = Some(palette.editor);
+        style.editor_active_line = None;
+        theme.window_radius = px(if cfg!(target_os = "windows") {
+            WINDOWS_WINDOW_RADIUS
+        } else {
+            WINDOW_RADIUS
+        });
 
         theme.font_size = ui_font_size;
         theme.mono_font_size = code_font_size;
         if let Some(fonts) = fonts {
-            if let Some(ui) = fonts.ui {
-                theme.font_family = ui;
-            }
-            if let Some(code) = fonts.code {
-                theme.mono_font_family = code;
-            }
+            theme.font_family = fonts.ui;
+            theme.mono_font_family = fonts.code;
         }
     });
 

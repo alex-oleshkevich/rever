@@ -1,12 +1,13 @@
 use gpui_kit::component::oklch;
 use gpui_kit::component::theme::{ActiveTheme, ThemeMode};
 use gpui_kit::{App, Hsla, TestAppContext, WindowDecorations, px, size};
-use rever_ui::{Metrics, Palette, apply_theme, first_installed, window_options};
+use rever_ui::{Metrics, Palette, apply_theme, first_installed, set_fonts, window_options};
 
 const UI_FONT_SIZE: f32 = 14.;
 const CODE_FONT_SIZE: f32 = 13.;
 const LARGE_UI_FONT_SIZE: f32 = 16.;
 const ALPHA_TOLERANCE: f32 = 0.001;
+const WINDOW_RADIUS: f32 = if cfg!(windows) { 8. } else { 10. };
 
 const METRICS: Metrics = Metrics {
     title_bar: px(34.),
@@ -339,5 +340,75 @@ fn assert_surfaces(cx: &App, palette: Palette) {
     assert_eq!(cx.theme().list_active, palette.accent_soft);
     assert_eq!(cx.theme().window_border, palette.line_strong);
     assert_eq!(cx.theme().sidebar, palette.panel);
+    assert_eq!(cx.theme().sidebar_accent, palette.active);
     assert_eq!(cx.theme().title_bar, palette.chrome);
+}
+
+// E27, AC 15
+// GIVEN gpui_kit is initialized
+// WHEN apply_theme is called with the dark palette, then with the light palette
+// THEN window_radius is 10 px, or 8 px on Windows
+// AND editor_gutter_background is the palette editor in each mode
+// AND editor_active_line is None in each mode
+#[gpui_kit::test]
+fn apply_theme_sets_window_radius_and_editor_gutter(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+
+    cx.update(|cx| {
+        apply_theme(
+            ThemeMode::Dark,
+            Palette::dark(),
+            px(UI_FONT_SIZE),
+            px(CODE_FONT_SIZE),
+            cx,
+        );
+
+        assert_eq!(cx.theme().window_radius, px(WINDOW_RADIUS));
+        assert_eq!(
+            cx.theme().highlight_theme.style.editor_gutter_background,
+            Some(Palette::dark().editor)
+        );
+        assert_eq!(cx.theme().highlight_theme.style.editor_active_line, None);
+
+        apply_theme(
+            ThemeMode::Light,
+            Palette::light(),
+            px(UI_FONT_SIZE),
+            px(CODE_FONT_SIZE),
+            cx,
+        );
+
+        assert_eq!(cx.theme().window_radius, px(WINDOW_RADIUS));
+        assert_eq!(
+            cx.theme().highlight_theme.style.editor_gutter_background,
+            Some(Palette::light().editor)
+        );
+        assert_eq!(cx.theme().highlight_theme.style.editor_active_line, None);
+    });
+}
+
+// E27, AC 16
+// GIVEN gpui_kit and rever_ui are initialized, and the families found then are kept
+// WHEN set_fonts is called with "A" and "B"
+// THEN font_family is "A" and mono_font_family is "B"
+// WHEN set_fonts is called with None and None
+// THEN font_family and mono_font_family are the families found at start
+#[gpui_kit::test]
+fn set_fonts_overrides_and_restores_the_found_families(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        rever_ui::init(METRICS, cx);
+        let found_ui = cx.theme().font_family.clone();
+        let found_code = cx.theme().mono_font_family.clone();
+
+        set_fonts(Some("A".into()), Some("B".into()), cx);
+
+        assert_eq!(cx.theme().font_family.as_ref(), "A");
+        assert_eq!(cx.theme().mono_font_family.as_ref(), "B");
+
+        set_fonts(None, None, cx);
+
+        assert_eq!(cx.theme().font_family, found_ui);
+        assert_eq!(cx.theme().mono_font_family, found_code);
+    });
 }

@@ -44,7 +44,7 @@ Status: design approved for planning. Reviewed by Gemini 4 Neon twice on 2026-12
 4. **MR overview**
    - The first entry in the diff list shows the MR description and the general discussion, with replies. Its header names the MR's state when it isn't open: Draft, Merged or Closed.
    - Threads left outdated by earlier pushes are listed here after the discussion, each with its file and line.
-   - The comment field works like a thread's reply field: `Enter` posts now, `Ctrl-Enter` adds the comment to your review.
+   - The comment field works like a thread's reply field: `Enter` posts now, `Ctrl+Enter` adds the comment to your review.
 5. **File list**
    - Shown as a tree or a flat list, with a viewed mark per file.
    - Each file shows its status: renamed, mode change, symlink, submodule, LFS pointer, binary.
@@ -63,11 +63,11 @@ Status: design approved for planning. Reviewed by Gemini 4 Neon twice on 2026-12
    - `suggestion` blocks, written in each forge's syntax (GitLab's `suggestion:-N+0` for multi-line ones).
    - Existing threads shown inline: reply, resolve, unresolve.
    - You can edit or delete your own posted comments, where the forge allows it.
-   - `Shift-N` / `Shift-P` jump to the next or previous unresolved thread or draft; "Go to thread…" in the palette lists them.
+   - `Shift+N` / `Shift+P` jump to the next or previous unresolved thread or draft; "Go to thread…" in the palette lists them.
 8. **Two ways to publish, as on GitHub and GitLab**
-   - **Add to review** (`Ctrl-Enter`): the comment becomes a local draft. **Submit** later posts all drafts as one review with a verdict: approve, request changes, or comment. Only verdicts the forge, the MR's state and your permissions allow are offered.
-   - **Comment now** (`Ctrl-Shift-Enter` in the composer): the comment posts at once, outside any review. The block shows "Posting…" until the forge answers, and an error keeps the text in the composer.
-   - In a thread's reply field, `Enter` replies now and `Ctrl-Enter` adds the reply to your review.
+   - **Add to review** (`Ctrl+Enter`): the comment becomes a local draft. **Submit** later posts all drafts as one review with a verdict: approve, request changes, or comment. Only verdicts the forge, the MR's state and your permissions allow are offered.
+   - **Comment now** (`Ctrl+Shift+Enter` in the composer): the comment posts at once, outside any review. The block shows "Posting…" until the forge answers, and an error keeps the text in the composer.
+   - In a thread's reply field, `Enter` replies now and `Ctrl+Enter` adds the reply to your review.
    - Drafts look different from posted comments, survive a crash and work offline.
    - The Submit button shows how many drafts are pending. The Submit popover lists every draft with its location; clicking one jumps to it. Outdated drafts are flagged there and can be posted as a general comment, with their file and line quoted, or deleted; Submit never posts them silently.
    - Submit shows "Submitting…" and keeps the summary and verdict if you close the popover or the submit fails. While the forge is offline, Submit is disabled and the drafts wait.
@@ -94,13 +94,13 @@ Status: design approved for planning. Reviewed by Gemini 4 Neon twice on 2026-12
     - A command palette and keys for navigation, commenting and marking files viewed.
     - `?` opens the shortcut list. A Diff setting turns off single-key shortcuts for people who prefer only modified keys.
 15. **Open in editor**
-    - `Ctrl-O` opens the current file at the current line, or at the first selected one, for local and ssh sources.
+    - `Ctrl+O` opens the current file at the current line, or at the first selected one, for local and ssh sources.
     - A GUI editor (`$VISUAL`, else Zed when installed, else a GUI editor in `$EDITOR`) starts directly. A terminal editor (`$EDITOR` set to vim, Neovim, Helix, nano, micro, Kakoune or `emacs -nw`) opens in a new terminal tab; for an ssh source that tab runs the host's `$EDITOR` there.
 16. **Terminal panel**
     - A panel under the diff with tabs, one shell per tab, as many as you open. A tab's title comes from the shell (its OSC title), else the shell's name; a tab closes when its shell exits.
     - A new tab starts in the project: your checkout for a local source; for an ssh source an interactive `ssh -t <host>` that changes to the repo path and starts the login shell (the one ssh call without `BatchMode`, so password and 2FA prompts work).
     - Scrollback of 10,000 lines, selection, copy and paste with bracketed paste, mouse reporting, and the code font and theme colors.
-    - While a terminal has focus every key goes to the shell, `Esc` and `Ctrl-R`, `Ctrl-B`, `Ctrl-P` included, except Ctrl-Shift chords, ``Ctrl-` `` and `Ctrl-,`. Copy and paste are `Ctrl-Shift-C` / `Ctrl-Shift-V` (`Cmd-C` / `Cmd-V` on macOS, where no Cmd chord reaches the shell). ``Ctrl-` `` focuses an open but unfocused terminal before it hides the panel.
+    - While a terminal has focus every key goes to the shell, `Esc` and `Ctrl+R`, `Ctrl+B`, `Ctrl+P` included, except Ctrl+Shift chords, ``Ctrl+` `` and `Ctrl+,`. Copy and paste are `Ctrl+Shift+C` / `Ctrl+Shift+V` (`Cmd+C` / `Cmd+V` on macOS, where no Cmd chord reaches the shell). ``Ctrl+` `` focuses an open but unfocused terminal before it hides the panel.
     - Tabs live as long as the window; they are not restored after a restart.
     - Commands you type are yours: rever itself writes to your repositories only to check out an MR (D30), and the assistant can neither see nor type into the terminal.
 
@@ -151,7 +151,7 @@ The app looks and behaves like a native desktop app, Zed-style. Design rules are
 
 | Region | Contents |
 |---|---|
-| Title bar | Project picker (ssh remotes and local repos, the latest opened first, then Open folder… and Add ssh remote…), target picker (the repository's MRs when its remote is on a forge with an account, then a "Local" group with "Uncommitted changes" and branches), Submit review (Export review for non-MR targets), settings, window controls |
+| Title bar | The app menu (Open folder…, Command palette, Settings, Keyboard shortcuts, Quit; in the menu bar on macOS), project picker (the button shows the folder's name, its tooltip the path; rows show the name, then the folder it is in; ssh remotes and local repos, the latest opened first, then Open folder… and Add ssh remote…), target picker (the repository's MRs when its remote is on a forge with an account, then a "Local" group with "Uncommitted changes" and branches), Submit review (Export review for non-MR targets), window controls (round buttons on Linux) |
 | Sidebar | Three views: **Explorer** (the whole repository; changed files are colored, and an unchanged file opens read-only in a plain file view), **Changes** (the changed files as a tree, with the MR Overview at the top), **History** (pushes, then commits; checking two pushes compares them, checking commits sets the range, and commits new since your last review carry a dot) |
 | Diff header | +/− totals and the Unified / Split switch |
 | Diff view | Overview, then the files. File headers are sticky and collapsible, with a viewed toggle. Hovering a line inside a hunk shows a + in the gutter that opens the composer for that line, or for the selection if the line is in it. Threads, drafts and the composer are inline blocks under their lines |
@@ -172,53 +172,53 @@ The app looks and behaves like a native desktop app, Zed-style. Design rules are
 
 ### Empty states
 
-Each has one line and one action, nothing else. `rever <folder>` opens that folder as a project at launch, skipping the empty state; `rever` without a folder opens the project opened last.
+Each has one line and one action, nothing else, except the first launch, which lists the commands with their keys. `rever <folder>` opens that folder as a project at launch, skipping the empty state; `rever` without a folder opens the project opened last.
 
 | State | Diff view shows |
 |---|---|
-| First launch, no projects | "Open a project" with Open folder… and Add ssh remote… |
+| First launch, no projects | "Open a project" with rows Open folder… and Add ssh remote…, then Command palette, Settings and Keyboard shortcuts with their keys |
 | No uncommitted changes | "No uncommitted changes" with Pick a branch |
 | An MR with no changed files | "No changed files" |
 
 ### Keymap (Ctrl on Linux and Windows, Cmd on macOS)
 
-Every key can be rebound in `keymap.toml` next to `settings.toml`, read again when a window regains focus (`docs/architecture.md` §4 Keys). The terminal keys stay on Control on macOS, where ``Cmd-` `` cycles an app's windows. Submit review has no key: publishing every draft takes the button or the palette, so a slipped `Ctrl-Shift-Enter` can only ever post one comment.
+Every key can be rebound in `keymap.toml` next to `settings.toml`, read again when a window regains focus (`docs/architecture.md` §4 Keys). The terminal keys stay on Control on macOS, where ``Cmd+` `` cycles an app's windows. Submit review has no key: publishing every draft takes the button or the palette, so a slipped `Ctrl+Shift+Enter` can only ever post one comment.
 
 The Diff keys that are a single letter or bracket work while the sidebar has the focus too; the trees themselves use only the arrows and `Enter`, and History the arrows and `Space`.
 
 | Key | Context | Action |
 |---|---|---|
-| `Ctrl-B` / `Ctrl-R` | Workspace | Toggle the sidebar / the assistant panel |
-| ``Ctrl-` `` / ``Ctrl-Shift-` `` | Workspace | Toggle the terminal panel / open a new terminal tab |
-| `Ctrl-Shift-E` | Workspace | Focus the sidebar, showing it if needed; again: back to the diff |
-| `Ctrl-K Z` | Workspace | Zen mode (diff only) |
-| `Ctrl-Shift-P` / `Ctrl-P` | Workspace | Command palette / go to file |
-| `Ctrl-Shift-R` | Workspace | Refresh the review |
-| `Ctrl-,` | Workspace | Settings |
+| `Ctrl+B` / `Ctrl+R` | Workspace | Toggle the sidebar / the assistant panel |
+| ``Ctrl+` `` / ``Ctrl+Shift+` `` | Workspace | Toggle the terminal panel / open a new terminal tab |
+| `Ctrl+Shift+E` | Workspace | Focus the sidebar, showing it if needed; again: back to the diff |
+| `Ctrl+K Z` | Workspace | Zen mode (diff only) |
+| `Ctrl+Shift+P` / `Ctrl+P` | Workspace | Command palette / go to file |
+| `Ctrl+Shift+R` | Workspace | Refresh the review |
+| `Ctrl+,` | Workspace | Settings |
 | `?` | Workspace | Shortcut list |
 | `j` `k` | Diff | Next / previous line |
 | `n` `p` | Diff | Next / previous change |
 | `]` `[` | Diff | Next / previous file |
 | `Enter` on a file header | Diff | Collapse or expand |
 | `c` / `s` | Diff | Comment / suggest a change on the line or selection |
-| `Shift-N` `Shift-P` | Diff | Next / previous unresolved thread or draft |
+| `Shift+N` `Shift+P` | Diff | Next / previous unresolved thread or draft |
 | Shift-click a line number | Diff | Select a range |
 | `v` | Diff | Mark the file viewed and jump to the next unviewed file |
 | `u` | Diff | Switch between unified and split |
-| `Ctrl-O` | Diff | Open in editor |
-| `Ctrl-Enter` | Diff | Ask the assistant about the selection |
+| `Ctrl+O` | Diff | Open in editor |
+| `Ctrl+Enter` | Diff | Ask the assistant about the selection |
 | `Space` | History | Check or uncheck the highlighted commit |
-| `Ctrl-Enter` / `Ctrl-Shift-Enter` | Composer | Add to review / comment now |
-| `Enter` / `Ctrl-Enter` | Reply | Reply now / add the reply to your review |
+| `Ctrl+Enter` / `Ctrl+Shift+Enter` | Composer | Add to review / comment now |
+| `Enter` / `Ctrl+Enter` | Reply | Reply now / add the reply to your review |
 | `Esc` | any | Close the topmost popover, palette, composer or preview, or leave the sidebar; in the settings window, close it |
 
 ### Settings window
 
-`Ctrl-,` or the gear opens settings in a separate, non-modal window with its own title bar, in the manner of Zed's settings window (and the sibling rest-client app). Under the title bar, a bar holds the User / project scope switch on the left (only while a project is open), notices, and "Edit in settings.toml" on the right. Below it, gpui-component's settings view: a sidebar with the search field and the pages, and the selected page's rows. Each row is a label with its control on the right; there is no helper text except the override marker. In project scope, a row whose project value overrides the user value shows "Set for this project" under its label, and the page title shows a Reset All button while any row is overridden. User values live in `settings.toml` in the platform config directory, re-read when a rever window regains focus; project values live in rever's state directory, keyed by project, never in your repository.
+`Ctrl+,` or the app menu opens settings in a separate, non-modal window with its own title bar, in the manner of Zed's settings window (and the sibling rest-client app). Under the title bar, a bar holds the User / project scope switch on the left (only while a project is open), notices, and "Edit in settings.toml" on the right. Below it, gpui-component's settings view: a sidebar with the search field and the pages, and the selected page's rows. Each row is a label with its control on the right; there is no helper text except the override marker. In project scope, a row whose project value overrides the user value shows "Set for this project" under its label, and the page title shows a Reset All button while any row is overridden. User values live in `settings.toml` in the platform config directory, re-read when a rever window regains focus; project values live in rever's state directory, keyed by project, never in your repository.
 
 | Page | Scope | Contents |
 |---|---|---|
-| Appearance | user | Theme, UI and code font sizes, status bar |
+| Appearance | user | Theme (System, Dark, Light; System follows the desktop and is the default), UI font and code font (System or an installed one) with their sizes, status bar |
 | Diff | user, project | Diff view, hide whitespace, context lines, collapse generated files; single-key shortcuts (user only, applied at once) |
 | Assistant | user, project | Agent. In project scope also the agent's session options (model, effort), overriding the agent page |
 | Accounts | user | Forge accounts: kind, URL, token (keyring), custom CA certificate |
@@ -389,7 +389,7 @@ Rever's drafts are local until Submit, so "Comment now" never collides with a re
 
 ### Refreshing
 
-- Rever refreshes the open review when its window regains focus, on "Refresh" (`Ctrl-Shift-R`), and right before Submit. It never polls in the background, so idle costs nothing.
+- Rever refreshes the open review when its window regains focus, on "Refresh" (`Ctrl+Shift+R`), and right before Submit. It never polls in the background, so idle costs nothing.
 - Requests send `If-None-Match` with the last `ETag`; an unchanged answer costs no rate limit on GitHub.
 - A refresh that finds a new head handles it as in §5, "When the head moves".
 
@@ -635,7 +635,7 @@ Each milestone groups epics from FEATURES.md and produces something you can use.
 
 | Area | Outcome |
 |---|---|
-| Contradictions | **Accepted:** `Diff` replaces the hand-rolled list everywhere, with the list as the M0 fallback; outside-hunk comments are off on every forge (D16); Zed queries removed from §1; one data model in docs/architecture.md; milestones group epics; word diff is gpui-component's with a core fallback; the settings stores named; queued submit cut (D23); D11 names its counts; single-key shortcuts are user-only and apply at once; the keymap has a context column with `Ctrl-O` and the reply keys |
+| Contradictions | **Accepted:** `Diff` replaces the hand-rolled list everywhere, with the list as the M0 fallback; outside-hunk comments are off on every forge (D16); Zed queries removed from §1; one data model in docs/architecture.md; milestones group epics; word diff is gpui-component's with a core fallback; the settings stores named; queued submit cut (D23); D11 names its counts; single-key shortcuts are user-only and apply at once; the keymap has a context column with `Ctrl+O` and the reply keys |
 | `Diff` usage | **Accepted:** `set_files` only when a target or head loads; both sides highlighted, in batches; full context only for files that start expanded. E0 checks the `Diff` calls that keep scroll and selection, a leading slot for the Overview (else the Overview becomes its own view from the sidebar) and the span-highlight cost at scale |
 | Processes | **Accepted:** local git runs without `sh`; remote agents start through an `sh -s` script; MCP on `127.0.0.1` (D20); MCP replies are effects; the runtime owns its thread; `UiMsg` gets its own channel |
 | Forge APIs | **Accepted:** GitHub submit through GraphQL (D17) with the root comment id for replies; GitLab summary note, `line_code`, file comments gated per path; Forgejo listing per repo, line-number semantics, edit and delete gated |

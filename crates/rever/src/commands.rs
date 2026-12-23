@@ -6,7 +6,7 @@ use gpui_kit::{
     Action, App, Entity, InteractiveElement as _, SharedString, StatefulInteractiveElement as _,
     Window,
 };
-use rever_ui::{file_row, key_text, option_row, palette, palette_footer, shortcut_row};
+use rever_ui::{command_row, file_row, key_text, palette, palette_footer, shortcut_row};
 
 use crate::review_pane::{
     NextChange, NextFile, NextLine, OpenInEditor, PreviousChange, PreviousFile, PreviousLine,
@@ -19,6 +19,9 @@ use crate::workspace::{
     ToggleFileTree, ToggleSidebar, ToggleTerminal, ToggleTheme, ToggleViewedHidden,
     ToggleWhitespace, ToggleZen,
 };
+
+// both contexts, so a rebind under [Workspace] shows too
+pub const TOOLTIP_CONTEXT: &str = "Workspace Diff";
 
 type KeyPair = (&'static str, Box<dyn Action>, Box<dyn Action>);
 
@@ -76,7 +79,7 @@ pub fn view(
                 .map(|_| command_item("Show files as tree or list", Box::new(ToggleFileTree)));
             let go_to_file = whitespace.map(|_| command_item("Go to file", Box::new(GoToFile)));
             let switch_review =
-                whitespace.map(|_| command_item("Switch review…", Box::new(SwitchReview)));
+                whitespace.map(|_| command_item("Switch review", Box::new(SwitchReview)));
 
             let command = command.placeholder("Search commands").items(
                 [
@@ -99,10 +102,10 @@ pub fn view(
                 .chain(go_to_file)
                 .chain(switch_review)
                 .chain([
-                    command_item("Switch project…", Box::new(SwitchProject)),
+                    command_item("Switch project", Box::new(SwitchProject)),
                     command_item("Open folder…", Box::new(OpenFolder)),
                     command_item("Toggle theme", Box::new(ToggleTheme)),
-                    command_item("Open settings", Box::new(OpenSettings)),
+                    command_item("Settings", Box::new(OpenSettings)),
                 ]),
             );
             palette_footer(command, "Run")
@@ -185,18 +188,11 @@ pub fn view(
     }
 }
 
-pub fn key_tooltip(label: &str, action: &dyn Action, cx: &App) -> String {
-    match key_text(action, cx) {
-        Some(key) => format!("{label}  {key}"),
-        None => label.to_string(),
-    }
-}
-
 fn command_item(label: &'static str, action: Box<dyn Action>) -> CommandItem {
     CommandItem::new()
         .label(label)
         .action(action.boxed_clone())
-        .child(move |_, cx| option_row(label, key_text(action.as_ref(), cx), cx))
+        .child(move |_, cx| command_row(label, key_text(action.as_ref(), cx), cx))
 }
 
 fn shortcut_items(

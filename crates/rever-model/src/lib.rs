@@ -15,8 +15,8 @@ pub use review::{
 
 const DEFAULT_UI_FONT_SIZE: u16 = 14;
 const DEFAULT_CODE_FONT_SIZE: u16 = 13;
-const DEFAULT_SIDEBAR_SIZE: u16 = 270;
-const DEFAULT_TERMINAL_SIZE: u16 = 240;
+const DEFAULT_SIDEBAR_SIZE: u16 = 264;
+const DEFAULT_TERMINAL_SIZE: u16 = 210;
 const DEFAULT_ASSISTANT_SIZE: u16 = 360;
 const DEFAULT_CONTEXT_LINES: u16 = 3;
 const MIN_FONT_SIZE: u16 = 8;
@@ -28,6 +28,14 @@ const MAX_CONTEXT_LINES: u16 = 99;
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
     #[default]
+    System,
+    Dark,
+    Light,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
     Dark,
     Light,
 }
@@ -44,7 +52,9 @@ pub enum DiffView {
 #[serde(default)]
 pub struct Settings {
     pub theme: Theme,
+    pub ui_font: String,
     pub ui_font_size: u16,
+    pub code_font: String,
     pub code_font_size: u16,
     pub single_key_shortcuts: bool,
     pub status_bar: bool,
@@ -57,8 +67,10 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            theme: Theme::Dark,
+            theme: Theme::System,
+            ui_font: String::new(),
             ui_font_size: DEFAULT_UI_FONT_SIZE,
+            code_font: String::new(),
             code_font_size: DEFAULT_CODE_FONT_SIZE,
             single_key_shortcuts: true,
             status_bar: true,
@@ -74,7 +86,9 @@ impl Settings {
     pub fn get(&self, key: SettingKey) -> Setting {
         match key {
             SettingKey::Theme => Setting::Theme(self.theme),
+            SettingKey::UiFont => Setting::UiFont(self.ui_font.clone()),
             SettingKey::UiFontSize => Setting::UiFontSize(self.ui_font_size),
+            SettingKey::CodeFont => Setting::CodeFont(self.code_font.clone()),
             SettingKey::CodeFontSize => Setting::CodeFontSize(self.code_font_size),
             SettingKey::StatusBar => Setting::StatusBar(self.status_bar),
             SettingKey::DiffView => Setting::DiffView(self.diff_view),
@@ -110,6 +124,7 @@ pub struct Layout {
     pub terminal: PanelLayout,
     pub assistant: PanelLayout,
     pub window: Option<WindowLayout>,
+    pub appearance: Option<Appearance>,
 }
 
 impl Default for Layout {
@@ -128,15 +143,18 @@ impl Default for Layout {
                 size: DEFAULT_ASSISTANT_SIZE,
             },
             window: None,
+            appearance: None,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Setting {
     Theme(Theme),
+    UiFont(String),
     UiFontSize(u16),
+    CodeFont(String),
     CodeFontSize(u16),
     SingleKeyShortcuts(bool),
     StatusBar(bool),
@@ -147,10 +165,12 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub fn key(self) -> SettingKey {
+    pub fn key(&self) -> SettingKey {
         match self {
             Setting::Theme(_) => SettingKey::Theme,
+            Setting::UiFont(_) => SettingKey::UiFont,
             Setting::UiFontSize(_) => SettingKey::UiFontSize,
+            Setting::CodeFont(_) => SettingKey::CodeFont,
             Setting::CodeFontSize(_) => SettingKey::CodeFontSize,
             Setting::SingleKeyShortcuts(_) => SettingKey::SingleKeyShortcuts,
             Setting::StatusBar(_) => SettingKey::StatusBar,
@@ -161,21 +181,21 @@ impl Setting {
         }
     }
 
-    pub fn number(self) -> Option<u16> {
+    pub fn number(&self) -> Option<u16> {
         match self {
             Setting::UiFontSize(size)
             | Setting::CodeFontSize(size)
-            | Setting::ContextLines(size) => Some(size),
+            | Setting::ContextLines(size) => Some(*size),
             _ => None,
         }
     }
 
-    pub fn flag(self) -> Option<bool> {
+    pub fn flag(&self) -> Option<bool> {
         match self {
             Setting::SingleKeyShortcuts(on)
             | Setting::StatusBar(on)
             | Setting::HideWhitespace(on)
-            | Setting::CollapseGenerated(on) => Some(on),
+            | Setting::CollapseGenerated(on) => Some(*on),
             _ => None,
         }
     }
@@ -184,7 +204,9 @@ impl Setting {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SettingKey {
     Theme,
+    UiFont,
     UiFontSize,
+    CodeFont,
     CodeFontSize,
     StatusBar,
     DiffView,
@@ -224,6 +246,7 @@ pub enum Control {
         make: fn(u16) -> Setting,
     },
     Toggle(fn(bool) -> Setting),
+    Font(fn(String) -> Setting),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -236,17 +259,26 @@ pub struct SettingSpec {
     pub control: Control,
 }
 
-pub const REGISTRY: [SettingSpec; 9] = [
+pub const REGISTRY: [SettingSpec; 11] = [
     SettingSpec {
         key: SettingKey::Theme,
         page: Page::Appearance,
         label: "Theme",
-        description: "Dark or light colors for the whole app.",
+        description: "Follows the system appearance, or stays dark or light.",
         project: false,
         control: Control::Choice(&[
+            ("System", Setting::Theme(Theme::System)),
             ("Dark", Setting::Theme(Theme::Dark)),
             ("Light", Setting::Theme(Theme::Light)),
         ]),
+    },
+    SettingSpec {
+        key: SettingKey::UiFont,
+        page: Page::Appearance,
+        label: "UI font",
+        description: "Font for menus, tabs and panels. System uses the system font.",
+        project: false,
+        control: Control::Font(Setting::UiFont),
     },
     SettingSpec {
         key: SettingKey::UiFontSize,
@@ -259,6 +291,14 @@ pub const REGISTRY: [SettingSpec; 9] = [
             max: MAX_FONT_SIZE,
             make: Setting::UiFontSize,
         },
+    },
+    SettingSpec {
+        key: SettingKey::CodeFont,
+        page: Page::Appearance,
+        label: "Code font",
+        description: "Font for the diff and the file view. System uses the system monospace font.",
+        project: false,
+        control: Control::Font(Setting::CodeFont),
     },
     SettingSpec {
         key: SettingKey::CodeFontSize,
@@ -323,7 +363,7 @@ pub const REGISTRY: [SettingSpec; 9] = [
         key: SettingKey::SingleKeyShortcuts,
         page: Page::Diff,
         label: "Single-key shortcuts",
-        description: "Single keys such as v, u and ? run commands.",
+        description: "Single keys such as V, U and ? run commands.",
         project: false,
         control: Control::Toggle(Setting::SingleKeyShortcuts),
     },
@@ -391,8 +431,8 @@ impl State {
     pub fn effective_settings(&self, project_key: &str) -> Settings {
         let mut settings = (*self.settings).clone();
         if let Some(overrides) = self.project_settings.get(project_key) {
-            for &setting in overrides {
-                apply(&mut settings, setting);
+            for setting in overrides {
+                apply(&mut settings, setting.clone());
             }
         }
         settings
@@ -407,6 +447,7 @@ pub enum UiMsg {
     DismissNotice(NoticeId),
     SetLayout(Layout),
     SetWindow(WindowLayout),
+    SetAppearance(Appearance),
     KeymapChecked(Option<String>),
     OpenProject(Source),
     OpenReview(ProjectId, Target),
@@ -470,7 +511,7 @@ fn step(state: &mut State, msg: Msg) -> Vec<Effect> {
     match msg {
         Msg::Ui(UiMsg::SetSetting(setting)) => {
             let mut settings = (*state.settings).clone();
-            apply(&mut settings, setting);
+            apply(&mut settings, setting.clone());
             if settings == *state.settings {
                 return Vec::new();
             }
@@ -502,6 +543,13 @@ fn step(state: &mut State, msg: Msg) -> Vec<Effect> {
                 return Vec::new();
             }
             state.layout.window = Some(window);
+            vec![Effect::SaveLayout(state.layout)]
+        }
+        Msg::Ui(UiMsg::SetAppearance(appearance)) => {
+            if state.layout.appearance == Some(appearance) {
+                return Vec::new();
+            }
+            state.layout.appearance = Some(appearance);
             vec![Effect::SaveLayout(state.layout)]
         }
         Msg::Settings(Ok(settings)) => {
@@ -597,7 +645,9 @@ fn step(state: &mut State, msg: Msg) -> Vec<Effect> {
 fn apply(settings: &mut Settings, setting: Setting) {
     match setting {
         Setting::Theme(theme) => settings.theme = theme,
+        Setting::UiFont(font) => settings.ui_font = font,
         Setting::UiFontSize(size) => settings.ui_font_size = size,
+        Setting::CodeFont(font) => settings.code_font = font,
         Setting::CodeFontSize(size) => settings.code_font_size = size,
         Setting::SingleKeyShortcuts(on) => settings.single_key_shortcuts = on,
         Setting::StatusBar(on) => settings.status_bar = on,

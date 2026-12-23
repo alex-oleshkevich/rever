@@ -25,10 +25,10 @@ const WINDOW_WIDTH: f32 = 1280.;
 const WINDOW_HEIGHT: f32 = 800.;
 const UI_FONT_SIZE: f32 = 14.;
 const CODE_FONT_SIZE: f32 = 13.;
-const CHECK_WIDTH: f32 = 20.;
+const DETAIL_GAP: f32 = 8.;
 const POPOVER_MIN_WIDTH: f32 = 220.;
 const POPOVER_MAX_WIDTH: f32 = 640.;
-const POPOVER_PADDING: f32 = 12.;
+const POPOVER_PADDING: f32 = 5.;
 const TOLERANCE: f32 = 1.;
 const LABELS: [&str; 4] = ["alpha", "beta", "gamma", "delta"];
 
@@ -159,6 +159,18 @@ fn right_edge(cx: &mut TestAppContext, window: WindowHandle<Host>, text: &str) -
     .unwrap()
 }
 
+fn left_edge(cx: &mut TestAppContext, window: WindowHandle<Host>, text: &str) -> f32 {
+    cx.update_window(window.into(), |_, window, _| {
+        let snapshots = test_support::texts(window);
+        let snapshot = snapshots
+            .iter()
+            .find(|snapshot| snapshot.text() == text)
+            .unwrap();
+        f32::from(snapshot.bounds().left())
+    })
+    .unwrap()
+}
+
 fn is_open(cx: &mut TestAppContext, picker: &Entity<PickerState>) -> bool {
     cx.update(|cx| picker.read(cx).is_open())
 }
@@ -255,8 +267,14 @@ fn filter_hides_empty_section(cx: &mut TestAppContext) {
 // GIVEN a host whose one section holds "one" (detail "d1", current) and "two" (detail "d2", not current)
 // WHEN the picker is opened with set_open(true)
 // THEN the detail "d1" ends 20 px (the kit's xsmall check) left of where the detail "d2" ends, each within 1 px
+// Superseded 2026-12-23 (E27, Changed): the check takes no space; AC 10 below
+// E27, AC 10
+// GIVEN the same host whose one section holds "one" (detail "d1", current) and "two" (detail "d2")
+// WHEN the picker is opened with set_open(true)
+// THEN the detail "d1" starts 8 px after the label "one" ends, each within 1 px
+// AND the detail "d2" starts 8 px after the label "two" ends, each within 1 px
 #[gpui_kit::test]
-fn current_row_with_detail_shows_the_check(cx: &mut TestAppContext) {
+fn detail_starts_8_px_after_its_label(cx: &mut TestAppContext) {
     let (window, picker, _) = open(cx);
     window
         .update(cx, |host, _, _| {
@@ -277,11 +295,45 @@ fn current_row_with_detail_shows_the_check(cx: &mut TestAppContext) {
 
     set_open(cx, window, &picker, true);
 
-    let shift = right_edge(cx, window, "d2") - right_edge(cx, window, "d1");
-    assert!(
-        (shift - CHECK_WIDTH).abs() <= TOLERANCE,
-        "detail moved {shift} px"
+    for (label, detail) in [("one", "d1"), ("two", "d2")] {
+        let gap = left_edge(cx, window, detail) - right_edge(cx, window, label);
+        assert!(
+            (gap - DETAIL_GAP).abs() <= TOLERANCE,
+            "{label:?} to {detail:?} is {gap} px"
+        );
+    }
+}
+
+// E27, AC 11
+// GIVEN a picker with the rows "api" and "api" and the details "~/src" and "~/work"
+// WHEN it is opened
+// THEN the rows are labelled "api ~/src" and "api ~/work"
+// WHEN "src/ap" is typed
+// THEN only the row "api ~/src" is shown
+#[gpui_kit::test]
+fn filter_matches_the_detail(cx: &mut TestAppContext) {
+    let (window, picker, _) = open(cx);
+    reopen_with(
+        cx,
+        window,
+        &picker,
+        vec![
+            ["~/src", "~/work"]
+                .map(|folder| PickerItem {
+                    label: "api".into(),
+                    detail: Some(folder.into()),
+                    current: false,
+                })
+                .to_vec(),
+        ],
     );
+    assert!(has_row(cx, window, "api ~/src"));
+    assert!(has_row(cx, window, "api ~/work"));
+
+    input(cx, window, "src/ap");
+
+    assert!(has_row(cx, window, "api ~/src"));
+    assert!(!has_row(cx, window, "api ~/work"));
 }
 
 struct Plain(&'static str);
@@ -375,7 +427,7 @@ fn popover_width_follows_the_longest_label(cx: &mut TestAppContext) {
     );
     let medium = popover_width(cx, window);
     let shaped = shaped_width(cx, medium_label);
-    let insets = row_insets(cx, window, medium_label);
+    let insets = row_insets(cx, window, &format!("{medium_label} detail"));
     assert!(
         medium > POPOVER_MIN_WIDTH && medium < POPOVER_MAX_WIDTH,
         "{medium} px"

@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
 use gpui_kit::{
-    App, ClipboardItem, Div, Entity, EventEmitter, Focusable as _, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, Styled as _, TestSupportExt as _, WeakEntity,
-    Window,
-    component::{Icon, h_flex, menu::PopupMenuItem, tree::TreeState},
+    App, ClipboardItem, Context, Div, Entity, EventEmitter, Focusable as _, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString, Stateful,
+    Styled as _, Subscription, TestSupportExt as _, WeakEntity, Window,
+    base::ObservedElement,
+    component::{Icon, h_flex, list::ListItem, menu::PopupMenuItem, tree::TreeState},
     div, px,
 };
 use rever_core::{FileStatus, UiMsg};
@@ -20,6 +21,9 @@ pub const TREE_ICON_SIZE: f32 = 14.;
 const TREE_PADDING: f32 = 5.;
 const TREE_GAP: f32 = 7.;
 const GUIDE_WIDTH: f32 = 1.;
+const ROW_PADDING_RIGHT: f32 = 6.;
+pub const TREE_PADDING_TOP: f32 = 8.;
+pub const TREE_PADDING_BOTTOM: f32 = 14.;
 
 pub enum SidebarEvent {
     Send(UiMsg),
@@ -46,6 +50,23 @@ pub fn select_first(tree: &Entity<TreeState>, cx: &mut App) {
     });
 }
 
+pub fn select_first_on_focus<V: 'static>(
+    tree: &Entity<TreeState>,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) -> Subscription {
+    let handle = tree.focus_handle(cx);
+    let tree = tree.clone();
+    cx.on_focus_in(&handle, window, move |_, window, cx| {
+        // a mouse press focuses before its click selects, so the first row would flash
+        if window.last_input_was_keyboard() {
+            let tree = tree.clone();
+            // a change made while the focus moves asks for no new frame
+            cx.defer_in(window, move |_, _, cx| select_first(&tree, cx));
+        }
+    })
+}
+
 pub fn file_color(status: FileStatus, palette: &Palette) -> Hsla {
     match status {
         FileStatus::Added => palette.add,
@@ -60,7 +81,7 @@ pub fn tree_row(path: &str, depth: usize, palette: &Palette) -> Div {
         .w_full()
         .h(px(ROW_HEIGHT))
         .pl(px(TREE_PADDING + depth as f32 * INDENT_STEP))
-        .pr(px(INDENT_BASE))
+        .pr(px(ROW_PADDING_RIGHT))
         .gap(px(TREE_GAP))
         .children((0..depth).map(|level| {
             div()
@@ -73,6 +94,24 @@ pub fn tree_row(path: &str, depth: usize, palette: &Palette) -> Div {
                 .bg(palette.line)
                 .test_support()
         }))
+}
+
+pub fn focus_border(palette: &Palette) -> ObservedElement<Stateful<Div>> {
+    div()
+        .id("focus-border")
+        .absolute()
+        .inset_0()
+        .border_1()
+        .border_color(palette.accent)
+        .test_support()
+}
+
+// the menu stops the press before the kit's row can see it
+pub fn select_on_right_press(row: ListItem, tree: &Entity<TreeState>, index: usize) -> ListItem {
+    let tree = tree.clone();
+    row.on_mouse_down(MouseButton::Right, move |_, _, cx| {
+        tree.update(cx, |tree, cx| tree.set_selected_index(Some(index), cx));
+    })
 }
 
 pub fn folder_icon(path: &str, open: bool, palette: &Palette) -> impl IntoElement + use<> {

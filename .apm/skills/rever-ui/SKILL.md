@@ -67,7 +67,7 @@ python3 -I .claude/skills/rever-ui/scripts/contrast.py mockups/index.html
 
 Sizes come from the mockup's CSS. The user took rest-client's Zed density (2026-12-22), which
 replaced the earlier "more air" pass: title bar 34 px, panel heads 32, status bar 30, buttons 28,
-tree and menu rows 26, palette rows 33 with a footer naming the Enter action. UI text is
+tree rows 26, menu rows 24, palette rows 33 with a footer naming the Enter action. UI text is
 14 px, code 13 px on 22 px rows, commit rows 30. A color or size change goes to both rever and
 rest-client. Where a gpui-kit component fixes a size, the kit's size wins (the palette input).
 

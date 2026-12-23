@@ -5,10 +5,10 @@ use std::fs;
 use std::future::Future;
 use std::time::Duration;
 
-use gpui_kit::test::{TestAppContextExt, TestQueryExt, TestWindowExt};
+use gpui_kit::test::{TestAppContextExt, TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
-    Action as _, AnyWindowHandle, AppContext as _, ElementId, FutureExt as _, TestAppContext,
-    VisualTestContext, Window, px, size,
+    Action as _, AnyWindowHandle, AppContext as _, ElementId, FutureExt as _, MouseButton,
+    TestAppContext, VisualTestContext, Window, px, size,
 };
 use rever::settings::{CloseSettings, OpenSettings};
 use rever::workspace::{Workspace, apply_settings, bind_keys};
@@ -20,7 +20,10 @@ use rever_ui::Metrics;
 use tempfile::TempDir;
 
 const TIMEOUT_SECS: u64 = 10;
-const SCOPE_PROJECT_TAB: usize = 1;
+const SETTINGS_WIDTH: f32 = 820.;
+const SETTINGS_HEIGHT: f32 = 560.;
+const SETTINGS_BAR_HEIGHT: f32 = 49.;
+const TOLERANCE: f32 = 1.;
 
 const METRICS: Metrics = Metrics {
     title_bar: px(34.),
@@ -44,6 +47,14 @@ async fn within<T>(cx: &TestAppContext, future: impl Future<Output = T>) -> T {
 }
 
 async fn start(cx: &mut TestAppContext, search_path: Option<OsString>) -> (TempDir, Core) {
+    start_with(cx, search_path, None).await
+}
+
+async fn start_with(
+    cx: &mut TestAppContext,
+    search_path: Option<OsString>,
+    settings_toml: Option<&str>,
+) -> (TempDir, Core) {
     cx.executor().allow_parking();
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -62,6 +73,9 @@ async fn start(cx: &mut TestAppContext, search_path: Option<OsString>) -> (TempD
         editor: None,
     };
     fs::create_dir_all(&config.config_dir).unwrap();
+    if let Some(text) = settings_toml {
+        fs::write(config.config_dir.join("settings.toml"), text).unwrap();
+    }
     let core = Core::start(config).unwrap();
     (root, core)
 }
@@ -176,6 +190,29 @@ fn click_within(
     cx.update_window(window, |_, window, cx| window.within(scope).click(id, cx))
         .unwrap();
     settle(cx, window);
+}
+
+fn click_label_within(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    scope: &'static str,
+    label: &str,
+) {
+    cx.update_window(window, |_, window, cx| {
+        let at = window.within(scope).find_by_label(label).bounds().center();
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .unwrap();
+    settle(cx, window);
+}
+
+fn height_of(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> f32 {
+    cx.update_window(window, |_, window, _| {
+        f32::from(window.find(id).bounds().size.height)
+    })
+    .unwrap()
 }
 
 fn drawn(window: &Window, item: &'static str) -> bool {
@@ -364,6 +401,7 @@ async fn number_stepper_writes_the_setting(cx: &mut TestAppContext) {
 // WHEN "reset" is clicked
 // THEN the project's overrides are empty within 10 s
 // AND "reset" is gone
+// Superseded 2026-12-23 (E27, Changed): the project tab is clicked by its id "scope-project"
 #[gpui_kit::test]
 async fn project_scope_resets_overrides(cx: &mut TestAppContext) {
     let (_root, _fixture, core, key) = with_project(cx).await;
@@ -371,7 +409,7 @@ async fn project_scope_resets_overrides(cx: &mut TestAppContext) {
     let main = open_main(cx, core).await;
     let settings = open_settings(cx, main);
 
-    click_within(cx, settings, "scope", SCOPE_PROJECT_TAB);
+    click(cx, settings, "scope-project");
 
     assert!(is_drawn(cx, settings, "setting-DiffView"));
     assert!(!is_drawn(cx, settings, "setting-SingleKeyShortcuts"));
@@ -399,6 +437,7 @@ async fn project_scope_resets_overrides(cx: &mut TestAppContext) {
 // THEN the project's overrides are vec![Setting::DiffView(DiffView::Split), Setting::ContextLines(4)] within 10 s
 // AND settings.code_font_size is 13
 // AND settings.ui_font_size is 14
+// Superseded 2026-12-23 (E27, Changed): the project tab is clicked by its id "scope-project"
 #[gpui_kit::test]
 async fn project_number_writes_its_own_key(cx: &mut TestAppContext) {
     let (_root, _fixture, core, key) = with_project(cx).await;
@@ -407,7 +446,7 @@ async fn project_number_writes_its_own_key(cx: &mut TestAppContext) {
     let settings = open_settings(cx, main);
     settle(cx, settings);
 
-    click_within(cx, settings, "scope", SCOPE_PROJECT_TAB);
+    click(cx, settings, "scope-project");
     click_within(cx, settings, "setting-ContextLines", "increment");
 
     within(
@@ -530,7 +569,10 @@ fn settings_keys_bound(cx: &mut TestAppContext) {
 // THEN cx.theme().font_size * mono_font_size / 16 is 15 px within 0.01
 #[gpui_kit::test]
 fn apply_settings_sets_the_diff_code_size(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        rever_ui::init(METRICS, cx);
+    });
 
     cx.update(|cx| {
         let settings = Settings {
@@ -557,4 +599,86 @@ fn apply_settings_sets_the_diff_code_size(cx: &mut TestAppContext) {
         let size = f32::from(theme.font_size) * f32::from(theme.mono_font_size) / 16.;
         assert!((size - 15.).abs() < 0.01);
     });
+}
+
+// E27 AC 39
+// GIVEN a project open and the settings window open
+// THEN the settings window is 820 by 560 px
+// AND "settings-bar" is 49 px high
+// AND "scope-user" is toggled
+#[gpui_kit::test]
+async fn the_settings_window_is_820_by_560_with_its_bar(cx: &mut TestAppContext) {
+    let (_root, _fixture, core, _key) = with_project(cx).await;
+    let main = open_main(cx, core).await;
+    let settings = open_settings(cx, main);
+
+    let window_size = cx
+        .update_window(settings, |_, window, _| window.viewport_size())
+        .unwrap();
+    let user_toggled = cx
+        .update_window(settings, |_, window, _| window.find("scope-user").checked())
+        .unwrap();
+
+    assert_eq!(window_size, size(px(SETTINGS_WIDTH), px(SETTINGS_HEIGHT)));
+    assert!((height_of(cx, settings, "settings-bar") - SETTINGS_BAR_HEIGHT).abs() <= TOLERANCE);
+    assert_eq!(user_toggled, Some(true));
+}
+
+// E27 AC 40
+// GIVEN settings.toml with ui_font = "Inter", and the settings window open
+// THEN the button labelled "UI font: Inter" is drawn in "setting-UiFont"
+// WHEN that button is clicked, and "System" is clicked in its list
+// THEN settings.ui_font is "" within 10 s
+#[gpui_kit::test]
+async fn choosing_system_clears_the_ui_font(cx: &mut TestAppContext) {
+    let (_root, core) =
+        start_with(cx, std::env::var_os("PATH"), Some("ui_font = \"Inter\"\n")).await;
+    let mut state = core.state();
+    let main = open_main(cx, core).await;
+    let settings = open_settings(cx, main);
+
+    let drawn_label = cx
+        .update_window(settings, |_, window, _| {
+            window
+                .within("setting-UiFont")
+                .try_find_by_label("UI font: Inter")
+                .is_some()
+        })
+        .unwrap();
+    assert!(drawn_label);
+
+    click_label_within(cx, settings, "setting-UiFont", "UI font: Inter");
+    settle(cx, settings);
+    settle(cx, settings);
+    click_label_within(cx, settings, "setting-UiFont", "System");
+
+    within(cx, state.wait_for(|s| s.settings.ui_font.is_empty()))
+        .await
+        .unwrap();
+}
+
+// E27 AC 40
+// GIVEN settings.toml with code_font = "Inter", and the settings window open
+// WHEN "System" is chosen in "setting-CodeFont"
+// THEN settings.code_font is "" within 10 s
+#[gpui_kit::test]
+async fn choosing_system_clears_the_code_font(cx: &mut TestAppContext) {
+    let (_root, core) = start_with(
+        cx,
+        std::env::var_os("PATH"),
+        Some("code_font = \"Inter\"\n"),
+    )
+    .await;
+    let mut state = core.state();
+    let main = open_main(cx, core).await;
+    let settings = open_settings(cx, main);
+
+    click_label_within(cx, settings, "setting-CodeFont", "Code font: Inter");
+    settle(cx, settings);
+    settle(cx, settings);
+    click_label_within(cx, settings, "setting-CodeFont", "System");
+
+    within(cx, state.wait_for(|s| s.settings.code_font.is_empty()))
+        .await
+        .unwrap();
 }

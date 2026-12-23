@@ -7,6 +7,7 @@ use gpui_kit::{
     SharedString, Styled as _, TestSupportExt as _, Window, deferred, div, point, px, relative,
 };
 
+use crate::keys::keycap;
 use crate::theme::Palette;
 
 const TOP: f32 = 48.;
@@ -21,17 +22,12 @@ const FOOTER_HEIGHT: f32 = 32.;
 const FOOTER_PADDING: f32 = 10.;
 const FOOTER_GAP: f32 = 6.;
 const FOOTER_TEXT_SIZE: f32 = 12.;
-const KEYCAP_HEIGHT: f32 = 21.;
-const KEYCAP_MIN_WIDTH: f32 = 20.;
-const KEYCAP_PADDING: f32 = 5.;
-const KEYCAP_BOTTOM_BORDER: f32 = 2.;
-const KEYCAP_RADIUS: f32 = 4.;
-const KEYCAP_TEXT_SIZE: f32 = 11.;
 const ROW_GAP: f32 = 8.;
 const NOTE_PADDING_X: f32 = 12.;
 const NOTE_PADDING_Y: f32 = 8.;
 const KEYS_PADDING: f32 = 24.;
 const KEYS_TEXT_SIZE: f32 = 12.;
+const SCROLLBAR_SPACE: f32 = 8.;
 
 pub fn palette(state: &Entity<CommandState>, window: &Window) -> Command {
     Command::new(state)
@@ -57,21 +53,6 @@ pub fn palette_footer(command: Command, action: &'static str) -> Command {
             return div();
         }
         let colors = cx.global::<Palette>();
-        let keycap = div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(px(KEYCAP_HEIGHT))
-            .min_w(px(KEYCAP_MIN_WIDTH))
-            .px(px(KEYCAP_PADDING))
-            .bg(colors.panel)
-            .border_1()
-            .border_b(px(KEYCAP_BOTTOM_BORDER))
-            .border_color(colors.line_strong)
-            .rounded(px(KEYCAP_RADIUS))
-            .text_size(px(KEYCAP_TEXT_SIZE))
-            .child("Enter")
-            .test_text("Enter");
 
         div().child(
             h_flex()
@@ -86,7 +67,7 @@ pub fn palette_footer(command: Command, action: &'static str) -> Command {
                 .text_size(px(FOOTER_TEXT_SIZE))
                 .text_color(colors.muted)
                 .child(div().child(action).test_text(action))
-                .child(keycap),
+                .child(keycap("Enter".into(), cx)),
         )
     })
 }
@@ -132,15 +113,29 @@ pub fn palette_layer(
 
 pub fn option_row(label: impl Into<SharedString>, keys: Option<SharedString>, cx: &App) -> Div {
     let colors = cx.global::<Palette>();
-    row(label.into(), keys, false, colors.text, cx)
+    row(label.into(), keys, false, colors.text, colors.muted, cx)
+}
+
+pub fn command_row(label: impl Into<SharedString>, keys: Option<SharedString>, cx: &App) -> Div {
+    let colors = cx.global::<Palette>();
+    row(label.into(), keys, false, colors.text, colors.faint, cx).pr(px(SCROLLBAR_SPACE))
 }
 
 pub fn file_row(name: impl Into<SharedString>, folder: Option<SharedString>, cx: &App) -> Div {
-    let colors = cx.global::<Palette>();
-    let faint = colors.faint;
-    let name = name.into();
+    let color = cx.global::<Palette>().text;
+    named_row(name.into(), folder, color, cx)
+}
+
+pub(crate) fn named_row(
+    name: SharedString,
+    folder: Option<SharedString>,
+    name_color: Hsla,
+    cx: &App,
+) -> Div {
+    let faint = cx.global::<Palette>().faint;
     let name = div().child(name.clone()).test_text(name);
-    row(name, None, false, colors.text, cx).when_some(folder, |row, folder| {
+
+    row(name, None, false, name_color, faint, cx).when_some(folder, |row, folder| {
         row.child(
             div()
                 .flex_1()
@@ -159,12 +154,20 @@ pub fn disabled_option_row(
     cx: &App,
 ) -> Div {
     let colors = cx.global::<Palette>();
-    row(label.into(), keys, false, colors.faint, cx)
+    row(label.into(), keys, false, colors.faint, colors.muted, cx)
 }
 
 pub fn shortcut_row(label: impl Into<SharedString>, keys: SharedString, cx: &App) -> Div {
     let colors = cx.global::<Palette>();
-    row(label.into(), Some(keys), true, colors.text, cx)
+    row(
+        label.into(),
+        Some(keys),
+        true,
+        colors.text,
+        colors.faint,
+        cx,
+    )
+    .pr(px(SCROLLBAR_SPACE))
 }
 
 fn row(
@@ -172,10 +175,9 @@ fn row(
     keys: Option<SharedString>,
     mono: bool,
     label_color: Hsla,
+    keys_color: Hsla,
     cx: &App,
 ) -> Div {
-    let colors = cx.global::<Palette>();
-
     h_flex()
         .flex_1()
         .min_w_0()
@@ -195,7 +197,7 @@ fn row(
                 div()
                     .ml_auto()
                     .pl(px(KEYS_PADDING))
-                    .text_color(colors.muted)
+                    .text_color(keys_color)
                     .text_size(px(KEYS_TEXT_SIZE))
                     .whitespace_nowrap()
                     .when(mono, |keys| {

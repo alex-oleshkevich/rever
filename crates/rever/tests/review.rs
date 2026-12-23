@@ -387,13 +387,12 @@ async fn u_works_after_a_click_on_empty_chrome(cx: &mut TestAppContext) {
     let empty_spots = cx
         .update_window(window, |_, window, _| {
             let picker = window.find("target-picker").bounds();
-            let gear = window.find("open-settings").bounds();
             let tab = window.find("sidebar-tab-history").bounds();
             let body = window.find("review-body").bounds();
             let viewport = window.viewport_size();
-            assert!(picker.right() < gear.left() && tab.right() < body.left());
+            assert!(picker.right() < viewport.width && tab.right() < body.left());
             [
-                Point::new((picker.right() + gear.left()) / 2., gear.center().y),
+                Point::new((picker.right() + viewport.width) / 2., picker.center().y),
                 Point::new(
                     viewport.width / 2.,
                     viewport.height - METRICS.status_bar / 2.,
@@ -428,6 +427,62 @@ async fn u_survives_the_target_picker(cx: &mut TestAppContext) {
     press(cx, window, "secondary-shift-p");
 
     assert!(has_row(cx, window, "Unified diff"));
+}
+
+// AC 26
+// GIVEN the diff_repo fixture opened, then secondary-r pressed so the assistant is open
+// AND the palette holds the row "Split diff"
+// WHEN "close-assistant" is clicked
+// THEN the core's state has the assistant closed
+// WHEN u is pressed, and the palette opens
+// THEN the palette holds the row "Unified diff"
+#[gpui_kit::test]
+async fn close_assistant_keeps_u_working(cx: &mut TestAppContext) {
+    let fixture = diff_repo();
+    let (_root, window, mut state) = harness(cx, Core::state).await;
+    open_fixture(cx, window, fixture.path()).await;
+    state.wait_for(review_ready).await.unwrap();
+    wait_for_text(cx, window, "+1").await;
+    press(cx, window, "secondary-r");
+    state.wait_for(|s| s.layout.assistant.open).await.unwrap();
+    settle_panels(cx, window);
+    assert!(palette_has(cx, window, "Split diff"));
+
+    click(cx, window, "close-assistant");
+
+    state.wait_for(|s| !s.layout.assistant.open).await.unwrap();
+    press(cx, window, "u");
+    press(cx, window, "secondary-shift-p");
+    assert!(has_row(cx, window, "Unified diff"));
+}
+
+fn toggled(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> Option<bool> {
+    cx.update_window(window, |_, window, _| window.find(id).checked())
+        .unwrap()
+}
+
+// AC 37 (split)
+// GIVEN the diff_repo fixture opened, the diff in Unified
+// THEN "unified" is toggled and "split" is not
+// WHEN "split" is clicked
+// THEN "split" is toggled
+// WHEN "split" is clicked again
+// THEN "split" is still toggled
+#[gpui_kit::test]
+async fn split_stays_toggled_after_a_second_click(cx: &mut TestAppContext) {
+    let fixture = diff_repo();
+    let (_root, window, mut state) = harness(cx, Core::state).await;
+    open_fixture(cx, window, fixture.path()).await;
+    state.wait_for(review_ready).await.unwrap();
+    wait_for_text(cx, window, "+1").await;
+    assert_eq!(toggled(cx, window, "unified"), Some(true));
+    assert_eq!(toggled(cx, window, "split"), Some(false));
+
+    click(cx, window, "split");
+    assert_eq!(toggled(cx, window, "split"), Some(true));
+
+    click(cx, window, "split");
+    assert_eq!(toggled(cx, window, "split"), Some(true));
 }
 
 // GIVEN the diff_repo fixture opened
@@ -864,6 +919,7 @@ async fn palette_has_no_view_row_while_loading(cx: &mut TestAppContext) {
 // AND the branch "feature" picked, the loading note "Loading feature" shown after its delay
 // WHEN the hold file is removed and the app runs one task at a time
 // THEN "Loading feature" stays in every frame until the diff is drawn
+// Superseded 2026-12-23 (E27, Changed): the note reads "Loading feature…", with the ellipsis
 #[cfg(unix)]
 #[gpui_kit::test]
 async fn the_loading_note_stays_until_the_diff_is_drawn(cx: &mut TestAppContext) {
@@ -890,7 +946,7 @@ async fn the_loading_note_stays_until_the_diff_is_drawn(cx: &mut TestAppContext)
     click_label(cx, window, "feature");
     cx.executor().advance_clock(PAST_LOADING_DELAY);
     settle(cx, window);
-    assert!(has_text(cx, window, "Loading feature"));
+    assert!(has_text(cx, window, "Loading feature…"));
 
     fs::remove_file(&hold).unwrap();
     let started = Instant::now();
@@ -903,7 +959,7 @@ async fn the_loading_note_stays_until_the_diff_is_drawn(cx: &mut TestAppContext)
                 window.render_frame(cx);
                 (
                     window.try_find("viewed-Cargo.lock").is_some(),
-                    shows_text(window, "Loading feature"),
+                    shows_text(window, "Loading feature…"),
                 )
             })
             .unwrap();
@@ -1407,6 +1463,7 @@ async fn motions_work_from_a_tree_but_not_over_a_plain_file(cx: &mut TestAppCont
 // THEN the rows "Next or previous line", "Next or previous change", "Next or previous file"
 //   and "Open in editor" exist
 // AND the texts "j / k", "n / p", "] / [" and "Ctrl-O" exist
+// Superseded 2026-12-23 (E27, Changed): the texts are "J / K", "N / P", "] / [" and "Ctrl+O"
 #[gpui_kit::test]
 async fn shortcut_list_has_the_navigation_rows(cx: &mut TestAppContext) {
     let fixture = diff_repo();
@@ -1425,7 +1482,7 @@ async fn shortcut_list_has_the_navigation_rows(cx: &mut TestAppContext) {
     ] {
         assert!(has_row(cx, window, row), "no row {row}");
     }
-    for keys in ["j / k", "n / p", "] / [", "Ctrl-O"] {
+    for keys in ["J / K", "N / P", "] / [", "Ctrl+O"] {
         assert!(has_text(cx, window, keys), "no keys {keys}");
     }
 }

@@ -9,27 +9,25 @@ use gpui_kit::{
         Icon, IconName,
         list::ListItem,
         tree::{Tree, TreeState},
-        v_flex,
     },
     div,
     prelude::FluentBuilder as _,
     px,
 };
 use rever_core::{FileStatus, Listing, Review, UiMsg};
-use rever_ui::{Palette, error_detail, menu, path_tree};
+use rever_ui::{Palette, failed_state, menu, path_tree};
 
 use crate::{
     changes::open_in_editor_item,
     sidebar::{
-        INDENT_BASE, ROW_HEIGHT, SidebarEvent, TREE_ICON_SIZE, copy_path_item, file_color,
-        folder_icon, selected_file, tree_row,
+        ROW_HEIGHT, SidebarEvent, TREE_ICON_SIZE, TREE_PADDING_BOTTOM, TREE_PADDING_TOP,
+        copy_path_item, file_color, focus_border, folder_icon, select_first_on_focus,
+        select_on_right_press, selected_file, tree_row,
     },
     targets::{display_text, text_tooltip},
 };
 
-const FAILED_GAP: f32 = 4.;
-const FAILED_PADDING: f32 = 12.;
-const NOTE_PADDING: f32 = 8.;
+const NOTE_PADDING: f32 = 24.;
 
 // drawn over an empty tree, which stays drawn so that it keeps the focus
 pub fn tree_note(text: &'static str, palette: &Palette) -> impl IntoElement + use<> {
@@ -37,11 +35,11 @@ pub fn tree_note(text: &'static str, palette: &Palette) -> impl IntoElement + us
         .absolute()
         .top_0()
         .left_0()
-        .px(px(INDENT_BASE))
-        .py(px(NOTE_PADDING))
-        .text_color(palette.faint)
-        .child(text)
-        .test_text(text)
+        .w_full()
+        .p(px(NOTE_PADDING))
+        .text_center()
+        .text_color(palette.muted)
+        .child(div().child(text).test_text(text))
 }
 
 pub struct ExplorerView {
@@ -49,7 +47,7 @@ pub struct ExplorerView {
     review: Option<Arc<Review>>,
     changed: Rc<HashMap<Arc<str>, FileStatus>>,
     active: Option<SharedString>,
-    _focus_out: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<SidebarEvent> for ExplorerView {}
@@ -83,9 +81,11 @@ impl ExplorerView {
             },
         );
 
+        let focus_in = select_first_on_focus(&tree, window, cx);
+
         Self {
             tree,
-            _focus_out: focus_out,
+            _subscriptions: [focus_out, focus_in],
             review: None,
             changed: Rc::default(),
             active: None,
@@ -195,16 +195,12 @@ impl Render for ExplorerView {
         };
 
         if let Listing::Failed(error) = &review.listing {
-            let title = "Couldn't list the files";
-            let detail = display_text(error);
             return root
-                .child(
-                    v_flex()
-                        .gap(px(FAILED_GAP))
-                        .p(px(FAILED_PADDING))
-                        .child(div().text_color(palette.text).child(title).test_text(title))
-                        .child(error_detail(detail.clone(), cx).test_text(detail)),
-                )
+                .child(failed_state(
+                    "Couldn't list the files",
+                    display_text(error),
+                    cx,
+                ))
                 .test_support();
         }
 
@@ -212,8 +208,10 @@ impl Render for ExplorerView {
         let changed = self.changed.clone();
         let menu_view = view.clone();
         let review_id = review.review_id;
+        let tree_state = self.tree.clone();
+        let tree_focus = self.tree.focus_handle(cx);
 
-        let tree = Tree::new(&self.tree, move |_, entry, selected, _, _| {
+        let tree = Tree::new(&self.tree, move |index, entry, selected, window, _| {
             let item = entry.item();
             let path = item.id.clone();
             let label = display_text(&item.label);
@@ -223,6 +221,7 @@ impl Render for ExplorerView {
                 .py_0()
                 .px_0()
                 .accessibility_label(display_text(&path));
+            let focused_row = selected && tree_focus.is_focused(window);
             let name = |color: Hsla| {
                 div()
                     .min_w_0()
@@ -236,7 +235,8 @@ impl Render for ExplorerView {
                 return row.child(
                     tree_row(&path, entry.depth(), &palette)
                         .child(folder_icon(&path, entry.is_expanded(), &palette))
-                        .child(name(palette.text)),
+                        .child(name(palette.text))
+                        .when(focused_row, |row| row.child(focus_border(&palette))),
                 );
             }
 
@@ -245,23 +245,27 @@ impl Render for ExplorerView {
             let click_view = view.clone();
             let click_path: Arc<str> = Arc::from(&*path);
 
-            row.on_click(move |_, _, cx| {
-                click_view
-                    .update(cx, |this, cx| this.open(click_path.clone(), cx))
-                    .ok();
-            })
-            .child(
-                tree_row(&path, entry.depth(), &palette)
-                    .id("file-tip")
-                    .tooltip(text_tooltip(display_text(&path)))
-                    .child(
-                        Icon::new(IconName::File)
-                            .size(px(TREE_ICON_SIZE))
-                            .text_color(palette.faint),
-                    )
-                    .child(name(color)),
-            )
+            select_on_right_press(row, &tree_state, index)
+                .on_click(move |_, _, cx| {
+                    click_view
+                        .update(cx, |this, cx| this.open(click_path.clone(), cx))
+                        .ok();
+                })
+                .child(
+                    tree_row(&path, entry.depth(), &palette)
+                        .id("file-tip")
+                        .tooltip(text_tooltip(display_text(&path)))
+                        .child(
+                            Icon::new(IconName::File)
+                                .size(px(TREE_ICON_SIZE))
+                                .text_color(palette.faint),
+                        )
+                        .child(name(color))
+                        .when(focused_row, |row| row.child(focus_border(&palette))),
+                )
         })
+        .pt(px(TREE_PADDING_TOP))
+        .pb(px(TREE_PADDING_BOTTOM))
         .context_menu(move |_, entry, popup, _, _| {
             if entry.is_folder() {
                 return popup;

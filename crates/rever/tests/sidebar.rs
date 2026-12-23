@@ -68,8 +68,11 @@ const WIDE_WINDOW: f32 = 1600.;
 const MIN_WINDOW: f32 = 800.;
 const WINDOW_HIGH: f32 = 800.;
 const PICKER_CAP: f32 = 640.;
-const OLD_PICKER_CAP: f32 = 480.;
-const POPOVER_PADDING_REMS: f32 = 0.75;
+const TITLE_PICKER_CAP: f32 = 360.;
+const POPOVER_EDGE: f32 = 10.;
+const RETRY_HEIGHT: f32 = 28.;
+const MENU_ROW_HEIGHT: f32 = 24.;
+const FIRST_ROW_GAP: f32 = 8.;
 const LONG_BRANCH: usize = 80;
 const TOOLTIP_CAP: f32 = 480.;
 const TOOLTIP_FILLED: f32 = 440.;
@@ -863,6 +866,7 @@ async fn scrolling_the_diff_selects_the_changes_row(cx: &mut TestAppContext) {
 // AND "Copy path" puts "src/b.rs" on the clipboard and the message is "Path copied"
 // AND "Show as list" gives AC 64's rows, then the entry reads "Show as tree"
 // Superseded 2026-12-22 (visual test): AC 64's list rows show the file name first, then its folder (AC 123).
+// Superseded 2026-12-23 (E27, Changed): the hint reads "V" and is the key text, not a description
 #[gpui_kit::test]
 async fn the_change_row_menu_marks_copies_and_toggles(cx: &mut TestAppContext) {
     let fixture = sidebar_repo();
@@ -880,7 +884,7 @@ async fn the_change_row_menu_marks_copies_and_toggles(cx: &mut TestAppContext) {
     right_click(cx, env.window, "change-src/b.rs");
     let first_menu = (
         has_label(cx, env.window, "Mark as viewed"),
-        has_text(cx, env.window, "v"),
+        has_text(cx, env.window, "V"),
         has_label(cx, env.window, "Copy path"),
         has_label(cx, env.window, "Show as list"),
     );
@@ -1114,6 +1118,7 @@ async fn jumping_to_a_hidden_viewed_file_unhides_it(cx: &mut TestAppContext) {
 // AND the center shows "file-view" with name "b.rs", dir "src", close button "close-file"
 // (description "Close  Esc", label "Close file")
 // AND the texts "b" and "b2" are shown
+// Superseded 2026-12-23 (E27, Changed): the description is "Close" and the key is a key text
 #[gpui_kit::test]
 async fn an_unchanged_entry_opens_the_file_view(cx: &mut TestAppContext) {
     let fixture = sidebar_repo();
@@ -1136,10 +1141,7 @@ async fn an_unchanged_entry_opens_the_file_view(cx: &mut TestAppContext) {
     assert!(has_text(cx, env.window, "src"));
     assert_eq!(
         close,
-        (
-            Some("Close  Esc".to_string()),
-            Some("Close file".to_string())
-        )
+        (Some("Close".to_string()), Some("Close file".to_string()))
     );
 }
 
@@ -1245,9 +1247,11 @@ async fn escape_closes_the_file_view_after_a_click_on_the_title_bar(cx: &mut Tes
     let editor = center_of(cx, env.window, "file-view");
     pointer_click(cx, env.window, editor, MouseButton::Left);
     let picker = bounds_of(cx, env.window, "target-picker");
-    let gear = bounds_of(cx, env.window, "open-settings");
-    assert!(picker.right() < gear.left());
-    let title_bar = Point::new((picker.right() + gear.left()) / 2., gear.center().y);
+    let right = cx
+        .update_window(env.window, |_, window, _| window.viewport_size().width)
+        .unwrap();
+    assert!(picker.right() < right);
+    let title_bar = Point::new((picker.right() + right) / 2., picker.center().y);
     pointer_click(cx, env.window, title_bar, MouseButton::Left);
     cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(String::new())));
     press(cx, env.window, "secondary-a");
@@ -2690,6 +2694,7 @@ fn create_branch(path: &Path, name: &str) {
 // WHEN the window is 800 px wide
 // THEN the gear is inside the window, right of the title button
 // AND the open list stays inside the window
+// Superseded 2026-12-23 (E27, Changed): the list plus its 10 px frame is 640 px; the title button is at most 360 px and ends inside the window at 800 px, with no gear
 #[gpui_kit::test]
 async fn a_long_branch_name_widens_the_picker_to_640_px_inside_the_window(cx: &mut TestAppContext) {
     let fixture = sidebar_repo();
@@ -2701,13 +2706,7 @@ async fn a_long_branch_name_widens_the_picker_to_640_px_inside_the_window(cx: &m
 
     click(cx, env.window, "target-picker");
     let list = bounds_of(cx, env.window, "command");
-    let rem = cx
-        .update_window(env.window, |_, window, _| f32::from(window.rem_size()))
-        .unwrap();
-    assert_near(
-        f32::from(list.size.width) + 2. * POPOVER_PADDING_REMS * rem,
-        PICKER_CAP,
-    );
+    assert_near(f32::from(list.size.width) + POPOVER_EDGE, PICKER_CAP);
     assert!(list.right() <= px(WIDE_WINDOW), "{list:?}");
 
     click_label(cx, env.window, &name);
@@ -2721,17 +2720,12 @@ async fn a_long_branch_name_widens_the_picker_to_640_px_inside_the_window(cx: &m
     settle_frames(cx, env.window);
     let button = bounds_of(cx, env.window, "target-picker");
     let width = f32::from(button.size.width);
-    assert!(
-        width > OLD_PICKER_CAP && width <= PICKER_CAP + TOLERANCE,
-        "{width} px"
-    );
+    assert!(width <= TITLE_PICKER_CAP + TOLERANCE, "{width} px");
 
     cx.simulate_window_resize(env.window, size(px(MIN_WINDOW), px(WINDOW_HIGH)));
     settle_frames(cx, env.window);
     let button = bounds_of(cx, env.window, "target-picker");
-    let gear = bounds_of(cx, env.window, "open-settings");
-    assert!(gear.right() <= px(MIN_WINDOW), "{gear:?}");
-    assert!(button.right() <= gear.left(), "{button:?} {gear:?}");
+    assert!(button.right() <= px(MIN_WINDOW), "{button:?}");
     click(cx, env.window, "target-picker");
     let list = bounds_of(cx, env.window, "command");
     assert!(
@@ -3876,6 +3870,7 @@ async fn up_from_the_first_row_wraps_to_a_visible_last_row(cx: &mut TestAppConte
 // GIVEN a branch review
 // WHEN "Switch review…" is run from the palette, and "feat" typed
 // THEN the only row is "feature"
+// Superseded 2026-12-23 (E27, Changed): the palette row reads "Switch review", without the ellipsis
 #[gpui_kit::test]
 async fn switch_review_filters_its_rows(cx: &mut TestAppContext) {
     let fixture = sidebar_repo();
@@ -4379,4 +4374,467 @@ async fn reactivating_the_window_keeps_the_explorer_highlight(cx: &mut TestAppCo
     refocus(cx, env.window);
 
     assert_eq!(selected(cx, env.window, "entry-notes"), Some(true));
+}
+
+// E27 AC 21
+// GIVEN a branch review with the diff focused
+// WHEN app-menu is clicked, down is pressed twice and enter is pressed
+// THEN the palette is open
+// WHEN escape is pressed
+// THEN the palette is closed
+// AND the diff has the focus
+#[gpui_kit::test]
+async fn the_app_menu_opens_the_palette_and_escape_returns_the_focus(cx: &mut TestAppContext) {
+    let fixture = sidebar_repo();
+    let env = launch(
+        cx,
+        fixture.path(),
+        Launch {
+            branch: true,
+            ..Default::default()
+        },
+        Core::state,
+    )
+    .await;
+    activate(cx, env.window);
+    assert!(diff_focused(cx, &env));
+
+    click(cx, env.window, "app-menu");
+    press(cx, env.window, "down");
+    press(cx, env.window, "down");
+    press(cx, env.window, "enter");
+    assert!(palette_open(cx, env.window));
+
+    cx.simulate_keystrokes(env.window, "escape");
+
+    assert!(!palette_open(cx, env.window));
+    assert!(diff_focused(cx, &env));
+}
+
+// E27 AC 22
+// GIVEN a branch review with the diff focused
+// WHEN app-menu is clicked, then escape is pressed
+// THEN the diff has the focus
+#[gpui_kit::test]
+async fn escape_closes_the_app_menu_and_returns_the_focus(cx: &mut TestAppContext) {
+    let fixture = sidebar_repo();
+    let env = launch(
+        cx,
+        fixture.path(),
+        Launch {
+            branch: true,
+            ..Default::default()
+        },
+        Core::state,
+    )
+    .await;
+    activate(cx, env.window);
+    assert!(diff_focused(cx, &env));
+
+    click(cx, env.window, "app-menu");
+    cx.simulate_keystrokes(env.window, "escape");
+
+    assert!(diff_focused(cx, &env));
+}
+
+// E27 AC 46
+// GIVEN a branch review with the focus in the Changes list
+// WHEN app-menu is clicked, then escape is pressed
+// THEN the Changes list has the focus again
+#[gpui_kit::test]
+async fn escape_closes_the_app_menu_and_returns_the_focus_to_the_list(cx: &mut TestAppContext) {
+    let fixture = sidebar_repo();
+    let env = launch(
+        cx,
+        fixture.path(),
+        Launch {
+            branch: true,
+            ..Default::default()
+        },
+        Core::state,
+    )
+    .await;
+    activate(cx, env.window);
+    press(cx, env.window, "secondary-shift-e");
+    assert_eq!(count_of(cx, env.window, "focus-border"), 1);
+
+    click(cx, env.window, "app-menu");
+    assert_eq!(count_of(cx, env.window, "focus-border"), 0);
+    cx.simulate_keystrokes(env.window, "escape");
+
+    assert_eq!(count_of(cx, env.window, "focus-border"), 1);
+}
+
+// E27 AC 25
+// GIVEN a sidebar repo window
+// WHEN "open folder" is run and a folder that does not exist is picked
+// THEN the project fails
+// AND the texts "Couldn't load " and "The folder doesn't exist" are shown
+// AND retry-load is 28 px high
+#[gpui_kit::test]
+async fn a_missing_folder_shows_its_failure_and_retry(cx: &mut TestAppContext) {
+    let fixture = sidebar_repo();
+    let parent = TempDir::new().unwrap();
+    let missing = parent.path().join("gone");
+    let mut env = launch(cx, fixture.path(), Launch::default(), Core::state).await;
+
+    run_command(cx, env.window, "open folder");
+    cx.simulate_path_prompt_response(|_| Some(vec![missing.clone()]));
+    settle(cx, env.window);
+    wait_state!(env, |s| s
+        .projects
+        .iter()
+        .any(|project| matches!(project.load, ProjectLoad::Failed(_))));
+    settle_frames(cx, env.window);
+
+    assert!(shows_part(cx, env.window, "Couldn't load "));
+    assert!(has_text(cx, env.window, "The folder doesn't exist"));
+    assert_near(height_of(cx, env.window, "retry-load"), RETRY_HEIGHT);
+}
+
+// E27 AC 29
+// GIVEN a branch review with the diff focused
+// WHEN change-src/b.rs is right-clicked
+// AND 5 frames are drawn
+// THEN change-src/b.rs is highlighted in each frame
+// WHEN escape is pressed
+// THEN change-src/a/x.rs is highlighted
+// AND the diff has the focus
+#[gpui_kit::test]
+async fn a_change_row_menu_keeps_its_row_highlighted_while_open(cx: &mut TestAppContext) {
+    let fixture = sidebar_repo();
+    let env = launch(
+        cx,
+        fixture.path(),
+        Launch {
+            branch: true,
+            ..Default::default()
+        },
+        Core::state,
+    )
+    .await;
+    activate(cx, env.window);
+    assert!(diff_focused(cx, &env));
+
+    right_click(cx, env.window, "change-src/b.rs");
+    for _ in 0..SETTLE_FRAMES {
+        settle(cx, env.window);
+        assert_eq!(selected(cx, env.window, "change-src/b.rs"), Some(true));
+    }
+
+    cx.simulate_keystrokes(env.window, "escape");
+
+    assert_eq!(selected(cx, env.window, "change-src/a/x.rs"), Some(true));
+    assert!(diff_focused(cx, &env));
+}
+
+// E27 AC 30
+// GIVEN a branch review with the diff focused, and secondary-shift-e pressed
+// WHEN change-src/b.rs is right-clicked
+// THEN change-src/b.rs is highlighted
+// WHEN escape is pressed
+// THEN change-src/b.rs is still highlighted
+// AND the tree has the focus
+#[gpui_kit::test]
+async fn a_change_row_menu_in_a_focused_tree_leaves_the_tree_focused(cx: &mut TestAppContext) {
+    let fixture = sidebar_repo();
+    let env = launch(
+        cx,
+        fixture.path(),
+        Launch {
+            branch: true,
+            ..Default::default()
+        },
+        Core::state,
+    )
+    .await;
+    activate(cx, env.window);
+    assert!(diff_focused(cx, &env));
+    press(cx, env.window, "secondary-shift-e");
+    assert!(!diff_focused(cx, &env));
+
+    right_click(cx, env.window, "change-src/b.rs");
+    assert_eq!(selected(cx, env.window, "change-src/b.rs"), Some(true));
+    cx.simulate_keystrokes(env.window, "escape");
+
+    assert_eq!(selected(cx, env.window, "change-src/b.rs"), Some(true));
+    assert!(!diff_focused(cx, &env));
+}
+
+// E27 AC 31
+// GIVEN a branch review, the Explorer open with src and src/a open, and the diff focused
+// WHEN entry-src/b.rs is right-clicked
+// AND 5 frames are drawn
+// THEN entry-src/b.rs is highlighted in each frame
+// WHEN escape is pressed
+// THEN entry-src/a/x.rs is highlighted
+// AND the diff has the focus
+#[gpui_kit::test]
+async fn an_explorer_row_menu_keeps_its_row_highlighted_while_open(cx: &mut TestAppContext) {
+    let fixture = sidebar_repo();
+    let mut env = launch(
+        cx,
+        fixture.path(),
+        Launch {
+            branch: true,
+            ..Default::default()
+        },
+        Core::state,
+    )
+    .await;
+    activate(cx, env.window);
+    open_explorer!(cx, env);
+    click(cx, env.window, "entry-src");
+    click(cx, env.window, "entry-src/a");
+    press(cx, env.window, "escape");
+    assert!(diff_focused(cx, &env));
+
+    right_click(cx, env.window, "entry-src/b.rs");
+    for _ in 0..SETTLE_FRAMES {
+        settle(cx, env.window);
+        assert_eq!(selected(cx, env.window, "entry-src/b.rs"), Some(true));
+    }
+
+    cx.simulate_keystrokes(env.window, "escape");
+
+    assert_eq!(selected(cx, env.window, "entry-src/a/x.rs"), Some(true));
+    assert!(diff_focused(cx, &env));
+}
+
+// E27 AC 32
+// GIVEN a branch review with the History tab shown
+// WHEN the second commit row is right-clicked
+// THEN its row is highlighted
+// WHEN escape is pressed
+// THEN its row is still highlighted
+#[gpui_kit::test]
+async fn a_history_row_menu_keeps_its_row_highlighted(cx: &mut TestAppContext) {
+    let fixture = sidebar_repo();
+    let env = launch(
+        cx,
+        fixture.path(),
+        Launch {
+            branch: true,
+            ..Default::default()
+        },
+        Core::state,
+    )
+    .await;
+    click(cx, env.window, "sidebar-tab-history");
+    let commits = branch_commits(&snapshot!(env));
+    let row = format!("commit-{}", commits[1].0);
+
+    right_click(cx, env.window, row.clone());
+    assert_eq!(selected(cx, env.window, row.clone()), Some(true));
+
+    cx.simulate_keystrokes(env.window, "escape");
+
+    assert_eq!(selected(cx, env.window, row), Some(true));
+}
+
+// E27 AC 33
+// GIVEN a branch review with the diff focused
+// WHEN secondary-shift-e is pressed
+// THEN one focus-border is drawn
+// WHEN escape is pressed
+// THEN no focus-border is drawn
+// WHEN the History tab is clicked and secondary-shift-e is pressed
+// THEN one focus-border is drawn
+// AND none after escape
+// WHEN the same is done in the Explorer
+// THEN it is the same
+// WHEN README.md is clicked there and opens
+// THEN one focus-border is drawn
+// WHEN the opened file is clicked
+// THEN the row of README.md is highlighted without a focus-border
+#[gpui_kit::test]
+async fn the_focus_border_follows_the_list_with_the_focus(cx: &mut TestAppContext) {
+    let fixture = sidebar_repo();
+    let mut env = launch(
+        cx,
+        fixture.path(),
+        Launch {
+            branch: true,
+            ..Default::default()
+        },
+        Core::state,
+    )
+    .await;
+    activate(cx, env.window);
+    assert!(diff_focused(cx, &env));
+
+    press(cx, env.window, "secondary-shift-e");
+    assert_eq!(count_of(cx, env.window, "focus-border"), 1);
+    cx.simulate_keystrokes(env.window, "escape");
+    assert_eq!(count_of(cx, env.window, "focus-border"), 0);
+
+    for tab in ["sidebar-tab-history", "sidebar-tab-explorer"] {
+        click(cx, env.window, tab);
+        press(cx, env.window, "secondary-shift-e");
+        assert_eq!(count_of(cx, env.window, "focus-border"), 1, "{tab}");
+        cx.simulate_keystrokes(env.window, "escape");
+        assert_eq!(count_of(cx, env.window, "focus-border"), 0, "{tab}");
+    }
+
+    click(cx, env.window, "entry-README.md");
+    wait_state!(env, |s| active_review(s)
+        .is_some_and(|review| review.open_file.is_some()));
+    settle_frames(cx, env.window);
+    assert_eq!(count_of(cx, env.window, "focus-border"), 1);
+
+    click(cx, env.window, "file-view");
+    assert_eq!(selected(cx, env.window, "entry-README.md"), Some(true));
+    assert_eq!(count_of(cx, env.window, "focus-border"), 0);
+}
+
+// E27 AC 48
+// GIVEN uncommitted changes and the Explorer, the active file in a closed folder
+// WHEN secondary-shift-e is pressed
+// THEN docs, the first row, is highlighted
+// WHEN app-menu is clicked, then escape is pressed
+// THEN docs is highlighted with the focus border
+#[gpui_kit::test]
+async fn a_list_that_gets_the_focus_back_marks_a_row(cx: &mut TestAppContext) {
+    let fixture = sidebar_repo();
+    let mut env = launch(cx, fixture.path(), Launch::default(), Core::state).await;
+    activate(cx, env.window);
+    open_explorer!(cx, env);
+    press(cx, env.window, "secondary-shift-e");
+    assert_eq!(selected(cx, env.window, "entry-docs"), Some(true));
+
+    click(cx, env.window, "app-menu");
+    press(cx, env.window, "escape");
+
+    assert_eq!(selected(cx, env.window, "entry-docs"), Some(true));
+    assert_eq!(count_of(cx, env.window, "focus-border"), 1);
+}
+
+// E27 AC 49
+// GIVEN uncommitted changes and the Explorer with no row highlighted
+// WHEN the mouse button goes down on src
+// THEN docs, the first row, is not highlighted
+#[gpui_kit::test]
+async fn a_mouse_press_in_a_list_does_not_mark_the_first_row(cx: &mut TestAppContext) {
+    let fixture = sidebar_repo();
+    let mut env = launch(cx, fixture.path(), Launch::default(), Core::state).await;
+    activate(cx, env.window);
+    open_explorer!(cx, env);
+    let at = bounds_of(cx, env.window, "entry-src").center();
+
+    cx.update_window(env.window, |_, window, cx| {
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+    })
+    .unwrap();
+    settle_frames(cx, env.window);
+
+    assert_eq!(selected(cx, env.window, "entry-docs"), Some(false));
+}
+
+// E27 AC 47
+// GIVEN a branch review with the focus in the Changes list
+// WHEN "split" is clicked
+// THEN the diff has the focus
+#[gpui_kit::test]
+async fn a_click_on_split_focuses_the_diff(cx: &mut TestAppContext) {
+    let fixture = sidebar_repo();
+    let env = launch(
+        cx,
+        fixture.path(),
+        Launch {
+            branch: true,
+            ..Default::default()
+        },
+        Core::state,
+    )
+    .await;
+    activate(cx, env.window);
+    press(cx, env.window, "secondary-shift-e");
+    assert!(!diff_focused(cx, &env));
+
+    click(cx, env.window, "split");
+
+    assert!(diff_focused(cx, &env));
+}
+
+// E27 AC 34
+// GIVEN a branch review on the Changes tab
+// THEN change-src, the first row, starts 8 px below changes
+// WHEN the History tab is clicked
+// THEN its first row starts at the same height
+#[gpui_kit::test]
+async fn the_first_change_row_starts_below_the_changes_list(cx: &mut TestAppContext) {
+    let fixture = sidebar_repo();
+    let env = launch(
+        cx,
+        fixture.path(),
+        Launch {
+            branch: true,
+            ..Default::default()
+        },
+        Core::state,
+    )
+    .await;
+
+    let changes = bounds_of(cx, env.window, "changes");
+    let first = bounds_of(cx, env.window, "change-src");
+
+    assert_near(f32::from(first.top() - changes.top()), FIRST_ROW_GAP);
+
+    click(cx, env.window, "sidebar-tab-history");
+    let newest = branch_commits(&snapshot!(env))[0].0.clone();
+    let commit = bounds_of(cx, env.window, format!("commit-{newest}"));
+
+    assert_near(f32::from(commit.top()), f32::from(first.top()));
+}
+
+// E27 AC 44
+// GIVEN the unchanged file src/b.rs open from the Explorer
+// THEN "close-file", centered in the file's head, is level with "sidebar-tab-explorer", centered in the sidebar's head
+#[gpui_kit::test]
+async fn the_file_head_is_as_high_as_the_sidebar_head(cx: &mut TestAppContext) {
+    let fixture = sidebar_repo();
+    let mut env = launch(cx, fixture.path(), Launch::default(), Core::state).await;
+    open_b!(cx, env);
+
+    let close = bounds_of(cx, env.window, "close-file");
+    let tab = bounds_of(cx, env.window, "sidebar-tab-explorer");
+
+    assert_eq!(close.center().y, tab.center().y);
+}
+
+// E27 AC 36
+// GIVEN the unchanged file src/b.rs open from the Explorer, with nothing selected
+// AND the clipboard holds "kept"
+// WHEN the file view's text is right-clicked
+// THEN "Copy" and "Open in editor" are 24 px high
+// WHEN "Copy" is clicked
+// THEN the clipboard holds "kept"
+#[gpui_kit::test]
+async fn the_file_view_menu_rows_are_24_px_high(cx: &mut TestAppContext) {
+    let fixture = sidebar_repo();
+    let mut env = launch(cx, fixture.path(), Launch::default(), Core::state).await;
+    open_b!(cx, env);
+    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("kept".to_string())));
+
+    right_click(cx, env.window, "file-view");
+    let (copy, open) = cx
+        .update_window(env.window, |_, window, _| {
+            (
+                f32::from(window.find_by_label("Copy").bounds().size.height),
+                f32::from(window.find_by_label("Open in editor").bounds().size.height),
+            )
+        })
+        .unwrap();
+    assert_near(copy, MENU_ROW_HEIGHT);
+    assert_near(open, MENU_ROW_HEIGHT);
+
+    click_label(cx, env.window, "Copy");
+
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("kept")
+    );
 }

@@ -4,20 +4,27 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::command::{CommandGroup, CommandItem, CommandState};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::{
-    Anchor, App, AppContext as _, Context, ElementId, Entity, EventEmitter, Focusable as _, Pixels,
-    SharedString, StyleRefinement, Styled as _, Window, px,
+    Anchor, App, AppContext as _, BoxShadow, Context, ElementId, Entity, EventEmitter,
+    Focusable as _, Pixels, SharedString, StyleRefinement, Styled as _, Window, px,
 };
 
 use crate::chrome::PICKER_MAX_WIDTH;
-use crate::{option_row, palette};
+use crate::palette::{named_row, palette};
+use crate::theme::Palette;
 
 const PICKER_MIN_WIDTH: f32 = 220.;
-const POPOVER_PADDING_REMS: f32 = 0.75;
-// both sides of the popover (p_3), list (p_1) and row (px_2), then gap_2 and the xsmall check
-const ROW_INSET_REMS: f32 = 4.25;
-// option_row's gap plus the detail's left padding, and its text size
-const DETAIL_GAP: f32 = 32.;
-const DETAIL_TEXT_SIZE: f32 = 12.;
+const POPOVER_PADDING: f32 = 4.;
+const POPOVER_BORDER: f32 = 1.;
+const POPOVER_RADIUS: f32 = 6.;
+const SHADOW_OFFSET_Y: f32 = 12.;
+const SHADOW_BLUR: f32 = 20.;
+// both sides of the popover's padding and border
+const POPOVER_FRAME: f32 = 2. * (POPOVER_PADDING + POPOVER_BORDER);
+// both sides of the list (p_1) and row (px_2)
+const ROW_INSET_REMS: f32 = 1.5;
+// named_row's gap, and the text size of the kit's command row (text_sm)
+const DETAIL_GAP: f32 = 8.;
+const DETAIL_TEXT_REMS: f32 = 0.875;
 // gpui rounds each padding and gap to device pixels on its own
 const ROUNDING_SLACK: f32 = 4.;
 
@@ -63,14 +70,26 @@ impl PickerState {
     }
 }
 
+// no `.checked`: the kit only draws a check icon for it
 fn command_item(item: &PickerItem) -> CommandItem {
     let label = item.label.clone();
     let detail = item.detail.clone();
+    let current = item.current;
+    let keywords = detail.as_ref().map(|detail| format!("{detail}/{label}"));
+    let name = detail.as_ref().map_or_else(
+        || label.clone(),
+        |detail| format!("{label} {detail}").into(),
+    );
 
     CommandItem::new()
-        .label(item.label.clone())
-        .checked(item.current)
-        .child(move |_, cx| option_row(label.clone(), detail.clone(), cx))
+        // the accessible name: two projects can share a label
+        .label(name)
+        .keywords(keywords)
+        .child(move |_, cx| {
+            let colors = cx.global::<Palette>();
+            let color = if current { colors.accent } else { colors.text };
+            named_row(label.clone(), detail.clone(), color, cx)
+        })
 }
 
 // shortcut: longest by characters, not by pixels; shape more rows if a wide-glyph name gets cut
@@ -88,18 +107,32 @@ fn picker_width(sections: &[Vec<PickerItem>], window: &Window) -> Pixels {
         line.width
     };
 
-    let mut width = window.rem_size() * ROW_INSET_REMS + px(ROUNDING_SLACK);
+    let mut width = window.rem_size() * ROW_INSET_REMS + px(POPOVER_FRAME + ROUNDING_SLACK);
     if let Some(label) = longest(items().map(|item| &item.label)) {
         width += shaped(label, window.rem_size());
     }
     if let Some(detail) = longest(items().filter_map(|item| item.detail.as_ref())) {
-        width += px(DETAIL_GAP) + shaped(detail, px(DETAIL_TEXT_SIZE));
+        width += px(DETAIL_GAP) + shaped(detail, window.rem_size() * DETAIL_TEXT_REMS);
     }
 
     width
         .ceil()
         .max(px(PICKER_MIN_WIDTH))
         .min(px(PICKER_MAX_WIDTH))
+}
+
+// apply last: it replaces the padding, shadow and radius the kit's popover sets
+pub fn popover_frame(popover: Popover, cx: &App) -> Popover {
+    let colors = cx.global::<Palette>();
+
+    popover
+        .p(px(POPOVER_PADDING))
+        .border(px(POPOVER_BORDER))
+        .border_color(colors.line_strong)
+        .rounded(px(POPOVER_RADIUS))
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(SHADOW_OFFSET_Y), colors.shadow).blur_radius(px(SHADOW_BLUR)),
+        ])
 }
 
 pub fn picker_popover(
@@ -114,7 +147,7 @@ pub fn picker_popover(
     let focus = command.read(cx).focus_handle(cx);
     let sections = Rc::new(sections);
 
-    Popover::new(id)
+    let popover = Popover::new(id)
         .anchor(Anchor::TopLeft)
         .trigger(trigger)
         // lets a long title shrink instead of pushing the buttons after it out of the window
@@ -132,9 +165,8 @@ pub fn picker_popover(
             move |_, window, _| {
                 let confirm = state.clone();
                 let cancel = state.clone();
-                let padding = window.rem_size() * (2. * POPOVER_PADDING_REMS);
                 let mut list = palette(&command, window)
-                    .w(picker_width(&sections, window) - padding)
+                    .w(picker_width(&sections, window) - px(POPOVER_FRAME))
                     .on_confirm(move |index_path, window, cx| {
                         confirm.update(cx, |picker, cx| {
                             picker.set_open(false, window, cx);
@@ -157,5 +189,7 @@ pub fn picker_popover(
 
                 list
             }
-        })
+        });
+
+    popover_frame(popover, cx)
 }

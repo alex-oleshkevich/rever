@@ -1,16 +1,19 @@
 #![allow(clippy::disallowed_methods)]
 
 use std::fs;
+use std::time::Duration;
 
 use gpui_kit::base::test_support::texts;
 use gpui_kit::test::{TestQueryExt, TestWindowExt};
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Role, TestAppContext, VisualTestContext, px, size,
 };
-use rever::workspace::{Workspace, apply_settings, bind_keys};
-use rever_core::{Core, CoreConfig, Settings, Theme};
-use rever_ui::Metrics;
+use rever::workspace::{Workspace, apply_settings, bind_keys, set_system_appearance};
+use rever_core::{Appearance, Core, CoreConfig, Settings, Theme};
+use rever_ui::{Metrics, Palette};
 use tempfile::TempDir;
+
+const PORTAL_WAIT: Duration = Duration::from_secs(1);
 
 const METRICS: Metrics = Metrics {
     title_bar: px(34.),
@@ -26,6 +29,16 @@ async fn harness<R>(
     cx: &mut TestAppContext,
     settings: Option<&str>,
     keymap: Option<&str>,
+    receiver: fn(&Core) -> R,
+) -> (TempDir, AnyWindowHandle, R) {
+    harness_with_layout(cx, settings, keymap, None, receiver).await
+}
+
+async fn harness_with_layout<R>(
+    cx: &mut TestAppContext,
+    settings: Option<&str>,
+    keymap: Option<&str>,
+    layout: Option<&str>,
     receiver: fn(&Core) -> R,
 ) -> (TempDir, AnyWindowHandle, R) {
     cx.executor().allow_parking();
@@ -51,6 +64,10 @@ async fn harness<R>(
     }
     if let Some(text) = keymap {
         fs::write(config.config_dir.join("keymap.toml"), text).unwrap();
+    }
+    if let Some(text) = layout {
+        fs::create_dir_all(&config.state_dir).unwrap();
+        fs::write(config.state_dir.join("layout.json"), text).unwrap();
     }
     let core = Core::start(config).unwrap();
     let state = receiver(&core);
@@ -465,6 +482,7 @@ async fn shortcut_list_has_settings(cx: &mut TestAppContext) {
 // WHEN secondary-shift-p, "theme" and enter are pressed again
 // THEN settings.theme is Dark within 10 s
 // Superseded 2026-12-23 (E26, Changed): the key text is checked after "theme" is typed; unfiltered, the row lies over the start screen's text
+// Superseded 2026-12-23 (E27, Changed): the row after "Toggle theme" is "Settings"; the theme starts System, so the first toggle gives Dark and the second Light
 #[gpui_kit::test]
 async fn toggle_theme_row_flips_the_theme(cx: &mut TestAppContext) {
     let (_root, window, mut state) = harness(cx, None, None, Core::state).await;
@@ -477,7 +495,7 @@ async fn toggle_theme_row_flips_the_theme(cx: &mut TestAppContext) {
         .position(|row| row.as_str() == "Toggle theme")
         .unwrap();
     assert_eq!(rows[at - 1], "Open folder…");
-    assert_eq!(rows[at + 1], "Open settings");
+    assert_eq!(rows[at + 1], "Settings");
 
     input(cx, window, "theme");
     assert!(
@@ -487,7 +505,7 @@ async fn toggle_theme_row_flips_the_theme(cx: &mut TestAppContext) {
     );
     press(cx, window, "enter");
     state
-        .wait_for(|s| s.settings.theme == Theme::Light)
+        .wait_for(|s| s.settings.theme == Theme::Dark)
         .await
         .unwrap();
 
@@ -495,7 +513,128 @@ async fn toggle_theme_row_flips_the_theme(cx: &mut TestAppContext) {
     input(cx, window, "theme");
     press(cx, window, "enter");
     state
-        .wait_for(|s| s.settings.theme == Theme::Dark)
+        .wait_for(|s| s.settings.theme == Theme::Light)
         .await
         .unwrap();
+}
+
+fn start_app(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        rever_ui::init(METRICS, cx);
+    });
+}
+
+fn font_family(cx: &mut TestAppContext) -> String {
+    cx.update(|cx| {
+        gpui_kit::component::theme::ActiveTheme::theme(cx)
+            .font_family
+            .to_string()
+    })
+}
+
+// AC 27
+// GIVEN the system appearance is Dark
+// WHEN apply_settings runs with theme System
+// THEN the Palette global is dark
+// WHEN apply_settings runs with theme Light
+// THEN the Palette global is light
+// WHEN the system appearance is Light, and apply_settings runs with theme Dark
+// THEN the Palette global is dark
+#[gpui_kit::test]
+fn the_system_theme_follows_the_system_appearance(cx: &mut TestAppContext) {
+    start_app(cx);
+
+    cx.update(|cx| {
+        set_system_appearance(Appearance::Dark, cx);
+        apply_settings(
+            &Settings {
+                theme: Theme::System,
+                ..Settings::default()
+            },
+            cx,
+        );
+        assert_eq!(*cx.global::<Palette>(), Palette::dark());
+
+        apply_settings(
+            &Settings {
+                theme: Theme::Light,
+                ..Settings::default()
+            },
+            cx,
+        );
+        assert_eq!(*cx.global::<Palette>(), Palette::light());
+
+        set_system_appearance(Appearance::Light, cx);
+        apply_settings(
+            &Settings {
+                theme: Theme::Dark,
+                ..Settings::default()
+            },
+            cx,
+        );
+        assert_eq!(*cx.global::<Palette>(), Palette::dark());
+    });
+}
+
+// AC 28
+// GIVEN the app is started with the default settings
+// WHEN apply_settings runs with ui_font "X"
+// THEN the UI font family is "X"
+// WHEN apply_settings runs with the default settings again
+// THEN the UI font family is as it was before "X"
+#[gpui_kit::test]
+fn the_ui_font_setting_sets_the_family(cx: &mut TestAppContext) {
+    start_app(cx);
+    cx.update(|cx| apply_settings(&Settings::default(), cx));
+    let before = font_family(cx);
+
+    cx.update(|cx| {
+        apply_settings(
+            &Settings {
+                ui_font: "X".into(),
+                ..Settings::default()
+            },
+            cx,
+        )
+    });
+    assert_eq!(font_family(cx), "X");
+
+    cx.update(|cx| apply_settings(&Settings::default(), cx));
+    assert_eq!(font_family(cx), before);
+}
+
+// AC 42
+// GIVEN layout.json with "appearance":"dark", and the system appearance set to Dark
+// AND the theme System
+// WHEN the window opens on a test platform that reports light
+// THEN layout.appearance is still Some(Dark)
+// AND the Palette global is dark
+// WHEN a second has passed and the platform still reports light
+// THEN layout.appearance is Some(Light) and the Palette global is light
+#[gpui_kit::test]
+async fn a_stored_appearance_survives_the_first_light_report(cx: &mut TestAppContext) {
+    cx.update(|cx| set_system_appearance(Appearance::Dark, cx));
+    let (_root, _window, mut state) = harness_with_layout(
+        cx,
+        None,
+        None,
+        Some(
+            r#"{"sidebar":{"open":true,"size":264},"terminal":{"open":false,"size":210},"assistant":{"open":false,"size":360},"appearance":"dark"}"#,
+        ),
+        Core::state,
+    )
+    .await;
+
+    assert_eq!(state.borrow().layout.appearance, Some(Appearance::Dark));
+    assert_eq!(cx.update(|cx| *cx.global::<Palette>()), Palette::dark());
+
+    cx.executor().advance_clock(PORTAL_WAIT);
+    cx.run_until_parked();
+
+    state
+        .wait_for(|s| s.layout.appearance == Some(Appearance::Light))
+        .await
+        .unwrap();
+    assert_eq!(cx.update(|cx| *cx.global::<Palette>()), Palette::light());
 }

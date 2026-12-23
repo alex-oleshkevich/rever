@@ -15,8 +15,7 @@ use gpui_kit::{
     base::TestTextExt as _,
     canvas,
     component::{
-        ActiveTheme as _, IconName, Sizable as _,
-        button::{Toggle, ToggleGroup},
+        ActiveTheme as _, IconName,
         diff::{
             Diff, DiffDecoration, DiffEvent, DiffFile, DiffFileStatus, DiffGutterMarker,
             DiffInlineUnit, DiffLinePosition, DiffLineRange, DiffMode, DiffParseOptions, DiffSide,
@@ -29,19 +28,19 @@ use gpui_kit::{
     },
     div, point,
     prelude::FluentBuilder as _,
-    px,
+    px, rems,
 };
 use rever_core::{
     DiffView, FileDiff, Review, ReviewId, Settings, UiMsg, is_viewed, starts_collapsed,
 };
 use rever_ui::{
     MENU_ROW_HEIGHT, Palette, disabled_option_row, icon_button, key_text, menu, menu_entry,
-    option_row, panel_head,
+    option_row, panel_head, segment_button, segment_group,
 };
 use tracing::{info, warn};
 
 use crate::{
-    commands::key_tooltip,
+    commands::TOOLTIP_CONTEXT,
     nav::{NavLine, is_stop, nav_lines},
     targets::display_text,
     workspace::{MarkViewedAndNext, ToggleDiffMode, ToggleWhitespace},
@@ -50,7 +49,8 @@ use crate::{
 pub const SPLIT_MIN_WIDTH: f32 = 760.;
 const HEADER_GAP: f32 = 8.;
 const COUNT_TEXT_SIZE: f32 = 12.;
-const TOOLBAR_LEFT: f32 = 16.;
+// where the kit's file headers start their names, in rems
+const TOOLBAR_LEFT: f32 = 1.75;
 const LINE_WIDTH: f32 = 1.;
 // gpui's own limit for a press that became a drag
 const DRAG_THRESHOLD: f64 = 2.;
@@ -1188,52 +1188,33 @@ impl Render for ReviewPane {
                 .test_text(text)
         };
         let diff_focus = self.diff.read(cx).focus_handle(cx);
-        let tooltip = |name: &str, blocked: bool| {
-            if blocked {
-                "Split needs a wider pane".to_string()
-            } else {
-                key_tooltip(name, &ToggleDiffMode, cx)
-            }
+        let segment = |id: &'static str, label: &'static str, shows: DiffMode| {
+            let pressed = mode == shows;
+            let diff_focus = diff_focus.clone();
+            segment_button(id, label, pressed, cx).on_click(move |_, window, cx| {
+                diff_focus.focus(window, cx);
+                if !pressed {
+                    window.dispatch_action(Box::new(ToggleDiffMode), cx);
+                }
+            })
         };
-        let split_blocked = self.asked == DiffMode::Split && mode == DiffMode::Unified;
-        // the kit's segmented toggles leave both labels equally bright
-        let segment = |toggle: Toggle, checked: bool| {
-            let color = if checked { palette.text } else { palette.muted };
-            toggle
-                .checked(checked)
-                .text_color(color)
-                .when(checked, |toggle| toggle.bg(palette.active))
+        let unified = segment("unified", "Unified", DiffMode::Unified).tooltip_with_action(
+            "Unified",
+            &ToggleDiffMode,
+            Some(TOOLTIP_CONTEXT),
+        );
+        let split = segment("split", "Split", DiffMode::Split);
+        let split = if self.asked == DiffMode::Split && mode == DiffMode::Unified {
+            split.tooltip("Split needs a wider pane")
+        } else {
+            split.tooltip_with_action("Split", &ToggleDiffMode, Some(TOOLTIP_CONTEXT))
         };
         let toolbar = panel_head(cx)
-            .pl(px(TOOLBAR_LEFT))
+            .pl(rems(TOOLBAR_LEFT))
             .child(count(format!("+{}", self.totals.0), palette.add))
             .child(count(format!("−{}", self.totals.1), palette.error))
             .child(div().flex_1())
-            .child(
-                ToggleGroup::new("diff-mode")
-                    .segmented()
-                    .single()
-                    .small()
-                    .child(segment(
-                        Toggle::new("unified")
-                            .label("Unified")
-                            .tooltip(tooltip("Unified", false)),
-                        mode == DiffMode::Unified,
-                    ))
-                    .child(segment(
-                        Toggle::new("split")
-                            .label("Split")
-                            .tooltip(tooltip("Split", split_blocked)),
-                        mode == DiffMode::Split,
-                    ))
-                    .on_click(move |checks, window, cx| {
-                        if !checks.contains(&true) {
-                            return;
-                        }
-                        diff_focus.focus(window, cx);
-                        window.dispatch_action(Box::new(ToggleDiffMode), cx);
-                    }),
-            );
+            .child(segment_group("diff-mode", vec![unified, split], cx));
 
         let hover_pane = pane.clone();
         let menu_pane = pane.clone();
@@ -1544,7 +1525,6 @@ fn header(
     } else {
         (IconName::Eye, "Mark as viewed")
     };
-    let tooltip = key_tooltip(label, &MarkViewedAndNext, cx);
     let top_path = file_path.clone();
     let at_top = canvas(
         move |bounds, window, _| {
@@ -1584,7 +1564,7 @@ fn header(
     )
     .toggled(viewed)
     .accessibility_label("Viewed")
-    .tooltip(tooltip)
+    .tooltip_with_action(label, &MarkViewedAndNext, Some(TOOLTIP_CONTEXT))
     .when(viewed, |button| button.text_color(palette.add))
     .on_click(move |_, _, cx| {
         cx.stop_propagation();

@@ -36,6 +36,7 @@ fn labels(scope: Scope, page: Page) -> Vec<&'static str> {
 // AND the context lines are 3
 // AND generated files are collapsed
 // AND the E1 values are unchanged: dark theme, UI font size 14, code font size 13
+// Superseded 2026-12-23 (E27, Changed): the theme is system, not dark
 #[test]
 fn default_new_settings() {
     let settings = Settings::default();
@@ -45,9 +46,23 @@ fn default_new_settings() {
     assert!(!settings.hide_whitespace);
     assert_eq!(settings.context_lines, DEFAULT_CONTEXT_LINES);
     assert!(settings.collapse_generated);
-    assert_eq!(settings.theme, Theme::Dark);
+    assert_eq!(settings.theme, Theme::System);
     assert_eq!(settings.ui_font_size, DEFAULT_UI_FONT_SIZE);
     assert_eq!(settings.code_font_size, DEFAULT_CODE_FONT_SIZE);
+}
+
+// AC 1
+// GIVEN Settings::default()
+// THEN the theme is system
+// AND the UI font is "", the system font
+// AND the code font is "", the system font
+#[test]
+fn default_theme_and_fonts_follow_the_system() {
+    let settings = Settings::default();
+
+    assert_eq!(settings.theme, Theme::System);
+    assert_eq!(settings.ui_font, "");
+    assert_eq!(settings.code_font, "");
 }
 
 // GIVEN the settings registry, row by row
@@ -57,6 +72,7 @@ fn default_new_settings() {
 // AND the context lines row is a number from 0 to 99
 // AND each toggle row makes its setting from a bool
 // AND the diff view row is a dropdown of unified and split
+// Superseded 2026-12-23 (E27, Changed): the theme row is a dropdown of system, dark and light; the two font rows are user only and make their setting from a string
 #[test]
 fn registry_rows() {
     let rows: Vec<_> = REGISTRY
@@ -68,12 +84,14 @@ fn registry_rows() {
         rows,
         vec![
             (SettingKey::Theme, Page::Appearance, "Theme", false),
+            (SettingKey::UiFont, Page::Appearance, "UI font", false),
             (
                 SettingKey::UiFontSize,
                 Page::Appearance,
                 "UI font size",
                 false
             ),
+            (SettingKey::CodeFont, Page::Appearance, "Code font", false),
             (
                 SettingKey::CodeFontSize,
                 Page::Appearance,
@@ -109,10 +127,14 @@ fn registry_rows() {
             (SettingKey::Theme, Control::Choice(choices)) => assert_eq!(
                 *choices,
                 [
+                    ("System", Setting::Theme(Theme::System)),
                     ("Dark", Setting::Theme(Theme::Dark)),
                     ("Light", Setting::Theme(Theme::Light)),
                 ]
             ),
+            (SettingKey::UiFont | SettingKey::CodeFont, Control::Font(make)) => {
+                assert_eq!(make("Inter".to_string()).key(), row.key);
+            }
             (SettingKey::DiffView, Control::Choice(choices)) => assert_eq!(
                 *choices,
                 [
@@ -146,6 +168,7 @@ fn registry_rows() {
 // AC 17
 // GIVEN the settings registry, row by row
 // THEN each row's description is its text
+// Superseded 2026-12-23 (E27, Changed): the theme and single-key descriptions changed, and the two font rows are added
 #[test]
 fn registry_descriptions() {
     let descriptions: Vec<_> = REGISTRY
@@ -156,10 +179,21 @@ fn registry_descriptions() {
     assert_eq!(
         descriptions,
         vec![
-            (SettingKey::Theme, "Dark or light colors for the whole app."),
+            (
+                SettingKey::Theme,
+                "Follows the system appearance, or stays dark or light."
+            ),
+            (
+                SettingKey::UiFont,
+                "Font for menus, tabs and panels. System uses the system font."
+            ),
             (
                 SettingKey::UiFontSize,
                 "Text size for menus, tabs and panels."
+            ),
+            (
+                SettingKey::CodeFont,
+                "Font for the diff and the file view. System uses the system monospace font."
             ),
             (
                 SettingKey::CodeFontSize,
@@ -187,7 +221,7 @@ fn registry_descriptions() {
             ),
             (
                 SettingKey::SingleKeyShortcuts,
-                "Single keys such as v, u and ? run commands."
+                "Single keys such as V, U and ? run commands."
             ),
         ]
     );
@@ -220,11 +254,19 @@ fn pages_per_scope() {
 // WHEN the user scope lists its rows
 // THEN Appearance has theme, UI font size, code font size and status bar
 // AND Diff has diff view, hide whitespace, context lines, collapse generated and single-key shortcuts
+// Superseded 2026-12-23 (E27, Changed): Appearance has theme, UI font, UI font size, code font, code font size and status bar
 #[test]
 fn user_rows() {
     assert_eq!(
         labels(Scope::User, Page::Appearance),
-        ["Theme", "UI font size", "Code font size", "Status bar"]
+        [
+            "Theme",
+            "UI font",
+            "UI font size",
+            "Code font",
+            "Code font size",
+            "Status bar"
+        ]
     );
     assert_eq!(
         labels(Scope::User, Page::Diff),
@@ -368,6 +410,7 @@ fn reset_without_override_does_nothing() {
 // THEN the effective settings for "/repo" have context lines 5
 // AND the effective settings for "/other" have context lines 3
 // AND the effective settings for "/repo" keep the dark theme
+// Superseded 2026-12-23 (E27, Changed): the effective settings for "/repo" keep the system theme
 #[test]
 fn effective_settings_apply_overrides() {
     let mut state = State::default();
@@ -387,7 +430,7 @@ fn effective_settings_apply_overrides() {
         state.effective_settings("/other").context_lines,
         DEFAULT_CONTEXT_LINES
     );
-    assert_eq!(state.effective_settings("/repo").theme, Theme::Dark);
+    assert_eq!(state.effective_settings("/repo").theme, Theme::System);
 }
 
 // GIVEN a fresh state

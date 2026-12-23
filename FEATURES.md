@@ -41,11 +41,11 @@ The Elm-style core with nothing but settings in it. Needs: nothing.
 
 A window that looks and behaves like the mockup, with no data. Needs: E0, E1.
 
-- ✅ Title bar with the project picker, settings button and window controls (the target picker arrives with E5, Submit with E17)
+- ✅ Title bar with the project picker and window controls (the target picker arrives with E5, Submit with E17)
 - ✅ Three resizable, collapsible panels; sizes and collapsed state saved, with the window's bounds
 - ✅ Status bar with panel toggles and a place for notices and filters
 - ✅ Dark and light themes from the mockup's oklch tokens, every text at least 4.5:1
-- ✅ Zen mode (`Ctrl-K Z`)
+- ✅ Zen mode (`Ctrl+K Z`)
 - ✅ First-launch empty state
 
 ## E3. Commands and keys (S)
@@ -53,7 +53,7 @@ A window that looks and behaves like the mockup, with no data. Needs: E0, E1.
 The plumbing every later surface hangs its actions on. Needs: E2.
 
 - ✅ gpui actions with key contexts, loaded from `keymap.toml`
-- ✅ Command palette (`Ctrl-Shift-P`) with the actions that exist so far
+- ✅ Command palette (`Ctrl+Shift+P`) with the actions that exist so far
 - ✅ `?` shortcut list
 - ✅ Single-key shortcuts setting (user only), re-binding when a window regains focus
 - ✅ Right-click menu plumbing; each surface's menu lands with its epic
@@ -113,7 +113,7 @@ Find your way around the change and the repository. Needs: E6.
 - ✅ Explorer: the whole repository from `git ls-files` or `git ls-tree`, changed files colored, unchanged files open in a read-only plain file view
 - ✅ History: commits, checking commits sets the range
 - ✅ Active file follows the scroll position
-- ✅ Go to file (`Ctrl-P`)
+- ✅ Go to file (`Ctrl+P`)
 - ✅ Right-click a file: Mark viewed, Copy path, Tree/list; right-click a commit: Select all
 
 ## E9. Viewed marks (S)
@@ -131,17 +131,30 @@ Move through a review without the mouse, and jump to the code. Needs: E6.
 
 - ✅ `j` `k` lines, `n` `p` changes, `]` `[` files, across hunk and file boundaries
 - ✅ Visible cursor line
-- ✅ Open in editor (`Ctrl-O`, right-click): `$VISUAL` or Zed at the current file and line, `$EDITOR` split with `shlex`, for local sources
+- ✅ Open in editor (`Ctrl+O`, right-click): `$VISUAL` or Zed at the current file and line, `$EDITOR` split with `shlex`, for local sources
 
 ## E26. Daily use (S)
 
 Come back to your work, and reach everything from the keyboard. Needs: E9, E10.
 
 - ✅ Projects are remembered, the latest opened first, one per repository; `rever` without a folder opens the last one
-- ✅ `Ctrl-Shift-E` focuses the sidebar and returns; History from the keyboard: arrows, `Space` checks a commit
+- ✅ `Ctrl+Shift+E` focuses the sidebar and returns; History from the keyboard: arrows, `Space` checks a commit
 - ✅ Palette rows Go to file, Switch project, Switch review; the shortcut list runs its rows
 - ✅ One file order in Changes, the diff and Go to file: folders before files
 - ✅ A missing folder, a git that can't run and a broken repository inside another one each say so
+
+## E27. rest-client's look (M)
+
+One look for both apps. Needs: E26.
+
+- ✅ Title bar: app menu, project name, branch with an icon; round window buttons on Linux, rounded window corners
+- 📋 Semibold names and titles: the code asks for the weight, but it needs a bundled font file, which waits for approval
+- ✅ The project button and the project list show the folder's name first, so two projects under one parent differ
+- ✅ Panels, tabs, trees, menus, pickers, segmented controls, buttons and notes in rest-client's sizes and colors
+- ✅ The selected row has a border while its list has the focus; a right-clicked row stays marked while its menu is open
+- ✅ "Open a project" lists its commands with their keys; error screens name the problem first, in the error color
+- ✅ Keys are written `Ctrl+Shift+P`, on macOS with its glyphs
+- ✅ The theme follows the system by default; the UI font and the code font can be chosen
 
 ## E11. Local drafts and export (M)
 
@@ -152,7 +165,7 @@ Review a branch and hand it back to the coder. Needs: E6.
 - 📋 File-level comments from the file header's right-click menu
 - 📋 Edit and delete drafts; drafts look different from posted comments
 - 📋 Drafts saved in the review's state file, safe across crashes
-- 📋 `Shift-N` / `Shift-P` and "Go to thread…" over drafts
+- 📋 `Shift+N` / `Shift+P` and "Go to thread…" over drafts
 - 📋 Export review: markdown, Copy or Save as; never written into the repository by itself
 
 ## E12. Performance gate (M)
@@ -194,16 +207,16 @@ Read and answer an MR's discussion. Needs: E11, E14.
 - 📋 Overview: description, general discussion with replies, outdated threads with their file and line; sanitized markdown
 - 📋 Changes sidebar: the Overview at the top
 - 📋 Existing threads inline: reply, resolve, unresolve
-- 📋 **Comment now** (`Ctrl-Shift-Enter`): posts at once with a "Posting…" state; on failure the text returns to the composer
+- 📋 **Comment now** (`Ctrl+Shift+Enter`): posts at once with a "Posting…" state; on failure the text returns to the composer
 - 📋 Reply now (`Enter` in a reply field), with GitHub's root comment id
 - 📋 Edit and delete your own posted comments, where the forge allows
-- 📋 `Shift-N` / `Shift-P` and "Go to thread…" over unresolved threads
+- 📋 `Shift+N` / `Shift+P` and "Go to thread…" over unresolved threads
 
 ## E16. When the head moves (M)
 
 Keep drafts valid while the coder keeps pushing. Needs: E15.
 
-- 📋 Refresh on window focus, on `Ctrl-Shift-R` and before Submit, with `ETag`; no polling
+- 📋 Refresh on window focus, on `Ctrl+Shift+R` and before Submit, with `ETag`; no polling
 - 📋 Head changes detected; status bar says so, History marks new commits; the scroll anchor kept
 - 📋 Drafts re-anchored through `git diff <old> <new>`; unmappable drafts marked outdated
 - 📋 Property tests for re-anchoring
@@ -212,7 +225,7 @@ Keep drafts valid while the coder keeps pushing. Needs: E15.
 
 Publish a review the way GitHub and GitLab do it. Needs: E16.
 
-- 📋 **Add to review** (`Ctrl-Enter`), and `Ctrl-Enter` in reply fields and the Overview: the comment becomes a draft
+- 📋 **Add to review** (`Ctrl+Enter`), and `Ctrl+Enter` in reply fields and the Overview: the comment becomes a draft
 - 📋 Submit with a verdict the forge, the MR's state and your permissions allow
 - 📋 Submit button shows the number of pending drafts
 - 📋 Submit popover lists every draft with its location; outdated drafts flagged, postable as general comments or deleted
@@ -261,7 +274,7 @@ Bring your own ACP agent to explain the change. Needs: E4, E11.
 - 📋 Session options (select, grouped select, boolean) cached from real sessions, Refresh on the page, stored per agent, overridable per project
 - 📋 Chat panel with streamed answers, tokens coalesced per frame; Stop through `session/cancel`
 - 📋 One conversation per review and agent; "New assistant conversation"
-- 📋 Context chips from the selection; `Ctrl-Enter` asks about it
+- 📋 Context chips from the selection; `Ctrl+Enter` asks about it
 - 📋 "Draft comment" on an answer; the agent itself never posts
 - 📋 Fixed permission policy: read, search, fetch and think allowed; edit, delete, move and execute denied
 - 📋 Agent exit shows the code and stderr, with Restart; closing a chat ends the agent after its stdin closes
@@ -283,7 +296,7 @@ Run commands next to the diff without leaving rever. Needs: E3, E4; E19 for ssh 
 - ✅ `alacritty_terminal` 0.26 (Apache-2.0) approved
 - 📋 `terminal` module: PTY or ConPTY per tab, output parsed into a grid off the main thread, title, bell and exit as messages
 - 📋 Panel under the diff: tab bar, + for a new tab, × on hover, collapsible and resizable, saved
-- 📋 ``Ctrl-` `` toggles the panel, ``Ctrl-Shift-` `` opens a tab; while a terminal has focus every key goes to the shell except Ctrl-Shift chords, ``Ctrl-` `` and `Ctrl-,`
+- 📋 ``Ctrl+` `` toggles the panel, ``Ctrl+Shift+` `` opens a tab; while a terminal has focus every key goes to the shell except Ctrl+Shift chords, ``Ctrl+` `` and `Ctrl+,`
 - 📋 New tabs start in the project: the checkout, `ssh -t <host>` into the repo path
 - 📋 Rendering with the code font and theme colors, 10,000 lines of scrollback, selection, copy, bracketed paste, mouse reporting
 - 📋 Terminal settings page: shell and arguments, empty for the login shell or PowerShell

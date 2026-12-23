@@ -99,17 +99,55 @@ fn set_setting_creates_missing_file() {
     assert_eq!(read(&path), "ui_font_size = 16\n");
 }
 
+// AC 3
+// GIVEN settings.toml containing "theme = \"dark\"\n"
+// WHEN the theme is set to system
+// AND the core shuts down
+// THEN settings.toml is exactly "theme = \"system\"\n"
+#[test]
+fn set_theme_system_writes_system() {
+    let (_root, config) = dirs();
+    let path = config.config_dir.join("settings.toml");
+    settings_file(&config, "theme = \"dark\"\n");
+    let core = Core::start(config).unwrap();
+
+    core.send(UiMsg::SetSetting(Setting::Theme(Theme::System)));
+    core.shutdown();
+
+    assert_eq!(read(&path), "theme = \"system\"\n");
+}
+
+// AC 4
+// GIVEN no config dir
+// WHEN the code font is set to "JetBrains Mono"
+// AND the core shuts down
+// THEN settings.toml is exactly "code_font = \"JetBrains Mono\"\n"
+#[test]
+fn set_code_font_creates_missing_file() {
+    let (_root, config) = dirs();
+    let path = config.config_dir.join("settings.toml");
+    let core = Core::start(config).unwrap();
+
+    core.send(UiMsg::SetSetting(Setting::CodeFont(
+        "JetBrains Mono".to_string(),
+    )));
+    core.shutdown();
+
+    assert_eq!(read(&path), "code_font = \"JetBrains Mono\"\n");
+}
+
 // GIVEN no settings file
 // WHEN the theme is set to dark, which is the default
 // AND the core shuts down
 // THEN no settings.toml exists
+// Superseded 2026-12-23 (E27, Changed): WHEN the theme is set to system, which is the default
 #[test]
 fn set_same_value_writes_nothing() {
     let (_root, config) = dirs();
     let path = config.config_dir.join("settings.toml");
     let core = Core::start(config).unwrap();
 
-    core.send(UiMsg::SetSetting(Setting::Theme(Theme::Dark)));
+    core.send(UiMsg::SetSetting(Setting::Theme(Theme::System)));
     core.shutdown();
 
     assert!(!path.exists());

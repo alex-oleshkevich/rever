@@ -2,38 +2,42 @@ use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{
     Action, AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity,
-    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
-    PathPromptOptions, Render, Role, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled as _, Subscription, Task, TestSupportExt as _, Window, WindowBounds,
+    FocusHandle, Focusable as _, FontWeight, Global, InteractiveElement as _, IntoElement,
+    ParentElement as _, PathPromptOptions, Render, Role, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task,
+    TestSupportExt as _, Window, WindowAppearance, WindowBounds,
     base::TestTextExt as _,
     component::{
-        IconName, ThemeMode,
+        ActiveTheme as _, IconName, ThemeMode,
         button::{Button, ButtonVariants as _},
         command::CommandState,
         diff::DiffMode,
         empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
-        h_flex, v_flex,
+        h_flex,
+        menu::DropdownMenu as _,
+        v_flex,
     },
     div, point,
     prelude::FluentBuilder as _,
     px, size,
 };
 use rever_core::{
-    Core, GitCheck, JobId, Layout, Listing, Load, PanelLayout, Project, ProjectLoad, Repo, Review,
-    Setting, Settings, Source, State, Target, Theme, UiMsg, WindowLayout, active_settings,
-    is_shown, target_choices,
+    Appearance, Core, GitCheck, JobId, Layout, Listing, Load, PanelLayout, Project, ProjectLoad,
+    Repo, Review, Setting, Settings, Source, State, Target, Theme, UiMsg, WindowLayout,
+    active_settings, is_shown, target_choices,
 };
 use rever_ui::{
     EMPTY_MAX_WIDTH, Metrics, Palette, Panel, Panels, PanelsChanged, PickerPicked, PickerState,
-    Side, WorkbenchState, apply_theme, empty_state, error_detail, icon_button, notice_button,
-    palette_layer, panel_head, panel_title, picker, picker_popover, status_bar, status_note,
-    tab_button, text_button, title_bar, title_separator, window_controls, workbench,
+    Side, WorkbenchState, apply_theme, empty_state, failed_state, icon_button, key_text, menu,
+    menu_entry, muted_picker, notice_button, outline_button, palette_layer, panel_head,
+    panel_title, picker, picker_popover, set_fonts, start_row, status_bar, status_note, tab_button,
+    title_bar, window_controls, workbench,
 };
 use tracing::{debug, info, warn};
 
 use crate::{
     changes::ChangesView,
-    commands::{self, Overlay, key_tooltip},
+    commands::{self, Overlay, TOOLTIP_CONTEXT},
     explorer::ExplorerView,
     file_view::FileView,
     history::HistoryView,
@@ -45,25 +49,29 @@ use crate::{
     settings::{OpenSettings, SettingsView, settings_window_options},
     sidebar::{SidebarEvent, select_first, selected_file},
     targets::{
-        active_project, active_review, display_text, project_sections, target_items, target_label,
-        title_target,
+        active_project, active_review, display_text, project_sections, split_name, target_items,
+        target_label, title_target,
     },
 };
 
 const MESSAGE_SECONDS: u64 = 4;
 const LOADING_DELAY_MS: u64 = 150;
+const PORTAL_WAIT_MS: u64 = 1000;
 const OPEN_FOLDER_ROW: usize = 0;
 const EXPLORER_TAB: usize = 0;
 const CHANGES_TAB: usize = 1;
-const GEAR_MARGIN: f32 = 6.;
-const TOGGLE_WIDTH: f32 = 24.;
-const TOGGLE_HEIGHT: f32 = 22.;
-const NEW_CHAT_HEIGHT: f32 = 24.;
-const STATUS_BUTTON_HEIGHT: f32 = 20.;
+const TOGGLE_WIDTH: f32 = 26.;
+const TOGGLE_HEIGHT: f32 = 24.;
+const TOGGLE_RADIUS: f32 = 4.;
+const HEAD_BUTTON_HEIGHT: f32 = 24.;
 const MESSAGE_PADDING: f32 = 6.;
 const NOTICE_GAP: f32 = 2.;
-const BUTTON_GAP: f32 = 4.;
-const EMPTY_BUTTON_MARGIN: f32 = 4.;
+const TITLE_GAP: f32 = 2.;
+const START_PADDING: f32 = 24.;
+const START_WIDTH: f32 = 440.;
+const START_GROUP_GAP: f32 = 28.;
+const START_TITLE_PADDING: f32 = 10.;
+const START_TITLE_GAP: f32 = 6.;
 const TERMINAL_HEAD_GAP: f32 = 2.;
 const DIFF_MIN_HEIGHT: f32 = 200.;
 
@@ -89,7 +97,8 @@ gpui_kit::actions!(
         FocusSidebar,
         SwitchProject,
         SwitchReview,
-        ToggleCommit
+        ToggleCommit,
+        Quit
     ]
 );
 
@@ -103,10 +112,33 @@ fn bind_keymap(core: &Core, state: &State, cx: &mut App) {
     core.send(UiMsg::KeymapChecked(rejected));
 }
 
+struct SystemAppearance(Appearance);
+
+impl Global for SystemAppearance {}
+
+pub fn set_system_appearance(appearance: Appearance, cx: &mut App) {
+    cx.set_global(SystemAppearance(appearance));
+}
+
+fn appearance_of(window: WindowAppearance) -> Appearance {
+    match ThemeMode::from(window) {
+        ThemeMode::Dark => Appearance::Dark,
+        ThemeMode::Light => Appearance::Light,
+    }
+}
+
 pub fn apply_settings(settings: &Settings, cx: &mut App) {
-    let (mode, palette) = match settings.theme {
-        Theme::Dark => (ThemeMode::Dark, Palette::dark()),
-        Theme::Light => (ThemeMode::Light, Palette::light()),
+    let appearance = match settings.theme {
+        Theme::Dark => Appearance::Dark,
+        Theme::Light => Appearance::Light,
+        Theme::System => match cx.try_global::<SystemAppearance>() {
+            Some(system) => system.0,
+            None => appearance_of(cx.window_appearance()),
+        },
+    };
+    let (mode, palette) = match appearance {
+        Appearance::Dark => (ThemeMode::Dark, Palette::dark()),
+        Appearance::Light => (ThemeMode::Light, Palette::light()),
     };
     // gpui-component's Diff scales mono_font_size by rem / 16, and rem is the UI font size
     apply_theme(
@@ -116,8 +148,11 @@ pub fn apply_settings(settings: &Settings, cx: &mut App) {
         px(f32::from(settings.code_font_size) * 16. / f32::from(settings.ui_font_size)),
         cx,
     );
+    let family = |name: &str| (!name.is_empty()).then(|| SharedString::from(name.to_string()));
+    set_fonts(family(&settings.ui_font), family(&settings.code_font), cx);
     info!(
         theme = ?settings.theme,
+        ?appearance,
         ui_font_size = settings.ui_font_size,
         code_font_size = settings.code_font_size,
         "settings applied"
@@ -140,6 +175,20 @@ pub(crate) fn opened_project(state: &State) -> Option<(&Project, &Arc<Repo>)> {
         ProjectLoad::Ready(repo) => Some((project, repo)),
         _ => None,
     }
+}
+
+fn app_menu(cx: &App) -> impl IntoElement + use<> {
+    icon_button("app-menu", IconName::Menu, false, cx)
+        .tooltip("Menu")
+        .accessibility_label("Application menu")
+        .dropdown_menu(|popup, _, _| {
+            let popup = menu(popup);
+            let popup = menu_entry(popup, "Open folder…", Box::new(OpenFolder)).separator();
+            let popup = menu_entry(popup, "Command palette", Box::new(OpenCommandPalette));
+            let popup = menu_entry(popup, "Settings", Box::new(OpenSettings));
+            let popup = menu_entry(popup, "Keyboard shortcuts", Box::new(ShowKeyboardShortcuts));
+            menu_entry(popup.separator(), "Quit", Box::new(Quit))
+        })
 }
 
 fn panel(layout: PanelLayout) -> Panel {
@@ -260,6 +309,7 @@ impl Workspace {
                     terminal: panel_layout(panels.bottom),
                     assistant: panel_layout(panels.right),
                     window: this.state.layout.window,
+                    appearance: this.state.layout.appearance,
                 }));
             }),
             cx.observe_window_activation(window, |this, window, _| {
@@ -295,6 +345,41 @@ impl Workspace {
                 }
             }),
         ];
+
+        let main_window = window.window_handle();
+        App::on_action(cx, move |_: &Quit, cx| {
+            // the window is taken while it runs its own action
+            cx.defer(move |cx| {
+                main_window
+                    .update(cx, |_, window, _| window.remove_window())
+                    .ok();
+            });
+        });
+
+        // Linux says light until the desktop portal answers, and the first call comes without a change
+        let mut first_call = cfg!(target_os = "linux");
+        subscriptions.push(
+            cx.observe_window_appearance(window, move |this, window, cx| {
+                let appearance = appearance_of(window.appearance());
+                let unsettled = std::mem::take(&mut first_call)
+                    && appearance == Appearance::Light
+                    && this.state.layout.appearance == Some(Appearance::Dark);
+                if !unsettled {
+                    this.follow_appearance(appearance, cx);
+                    return;
+                }
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(PORTAL_WAIT_MS))
+                        .await;
+                    this.update_in(cx, |this, window, cx| {
+                        this.follow_appearance(appearance_of(window.appearance()), cx)
+                    })
+                    .ok();
+                })
+                .detach();
+            }),
+        );
 
         let focus = cx.focus_handle();
         let retry_focus = cx.focus_handle();
@@ -380,6 +465,20 @@ impl Workspace {
         };
         this.sync(&State::default(), window, cx);
         this
+    }
+
+    fn follow_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+        if cx
+            .try_global::<SystemAppearance>()
+            .is_some_and(|system| system.0 == appearance)
+        {
+            return;
+        }
+        set_system_appearance(appearance, cx);
+        self.core.send(UiMsg::SetAppearance(appearance));
+        if self.state.settings.theme == Theme::System {
+            apply_settings(&self.state.settings, cx);
+        }
     }
 
     fn set_state(&mut self, state: Arc<State>, window: &mut Window, cx: &mut Context<Self>) {
@@ -801,7 +900,7 @@ impl Workspace {
             ProjectLoad::Loading { .. } => display_text(&project.name).to_string(),
             _ => target_label(&active_review(&self.state)?.target),
         };
-        Some(format!("Loading {what}"))
+        Some(format!("Loading {what}…"))
     }
 
     fn failed(
@@ -811,41 +910,79 @@ impl Workspace {
         retry: UiMsg,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let detail = display_text(&error);
-        let retry = text_button("retry-load", "Retry", cx)
+        let retry = outline_button("retry-load", "Retry", cx)
             .on_click(cx.listener(move |this, _, _, _| this.core.send(retry.clone())));
 
-        v_flex()
+        failed_state(title, display_text(&error), cx)
+            .child(retry)
+            .into_any_element()
+    }
+
+    fn start_screen(&self, cx: &mut Context<Self>) -> AnyElement {
+        let title = "Open a project";
+        let open_folder = start_row("open-folder", "Open folder…", None, cx)
+            .on_click(cx.listener(|this, _, _, cx| this.open_folder(cx)));
+        let add_ssh = self.unavailable(start_row("add-ssh", "Add ssh remote…", None, cx), cx);
+        let palette = start_row(
+            "start-palette",
+            "Command palette",
+            key_text(&OpenCommandPalette, cx),
+            cx,
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.open(Overlay::Commands, window, cx)));
+        let settings = start_row(
+            "start-settings",
+            "Settings",
+            key_text(&OpenSettings, cx),
+            cx,
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)));
+        let shortcuts = start_row(
+            "start-shortcuts",
+            "Keyboard shortcuts",
+            key_text(&ShowKeyboardShortcuts, cx),
+            cx,
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.open(Overlay::Shortcuts, window, cx)));
+
+        div()
+            .id("start")
             .size_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
             .items_center()
-            .justify_center()
+            .p(px(START_PADDING))
             .child(
-                Empty::new()
+                v_flex()
                     .flex_none()
-                    .max_w(px(EMPTY_MAX_WIDTH))
-                    .header(
-                        EmptyHeader::new()
-                            .title(EmptyTitle::new().child(title))
-                            .description(
-                                EmptyDescription::new()
-                                    .child(error_detail(detail.clone(), cx).test_text(detail)),
-                            ),
+                    // unlike `justify_center`, keeps the top reachable when the center is short
+                    .my_auto()
+                    .w(px(START_WIDTH))
+                    .max_w_full()
+                    .gap(px(START_GROUP_GAP))
+                    .child(
+                        v_flex()
+                            .child(
+                                div()
+                                    .px(px(START_TITLE_PADDING))
+                                    .mb(px(START_TITLE_GAP))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title)
+                                    .test_text(title),
+                            )
+                            .child(open_folder)
+                            .child(add_ssh),
                     )
-                    .content(EmptyContent::new().child(retry)),
+                    .child(v_flex().child(palette).child(settings).child(shortcuts)),
             )
+            .test_support()
             .into_any_element()
     }
 
     fn center(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(project) = active_project(&self.state) else {
-            let open_folder = text_button("open-folder", "Open folder…", cx)
-                .on_click(cx.listener(|this, _, _, cx| this.open_folder(cx)));
-            let add_ssh = self.unavailable(text_button("add-ssh", "Add ssh remote…", cx), cx);
-
-            return empty_state("Open a project", cx)
-                .child(open_folder.mt(px(EMPTY_BUTTON_MARGIN)))
-                .child(add_ssh.mt(px(EMPTY_BUTTON_MARGIN)))
-                .into_any_element();
+            return self.start_screen(cx);
         };
 
         if let ProjectLoad::Failed(error) = &project.load {
@@ -892,31 +1029,17 @@ impl Workspace {
             "No changed files"
         };
         let offers_another = self.target_choices.iter().any(|choice| choice != target);
-        let pick_branch = text_button("pick-branch", "Pick a branch", cx).on_click(cx.listener(
+        let pick_branch = outline_button("pick-branch", "Pick a branch", cx).on_click(cx.listener(
             |this, _, window, cx| {
                 this.target_picker
                     .update(cx, |picker, cx| picker.set_open(true, window, cx));
             },
         ));
 
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .child(
-                Empty::new()
-                    .flex_none()
-                    .max_w(px(EMPTY_MAX_WIDTH))
-                    .header(
-                        EmptyHeader::new()
-                            .title(EmptyTitle::new().child(div().child(title).test_text(title))),
-                    )
-                    .when(
-                        *target == Target::WorkingTree
-                            && offers_another
-                            && !self.state.hide_whitespace,
-                        |empty| empty.content(EmptyContent::new().child(pick_branch)),
-                    ),
+        empty_state(title, cx)
+            .when(
+                *target == Target::WorkingTree && offers_another && !self.state.hide_whitespace,
+                |view| view.child(pick_branch),
             )
             .into_any_element()
     }
@@ -975,7 +1098,12 @@ impl Workspace {
                         .max_w(px(EMPTY_MAX_WIDTH))
                         .header(
                             EmptyHeader::new()
-                                .title(EmptyTitle::new().child("rever needs git 2.40 or newer"))
+                                .title(
+                                    EmptyTitle::new()
+                                        .text_base()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child("rever needs git 2.40 or newer"),
+                                )
                                 .description(EmptyDescription::new().child(detail)),
                         )
                         .content(EmptyContent::new().child(retry)),
@@ -1049,8 +1177,25 @@ impl Workspace {
         icon_button(id, icon, open, cx)
             .w(px(TOGGLE_WIDTH))
             .h(px(TOGGLE_HEIGHT))
-            .tooltip(key_tooltip(label, action, cx))
+            .rounded(px(TOGGLE_RADIUS))
+            .toggled(open)
+            .tooltip_with_action(label, action, Some(TOOLTIP_CONTEXT))
             .accessibility_label(format!("Toggle {}", label.to_lowercase()))
+            .on_click(cx.listener(move |this, _, window, cx| this.toggle(side, window, cx)))
+    }
+
+    fn close_button(
+        &self,
+        id: &'static str,
+        side: Side,
+        label: &'static str,
+        action: &dyn Action,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        icon_button(id, IconName::Close, false, cx)
+            .h(px(HEAD_BUTTON_HEIGHT))
+            .tooltip_with_action("Close", action, Some(TOOLTIP_CONTEXT))
+            .accessibility_label(label)
             .on_click(cx.listener(move |this, _, window, cx| this.toggle(side, window, cx)))
     }
 }
@@ -1065,18 +1210,18 @@ impl Render for Workspace {
             - metrics.status_bar
             - px(DIFF_MIN_HEIGHT);
 
-        let gear = icon_button("open-settings", IconName::Settings, false, cx)
-            .ml(px(GEAR_MARGIN))
-            .tooltip(key_tooltip("Settings", &OpenSettings, cx))
-            .accessibility_label("Settings")
-            .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)));
         let project = active_project(&self.state);
-        let project_label = project.map_or("Open a project".into(), |project| {
-            display_text(&project.name).to_string()
-        });
+        let project_name = project.map(|project| display_text(&project.name));
+        let project_label = project_name.as_ref().map_or_else(
+            || "Open a project".to_string(),
+            |name| split_name(name).0.to_string(),
+        );
+        let project_trigger = picker("project-picker", project_label, cx)
+            .font_weight(FontWeight::SEMIBOLD)
+            .when_some(project_name, |trigger, name| trigger.tooltip(name));
         let project_picker = picker_popover(
             "project-popover",
-            picker("project-picker", project_label, cx),
+            project_trigger,
             &self.project_picker,
             if self.project_picker.read(cx).is_open() {
                 project_sections(&self.state)
@@ -1090,9 +1235,11 @@ impl Render for Workspace {
             .then(|| active_review(&self.state))
             .flatten()
             .map(|review| {
+                let label = target_label(title_target(review));
                 picker_popover(
                     "target-popover",
-                    picker("target-picker", target_label(title_target(review)), cx),
+                    muted_picker("target-picker", "icons/git-branch.svg", label.clone(), cx)
+                        .tooltip(label),
                     &self.target_picker,
                     if self.target_picker.read(cx).is_open() {
                         vec![target_items(&self.target_choices, title_target(review))]
@@ -1102,6 +1249,8 @@ impl Render for Workspace {
                     cx,
                 )
             });
+        // macOS has these in its menu bar
+        let app_menu = (!cfg!(target_os = "macos")).then(|| app_menu(cx));
         let title = title_bar(cx).child(
             h_flex()
                 .h_full()
@@ -1109,13 +1258,11 @@ impl Render for Workspace {
                 .w_0()
                 .flex_1()
                 .items_center()
-                .gap(px(BUTTON_GAP))
+                .gap(px(TITLE_GAP))
+                .children(app_menu)
                 .child(project_picker)
-                .when_some(target_picker, |row, target_picker| {
-                    row.child(title_separator(cx)).child(target_picker)
-                })
+                .children(target_picker)
                 .child(div().flex_1())
-                .child(gear)
                 .child(window_controls(window, cx)),
         );
 
@@ -1152,13 +1299,22 @@ impl Render for Workspace {
 
         let center = self.center(cx);
 
+        let close_terminal = self.close_button(
+            "close-terminal",
+            Side::Bottom,
+            "Close terminal panel",
+            &ToggleTerminal,
+            cx,
+        );
         let bottom = v_flex()
             .size_full()
             .child(
                 panel_head(cx)
                     .bg(palette.panel)
                     .gap(px(TERMINAL_HEAD_GAP))
-                    .child(panel_title("Terminal", cx)),
+                    .child(panel_title("Terminal", cx))
+                    .child(div().flex_1())
+                    .child(close_terminal),
             )
             .child(div().flex_1());
 
@@ -1166,7 +1322,14 @@ impl Render for Workspace {
             icon_button("new-chat", IconName::Plus, false, cx)
                 .tooltip("New conversation")
                 .accessibility_label("New conversation")
-                .h(px(NEW_CHAT_HEIGHT)),
+                .h(px(HEAD_BUTTON_HEIGHT)),
+            cx,
+        );
+        let close_assistant = self.close_button(
+            "close-assistant",
+            Side::Right,
+            "Close assistant panel",
+            &ToggleAssistant,
             cx,
         );
         let right = v_flex()
@@ -1175,7 +1338,8 @@ impl Render for Workspace {
                 panel_head(cx)
                     .child(panel_title("Assistant", cx))
                     .child(div().flex_1())
-                    .child(new_chat),
+                    .child(new_chat)
+                    .child(close_assistant),
             )
             .child(div().flex_1());
 
@@ -1185,33 +1349,41 @@ impl Render for Workspace {
             .iter()
             .map(|notice| {
                 let notice_id = notice.notice_id;
-                notice_button(("notice", notice_id.0), display_text(&notice.text), cx)
-                    .tooltip("Dismiss")
-                    .on_click(cx.listener(move |this, _, _, _| {
-                        this.core.send(UiMsg::DismissNotice(notice_id));
-                    }))
+                let color = cx.global::<Palette>().error;
+                notice_button(
+                    ("notice", notice_id.0),
+                    display_text(&notice.text),
+                    color,
+                    cx,
+                )
+                .tooltip("Dismiss")
+                .on_click(cx.listener(move |this, _, _, _| {
+                    this.core.send(UiMsg::DismissNotice(notice_id));
+                }))
             })
             .collect::<Vec<_>>();
         let note = self.loading_text(cx).map(|text| status_note(text, cx));
         let blocker = self.blocker(cx);
         let workbench_visible = blocker.is_none();
         let split_note = self.split_hid_assistant.then(|| {
-            text_button("split-note", "Assistant panel hidden for split", cx)
-                .h(px(STATUS_BUTTON_HEIGHT))
-                .tooltip("Show the assistant panel")
-                .on_click(cx.listener(|this, _, window, cx| this.toggle(Side::Right, window, cx)))
+            notice_button(
+                "split-note",
+                "Assistant panel hidden for split",
+                palette.muted,
+                cx,
+            )
+            .tooltip("Show the assistant panel")
+            .on_click(cx.listener(|this, _, window, cx| this.toggle(Side::Right, window, cx)))
         });
         let whitespace_note = self.state.hide_whitespace.then(|| {
-            text_button("whitespace-hidden", "Whitespace hidden", cx)
-                .h(px(STATUS_BUTTON_HEIGHT))
+            notice_button("whitespace-hidden", "Whitespace hidden", palette.muted, cx)
                 .tooltip("Show whitespace changes")
                 .on_click(cx.listener(|this, _, _, _| {
                     this.core.send(UiMsg::HideWhitespace(false));
                 }))
         });
         let viewed_note = self.state.hide_viewed.then(|| {
-            text_button("viewed-hidden", "Viewed files hidden", cx)
-                .h(px(STATUS_BUTTON_HEIGHT))
+            notice_button("viewed-hidden", "Viewed files hidden", palette.muted, cx)
                 .tooltip("Show viewed files")
                 .on_click(cx.listener(|this, _, _, _| {
                     this.core.send(UiMsg::HideViewed(false));
@@ -1221,8 +1393,7 @@ impl Render for Workspace {
             .filter(|review| *title_target(review) != review.target)
             .map(|review| {
                 let (project_id, history) = (review.project_id, review.history.clone());
-                text_button("commits-hidden", "Some commits hidden", cx)
-                    .h(px(STATUS_BUTTON_HEIGHT))
+                notice_button("commits-hidden", "Some commits hidden", palette.muted, cx)
                     .tooltip("Show all commits")
                     .on_click(cx.listener(move |this, _, _, _| {
                         this.core
@@ -1277,10 +1448,11 @@ impl Render for Workspace {
                 this.workbench
                     .update(cx, |workbench, cx| workbench.toggle_zen(cx));
             }))
-            .on_action(cx.listener(|this, _: &ToggleTheme, _, _| {
-                let theme = match this.state.settings.theme {
-                    Theme::Dark => Theme::Light,
-                    Theme::Light => Theme::Dark,
+            .on_action(cx.listener(|this, _: &ToggleTheme, _, cx| {
+                let theme = if cx.theme().is_dark() {
+                    Theme::Light
+                } else {
+                    Theme::Dark
                 };
                 this.core.send(UiMsg::SetSetting(Setting::Theme(theme)));
             }))

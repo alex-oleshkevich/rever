@@ -14,17 +14,18 @@ use gpui_kit::{
 };
 
 pub use chrome::{
-    EMPTY_MAX_WIDTH, empty_state, error_detail, icon_button, notice_button, panel_head,
-    panel_title, picker, status_bar, status_note, tab_button, text_button, title_bar,
-    title_separator, window_controls,
+    EMPTY_MAX_WIDTH, empty_state, failed_state, icon_button, muted_picker, notice_button,
+    outline_button, panel_head, panel_title, picker, segment_button, segment_group, start_row,
+    status_bar, status_note, tab_button, text_button, title_bar, window_controls,
 };
-pub use keys::key_text;
-pub use menu::{MENU_ROW_HEIGHT, menu, menu_entry};
+pub use keys::{key_text, keycaps};
+pub use menu::{MENU_ROW_HEIGHT, menu, menu_entry, menu_entry_with_disabled};
 pub use palette::{
-    disabled_option_row, file_row, option_row, palette, palette_footer, palette_layer, shortcut_row,
+    command_row, disabled_option_row, file_row, option_row, palette, palette_footer, palette_layer,
+    shortcut_row,
 };
-pub use picker::{PickerItem, PickerPicked, PickerState, picker_popover};
-pub use theme::{Palette, apply_theme, first_installed};
+pub use picker::{PickerItem, PickerPicked, PickerState, picker_popover, popover_frame};
+pub use theme::{Palette, apply_theme, first_installed, set_fonts};
 pub use tree::path_tree;
 pub use workbench::{Panel, Panels, PanelsChanged, Side, WorkbenchState, workbench};
 

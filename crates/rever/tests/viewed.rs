@@ -45,6 +45,7 @@ const PANE_WIDTH: f32 = 1400.;
 const PANE_HEIGHT: f32 = 900.;
 const READY_ROUNDS: usize = 20;
 const TOLERANCE: f32 = 1.;
+const NOTE_GAP: f32 = 24.;
 const WHEEL_STEPS: usize = 6;
 const PANE_SCROLL_STEP: f32 = 100.;
 const DEEP_LINE: usize = 10;
@@ -846,6 +847,7 @@ fn viewed_map(pairs: &[(&str, &str)]) -> Arc<BTreeMap<Arc<str>, Arc<str>>> {
 // THEN each header holds a button "viewed-src/b.rs" (and its siblings) labelled "Viewed"
 // AND its description is "Mark as viewed  v"
 // AND checked is Some(false)
+// Superseded 2026-12-23 (E27, Changed): the description is "Mark as viewed" and the key "V" is a key text
 #[gpui_kit::test]
 async fn every_header_has_an_unchecked_viewed_toggle(cx: &mut TestAppContext) {
     let fixture = sidebar_repo();
@@ -866,7 +868,7 @@ async fn every_header_has_an_unchecked_viewed_toggle(cx: &mut TestAppContext) {
         assert_eq!(toggle.label.as_deref(), Some("Viewed"), "{path}");
         assert_eq!(
             toggle.description.as_deref(),
-            Some("Mark as viewed  v"),
+            Some("Mark as viewed"),
             "{path}"
         );
         assert_eq!(toggle.checked, Some(false), "{path}");
@@ -879,6 +881,7 @@ async fn every_header_has_an_unchecked_viewed_toggle(cx: &mut TestAppContext) {
 // THEN the core receives MarkViewed(review_id, "src/b.rs", true)
 // AND once the state arrives the description is "Viewed  v" and checked is Some(true)
 // AND diff.is_file_collapsed("src/b.rs") is true
+// Superseded 2026-12-23 (E27, Changed): the description is "Viewed" and the key "V" is a key text
 #[gpui_kit::test]
 async fn clicking_the_toggle_marks_the_file_and_collapses_it(cx: &mut TestAppContext) {
     let fixture = sidebar_repo();
@@ -903,7 +906,7 @@ async fn clicking_the_toggle_marks_the_file_and_collapses_it(cx: &mut TestAppCon
     env.until(cx, |app| env.collapsed(app, B)).await;
     let toggle = env.toggle(cx, B);
 
-    assert_eq!(toggle.description.as_deref(), Some("Viewed  v"));
+    assert_eq!(toggle.description.as_deref(), Some("Viewed"));
     assert_eq!(toggle.checked, Some(true));
     assert!(cx.read(|app| env.collapsed(app, B)));
 }
@@ -981,6 +984,7 @@ async fn a_mark_survives_a_restart(cx: &mut TestAppContext) {
 // WHEN "Copy path" is clicked
 // THEN the clipboard holds "src/b.rs"
 // AND the status message is "Path copied"
+// Superseded 2026-12-23 (E27, Changed): the hint reads "V" and is the key text
 #[gpui_kit::test]
 async fn the_header_menu_marks_and_copies_the_path(cx: &mut TestAppContext) {
     let fixture = sidebar_repo();
@@ -1012,7 +1016,7 @@ async fn the_header_menu_marks_and_copies_the_path(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert!(mark_y < open_y && open_y < copy_y);
-    assert!(has_text(cx, env.window, "v"));
+    assert!(has_text(cx, env.window, "V"));
 
     click_label(cx, env.window, "Copy path");
 
@@ -1841,6 +1845,7 @@ async fn go_to_file_needs_a_review(cx: &mut TestAppContext) {
 // AND then "Mark viewed and go to next" with "v" and "Unified or split"
 // (the group headings "Navigate" and "Review" are not observable)
 // Superseded 2026-12-22 (E10, AC 40): the three pairs come before "Go to file"
+// Superseded 2026-12-23 (E27, Changed): the keys read "Ctrl+P" and "V"
 #[cfg(target_os = "linux")]
 #[gpui_kit::test]
 async fn the_shortcut_sheet_lists_go_to_file_and_mark_viewed(cx: &mut TestAppContext) {
@@ -1861,12 +1866,12 @@ async fn the_shortcut_sheet_lists_go_to_file_and_mark_viewed(cx: &mut TestAppCon
             "Unified or split"
         ]
     );
-    assert!(row_has_key(cx, env.window, "Go to file", "Ctrl-P"));
+    assert!(row_has_key(cx, env.window, "Go to file", "Ctrl+P"));
     assert!(row_has_key(
         cx,
         env.window,
         "Mark viewed and go to next",
-        "v"
+        "V"
     ));
     assert!(!has_label(cx, env.window, "Navigate"));
 }
@@ -3022,6 +3027,7 @@ async fn an_empty_repository_offers_no_branch_to_pick(cx: &mut TestAppContext) {
 // GIVEN a repository without branches and files
 // WHEN the Explorer is shown
 // THEN it says "No files"
+// Added 2026-12-23 (E27, AC 35): AND the note is centered in the list, 24 px below its top
 #[gpui_kit::test]
 async fn the_explorer_of_an_empty_repository_says_no_files(cx: &mut TestAppContext) {
     let repo = TempDir::new().unwrap();
@@ -3039,6 +3045,19 @@ async fn the_explorer_of_an_empty_repository_says_no_files(cx: &mut TestAppConte
     click_id(cx, env.window, "sidebar-tab-explorer");
 
     wait_for_text(cx, env.window, "No files").await;
+
+    let (list, note) = cx
+        .update_window(env.window, |_, window, _| {
+            let note = texts(window)
+                .into_iter()
+                .find(|shown| shown.visible() && shown.text() == "No files")
+                .unwrap()
+                .bounds();
+            (window.find("explorer").bounds(), note)
+        })
+        .unwrap();
+    assert_near(f32::from(note.center().x), f32::from(list.center().x));
+    assert_near(f32::from(note.top() - list.top()), NOTE_GAP);
 }
 
 // AC 150 (Go to file)
@@ -3245,12 +3264,13 @@ fn sheet_row_visible(cx: &mut TestAppContext, window: AnyWindowHandle, label: &s
 // THEN the palette has "Switch project…"
 // AND the palette has no "Switch review…" row
 // AND no "Go to file" row
+// Superseded 2026-12-23 (E27, Changed): the rows read "Switch project" and "Switch review", without the ellipsis
 #[gpui_kit::test]
 async fn switch_project_is_offered_without_a_project(cx: &mut TestAppContext) {
     let env = launch(cx, Launch::default(), Core::state).await;
 
-    assert!(palette_has(cx, env.window, "switch", "Switch project…"));
-    assert!(!palette_has(cx, env.window, "switch", "Switch review…"));
+    assert!(palette_has(cx, env.window, "switch", "Switch project"));
+    assert!(!palette_has(cx, env.window, "switch", "Switch review"));
     assert!(!palette_has(cx, env.window, "go to file", "Go to file"));
 }
 

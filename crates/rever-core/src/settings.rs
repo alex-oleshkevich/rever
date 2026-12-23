@@ -105,9 +105,12 @@ fn save(path: &Path, setting: Setting) -> Result<(), String> {
     })?;
 
     match setting {
+        Setting::Theme(Theme::System) => set(&mut document, "theme", "system".into()),
         Setting::Theme(Theme::Dark) => set(&mut document, "theme", "dark".into()),
         Setting::Theme(Theme::Light) => set(&mut document, "theme", "light".into()),
+        Setting::UiFont(font) => set(&mut document, "ui_font", font.into()),
         Setting::UiFontSize(size) => set(&mut document, "ui_font_size", i64::from(size).into()),
+        Setting::CodeFont(font) => set(&mut document, "code_font", font.into()),
         Setting::CodeFontSize(size) => set(&mut document, "code_font_size", i64::from(size).into()),
         Setting::SingleKeyShortcuts(on) => set(&mut document, "single_key_shortcuts", on.into()),
         Setting::StatusBar(on) => set(&mut document, "status_bar", on.into()),

@@ -2,27 +2,32 @@ use std::sync::Arc;
 
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, Styled as _,
     TestSupportExt as _, Window,
     base::TestTextExt as _,
     component::{
-        IconName,
+        ActiveTheme as _, IconName,
         input::{Copy, Editor, EditorState},
+        menu::ContextMenuExt as _,
         v_flex,
     },
-    div, px,
+    div, px, rems,
 };
 use rever_core::{FileLoad, FileText, OpenFile, ReviewId, UiMsg};
-use rever_ui::{Palette, empty_state, error_detail, icon_button, panel_head};
-
-use crate::{
-    commands::key_tooltip, review_pane::OpenInEditor, sidebar::SidebarEvent, targets::display_text,
-    workspace::CloseFile,
+use rever_ui::{
+    Palette, empty_state, failed_state, icon_button, menu, menu_entry, menu_entry_with_disabled,
+    panel_head,
 };
 
-const HEAD_HEIGHT: f32 = 34.;
+use crate::{
+    commands::TOOLTIP_CONTEXT, review_pane::OpenInEditor, sidebar::SidebarEvent,
+    targets::display_text, workspace::CloseFile,
+};
+
 const HEAD_GAP: f32 = 8.;
-const FAILED_GAP: f32 = 4.;
+// where the diff's file names start, in rems
+const HEAD_LEFT: f32 = 1.75;
+const REM_BASE: f32 = 16.;
 
 pub struct FileView {
     editor: Entity<EditorState>,
@@ -42,7 +47,8 @@ fn text(file: &OpenFile) -> Option<&Arc<str>> {
 impl FileView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
-            editor: cx.new(|cx| EditorState::new(window, cx)),
+            // the kit's own menu takes no element rows
+            editor: cx.new(|cx| EditorState::new(window, cx).context_menu(false)),
             review_id: None,
             file: None,
         }
@@ -97,10 +103,9 @@ impl Render for FileView {
 
         let path = display_text(&file.path);
         let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
-        let tooltip = key_tooltip("Close", &CloseFile, cx);
         let view = cx.entity().downgrade();
         let close = icon_button("close-file", IconName::Close, false, cx)
-            .tooltip(tooltip)
+            .tooltip_with_action("Close", &CloseFile, Some(TOOLTIP_CONTEXT))
             .accessibility_label("Close file")
             .on_click(move |_, _, cx| {
                 view.update(cx, |_, cx| {
@@ -109,7 +114,7 @@ impl Render for FileView {
                 .ok();
             });
         let head = panel_head(cx)
-            .h(px(HEAD_HEIGHT))
+            .pl(rems(HEAD_LEFT))
             .gap(px(HEAD_GAP))
             .child(
                 div()
@@ -134,6 +139,9 @@ impl Render for FileView {
             FileLoad::Loading { .. } => div().flex_1().into_any_element(),
             FileLoad::Ready(FileText::Text(_)) => {
                 let editor = self.editor.clone();
+                let pressed = self.editor.clone();
+                // the diff's code size: rem times the theme's mono size over 16
+                let code_size = rems(f32::from(cx.theme().mono_font_size) / REM_BASE);
                 div()
                     .flex_1()
                     .min_h_0()
@@ -141,16 +149,26 @@ impl Render for FileView {
                         Editor::new(&self.editor)
                             .readonly(true)
                             .bordered(false)
-                            .size_full()
-                            .context_menu(move |menu, _, cx| {
-                                menu.menu_with_disabled(
-                                    "Copy",
-                                    !editor.read(cx).is_copyable(),
-                                    Box::new(Copy),
-                                )
-                                .menu("Open in editor", Box::new(OpenInEditor))
-                            }),
+                            .text_size(code_size)
+                            .size_full(),
                     )
+                    // the editor, its own menu off, leaves the caret where it was
+                    .on_mouse_down(MouseButton::Right, move |event, _, cx| {
+                        pressed.update(cx, |editor, cx| {
+                            let (offset, _) = editor.index_for_mouse_position(event.position);
+                            if !editor.selected_range().contains(&offset) {
+                                editor.set_selected_range(offset..offset, cx);
+                            }
+                        });
+                    })
+                    .context_menu(move |popup, _, cx| {
+                        let editor = editor.read(cx);
+                        let popup = menu(popup).action_context(editor.focus_handle(cx));
+                        let disabled = !editor.is_copyable();
+                        let popup =
+                            menu_entry_with_disabled(popup, "Copy", disabled, Box::new(Copy));
+                        menu_entry(popup, "Open in editor", Box::new(OpenInEditor))
+                    })
                     .into_any_element()
             }
             FileLoad::Ready(FileText::Binary) => empty_state("Binary file", cx).into_any_element(),
@@ -158,20 +176,7 @@ impl Render for FileView {
                 empty_state("File too large to show", cx).into_any_element()
             }
             FileLoad::Failed(error) => {
-                let title = format!("Couldn't read {name}");
-                let detail = display_text(error);
-                v_flex()
-                    .flex_1()
-                    .gap(px(FAILED_GAP))
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .text_color(palette.text)
-                            .child(title.clone())
-                            .test_text(title),
-                    )
-                    .child(error_detail(detail.clone(), cx).test_text(detail))
+                failed_state(format!("Couldn't read {name}"), display_text(error), cx)
                     .into_any_element()
             }
         };

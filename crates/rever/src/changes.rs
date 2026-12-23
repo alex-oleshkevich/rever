@@ -27,8 +27,9 @@ use crate::{
     explorer::tree_note,
     review_pane::OpenInEditor,
     sidebar::{
-        ROW_HEIGHT, SidebarEvent, TREE_ICON_SIZE, copy_path_item, file_color, folder_icon,
-        menu_row, selected_file, tree_row,
+        ROW_HEIGHT, SidebarEvent, TREE_ICON_SIZE, TREE_PADDING_BOTTOM, TREE_PADDING_TOP,
+        copy_path_item, file_color, focus_border, folder_icon, menu_row, select_first_on_focus,
+        select_on_right_press, selected_file, tree_row,
     },
     targets::{display_text, text_tooltip},
     workspace::MarkViewedAndNext,
@@ -69,6 +70,8 @@ impl ChangesView {
             }
         });
 
+        let focus_in = select_first_on_focus(&tree, window, cx);
+
         Self {
             tree,
             review: None,
@@ -78,7 +81,7 @@ impl ChangesView {
             as_tree: true,
             closed: BTreeSet::new(),
             active: None,
-            _subscriptions: vec![subscription, focus_out],
+            _subscriptions: vec![subscription, focus_out, focus_in],
         }
     }
 
@@ -198,8 +201,10 @@ impl Render for ChangesView {
         let row_view = view.clone();
         let row_review = review.clone();
         let menu_by_path = by_path.clone();
+        let tree_state = self.tree.clone();
+        let tree_focus = self.tree.focus_handle(cx);
 
-        let tree = Tree::new(&self.tree, move |_, entry, selected, _, _| {
+        let tree = Tree::new(&self.tree, move |index, entry, selected, window, _| {
             let item = entry.item();
             let path = item.id.clone();
             let (folder, label) = match path.rsplit_once('/') {
@@ -209,6 +214,7 @@ impl Render for ChangesView {
                 _ => (None, display_text(&item.label)),
             };
             let depth = if as_tree { entry.depth() } else { 0 };
+            let focused_row = selected && tree_focus.is_focused(window);
             let row = ListItem::new(SharedString::from(format!("change-{path}")))
                 .aria_selected(selected)
                 .h(px(ROW_HEIGHT))
@@ -228,7 +234,8 @@ impl Render for ChangesView {
                 return row.child(
                     tree_row(&path, depth, &palette)
                         .child(folder_icon(&path, entry.is_expanded(), &palette))
-                        .child(name(palette.text)),
+                        .child(name(palette.text))
+                        .when(focused_row, |row| row.child(focus_border(&palette))),
                 );
             }
 
@@ -251,66 +258,70 @@ impl Render for ChangesView {
             let jump_view = row_view.clone();
             let jump_path: Arc<str> = Arc::from(&*path);
 
-            row.on_click(move |_, _, cx| {
-                jump_view
-                    .update(cx, |this, cx| this.jump(jump_path.clone(), cx))
-                    .ok();
-            })
-            .child(
-                tree_row(&path, depth, &palette)
-                    .id("file-tip")
-                    .tooltip(text_tooltip(display_text(&path)))
-                    .child(
-                        Icon::new(IconName::File)
-                            .size(px(TREE_ICON_SIZE))
-                            .text_color(palette.faint),
-                    )
-                    .child(name(color))
-                    .when(folder.is_some() || renamed_from.is_some(), |row| {
-                        // basis 0: these get only the space the name leaves
-                        row.child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .when_some(folder, |rest, folder| {
-                                    rest.child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_color(palette.faint)
-                                            .child(folder.clone())
-                                            .test_text(folder),
-                                    )
-                                })
-                                .when_some(renamed_from, |rest, old| {
-                                    rest.child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .ml(px(MARK_LABEL_GAP))
-                                            .text_color(palette.faint)
-                                            .child(old),
-                                    )
-                                }),
+            select_on_right_press(row, &tree_state, index)
+                .on_click(move |_, _, cx| {
+                    jump_view
+                        .update(cx, |this, cx| this.jump(jump_path.clone(), cx))
+                        .ok();
+                })
+                .child(
+                    tree_row(&path, depth, &palette)
+                        .id("file-tip")
+                        .tooltip(text_tooltip(display_text(&path)))
+                        .child(
+                            Icon::new(IconName::File)
+                                .size(px(TREE_ICON_SIZE))
+                                .text_color(palette.faint),
                         )
-                    })
-                    .when(viewed, |row| {
-                        row.child(
-                            div()
-                                .id(SharedString::from(format!("viewed-mark-{path}")))
-                                .flex_none()
-                                .ml_auto()
-                                .child(
-                                    Icon::new(IconName::Check)
-                                        .size(px(TREE_ICON_SIZE))
-                                        .text_color(palette.faint),
-                                )
-                                .test_support(),
-                        )
-                    }),
-            )
+                        .child(name(color))
+                        .when(folder.is_some() || renamed_from.is_some(), |row| {
+                            // basis 0: these get only the space the name leaves
+                            row.child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .when_some(folder, |rest, folder| {
+                                        rest.child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_color(palette.faint)
+                                                .child(folder.clone())
+                                                .test_text(folder),
+                                        )
+                                    })
+                                    .when_some(renamed_from, |rest, old| {
+                                        rest.child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .ml(px(MARK_LABEL_GAP))
+                                                .text_color(palette.faint)
+                                                .child(old),
+                                        )
+                                    }),
+                            )
+                        })
+                        .when(viewed, |row| {
+                            row.child(
+                                div()
+                                    .id(SharedString::from(format!("viewed-mark-{path}")))
+                                    .flex_none()
+                                    .ml_auto()
+                                    .child(
+                                        Icon::new(IconName::Check)
+                                            .size(px(TREE_ICON_SIZE))
+                                            .text_color(palette.faint),
+                                    )
+                                    .test_support(),
+                            )
+                        })
+                        .when(focused_row, |row| row.child(focus_border(&palette))),
+                )
         })
+        .pt(px(TREE_PADDING_TOP))
+        .pb(px(TREE_PADDING_BOTTOM))
         .context_menu(move |_, entry, popup, _, _| {
             let Some(review) = &review else {
                 return popup;

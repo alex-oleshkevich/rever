@@ -1,7 +1,11 @@
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rever::targets::{folder_argument, project_sections, start_source, target_items, target_label};
+use rever::targets::{
+    folder_argument, option_answer, project_sections, split_name, start_source, target_items,
+    target_label,
+};
 use rever_core::{
     Branch, Project, ProjectId, ProjectLoad, Repo, Source, State, Target, target_choices,
 };
@@ -86,6 +90,7 @@ fn target_label_table() {
 // AND the second section holds "Open folder…" and "Add ssh remote…", each without detail and not current
 // WHEN the state has no projects
 // THEN the first section is empty
+// Superseded 2026-12-23 (E27, Changed): the item is "r" with detail "~", current
 #[test]
 fn project_sections_list_projects_then_actions() {
     let mut state = State::default();
@@ -105,8 +110,8 @@ fn project_sections_list_projects_then_actions() {
         project_sections(&state),
         vec![
             vec![PickerItem {
-                label: "~/r".into(),
-                detail: Some("local".into()),
+                label: "r".into(),
+                detail: Some("~".into()),
                 current: true,
             }],
             actions.clone(),
@@ -241,4 +246,47 @@ fn start_source_opens_the_latest_project() {
         })
     );
     assert_eq!(start_source(None, &State::default()), None);
+}
+
+// AC 18
+// GIVEN the names "~/src/api", "~", "/" and "devbox:~/work/api"
+// WHEN split_name is called on each
+// THEN the results are ("api", "~/src"), ("~", ""), ("/", "") and ("api", "devbox:~/work")
+#[test]
+fn split_name_puts_the_last_folder_first() {
+    assert_eq!(split_name("~/src/api"), ("api", "~/src"));
+    assert_eq!(split_name("~"), ("~", ""));
+    assert_eq!(split_name("/"), ("/", ""));
+    assert_eq!(split_name("devbox:~/work/api"), ("api", "devbox:~/work"));
+    #[cfg(windows)]
+    assert_eq!(split_name(r"~\src\api"), ("api", r"~\src"));
+}
+
+// AC 45
+// GIVEN the arguments none, "/tmp", "--help", "-h", "--version" and "--nope"
+// WHEN option_answer is called on each
+// THEN the answers are None, None, (0, "Usage: rever [folder]"), (0, "Usage: rever [folder]"), (0, "rever 0.0.0") and (2, "rever: unknown option --nope\nUsage: rever [folder]")
+#[test]
+fn option_answer_handles_help_version_and_unknown_options() {
+    assert_eq!(option_answer(None), None);
+    assert_eq!(option_answer(Some(OsStr::new("/tmp"))), None);
+    assert_eq!(
+        option_answer(Some(OsStr::new("--help"))),
+        Some((0, "Usage: rever [folder]".to_string()))
+    );
+    assert_eq!(
+        option_answer(Some(OsStr::new("-h"))),
+        Some((0, "Usage: rever [folder]".to_string()))
+    );
+    assert_eq!(
+        option_answer(Some(OsStr::new("--version"))),
+        Some((0, "rever 0.0.0".to_string()))
+    );
+    assert_eq!(
+        option_answer(Some(OsStr::new("--nope"))),
+        Some((
+            2,
+            "rever: unknown option --nope\nUsage: rever [folder]".to_string()
+        ))
+    );
 }

@@ -42,7 +42,7 @@
 html, body { height: 100%; margin: 0; }
 body {
   background: var(--bg); color: var(--text); font: var(--ui-size)/1.4 var(--ui);
-  display: grid; grid-template-rows: 34px 1fr auto; overflow: hidden; user-select: none; -webkit-user-select: none;
+  display: grid; grid-template-rows: 34px 1fr auto; grid-template-columns: minmax(0, 1fr); overflow: hidden; user-select: none; -webkit-user-select: none;
 }
 button, input, textarea, select { font: inherit; color: inherit; }
 input, textarea { cursor: text; user-select: text; -webkit-user-select: text; }
@@ -53,8 +53,9 @@ input, textarea { cursor: text; user-select: text; -webkit-user-select: text; }
 input[type=checkbox], input[type=radio] { appearance: none; -webkit-appearance: none; position: relative; width: 14px; height: 14px; margin: 0; padding: 3px; border: 1px solid var(--line-strong); border-radius: 3px; background: transparent; background-clip: content-box; flex: none; }
 input[type=radio] { border-radius: 50%; }
 input[type=radio]:checked { border-color: var(--accent); background-color: var(--accent); }
-input[type=checkbox]:checked { border-color: var(--muted); }
-input[type=checkbox]:checked::after { content: ""; position: absolute; left: 4px; top: 1px; width: 3px; height: 7px; border: solid var(--text); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+input[type=checkbox]:checked { border-color: var(--accent); background: var(--accent); }
+input[type=checkbox]:checked::after { content: ""; position: absolute; left: 4px; top: 1px; width: 3px; height: 7px; border: solid var(--on-accent); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+input[type=checkbox]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--hover); border: 3px solid transparent; background-clip: padding-box; border-radius: 6px; }
 ::-webkit-scrollbar-thumb:hover { background-color: var(--active); }
@@ -65,6 +66,7 @@ input[type=checkbox]:checked::after { content: ""; position: absolute; left: 4px
 .ib[aria-pressed="true"] { color: var(--text); background: var(--active); }
 .tb { height: 28px; padding: 0 10px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); }
 .tb:hover { background: var(--hover); color: var(--text); }
+.tb.outline { border: 1px solid var(--line-strong); color: var(--text); }
 .primary { height: 28px; line-height: 28px; padding: 0 12px; border: 0; border-radius: 5px; background: var(--accent); color: var(--on-accent); font-weight: 500; }
 .primary:hover { filter: brightness(1.07); }
 .spacer { flex: 1; }
@@ -72,32 +74,35 @@ input[type=checkbox]:checked::after { content: ""; position: absolute; left: 4px
 .faint { color: var(--faint); }
 .add { color: var(--add); } .del { color: var(--del); }
 
-.titlebar { display: flex; align-items: center; gap: 4px; padding: 0 0 0 12px; background: var(--chrome); border-bottom: 1px solid var(--line); }
-.picker { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 8px; border: 0; border-radius: 5px; background: transparent; max-width: 640px; }
+.titlebar { display: flex; align-items: center; gap: 2px; padding: 0 0 0 8px; background: var(--chrome); border-bottom: 1px solid var(--line); }
+.picker { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border: 0; border-radius: 5px; background: transparent; max-width: 360px; min-width: 0; }
 .picker:hover, .picker[aria-expanded="true"] { background: var(--hover); }
 .picker .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.picker .icon:last-child { width: 10px; height: 10px; color: var(--faint); }
-.slash { color: var(--faint); padding: 0 2px; }
-.winctl { display: flex; margin-left: 8px; }
-.winctl button { width: 46px; height: 34px; border: 0; background: transparent; color: var(--muted); display: grid; place-items: center; }
-.winctl button:hover { background: var(--hover); color: var(--text); }
-.winctl button.close:hover { background: oklch(0.54 0.2 27); color: oklch(0.99 0.002 27); }
+#projectPicker { font-weight: 600; }
+#submitBtn { flex: none; white-space: nowrap; }
+#targetPicker { color: var(--muted); }
+#targetPicker:hover, #targetPicker[aria-expanded="true"] { color: var(--text); }
+.winctl { display: flex; align-items: center; gap: 8px; padding: 0 10px; }
+.winctl button { width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; background: var(--hover); color: var(--muted); display: grid; place-items: center; }
+.winctl button:hover { background: var(--active); color: var(--text); }
+.winctl .icon { width: 12px; height: 12px; }
 
 main.work { display: flex; min-height: 0; }
 .panel { background: var(--panel); display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.panel.left { container-type: inline-size; width: 270px; border-right: 1px solid var(--line); }
+.panel.left { container-type: inline-size; width: 264px; border-right: 1px solid var(--line); }
 .panel.right { width: 360px; border-left: 1px solid var(--line); }
 .panel[hidden], .resize[hidden] { display: none; }
 .resize { width: 4px; margin: 0 -2px; cursor: col-resize; z-index: 5; position: relative; }
 .resize:hover, .resize.dragging { background: var(--accent); opacity: .5; }
 .phead { display: flex; align-items: center; gap: 4px; height: 32px; padding: 0 8px; flex: none; border-bottom: 1px solid var(--line); }
-.phead .ptitle { padding: 0 4px; color: var(--muted); }
-.tab { height: 24px; padding: 0 6px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); }
+.phead .ptitle { padding: 0 4px; font-weight: 600; }
+.tab { height: 24px; padding: 0 9px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); }
 .tab:hover { color: var(--text); background: var(--hover); }
 .tab[aria-selected="true"] { color: var(--text); background: var(--active); }
 .scroll { overflow: auto; min-height: 0; flex: 1; }
 
-.node { position: relative; display: flex; align-items: center; gap: 7px; height: 26px; padding-right: 12px; white-space: nowrap; }
+.node { position: relative; display: flex; align-items: center; gap: 7px; height: 26px; padding-right: 6px; white-space: nowrap; }
+#leftBody:has(> .node, > .commit:first-child) { padding: 8px 0 14px; }
 .node:hover { background: var(--hover); }
 .node.active { background: var(--accent-soft); }
 .node .guide { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--line); }
@@ -108,8 +113,8 @@ main.work { display: flex; min-height: 0; }
 .node .old { color: var(--faint); overflow: hidden; text-overflow: ellipsis; }
 .node .folder { color: var(--faint); overflow: hidden; text-overflow: ellipsis; flex: 1; }
 .node .name:has(+ .folder) { flex: 0 1 auto; }
-.left-empty { padding: 8px 12px; color: var(--faint); }
-.preview-head { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 8px 0 16px; background: var(--panel); border-bottom: 1px solid var(--line); font-family: var(--ui); }
+.left-empty { padding: 24px; text-align: center; color: var(--muted); }
+.preview-head { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px 0 34px; background: var(--panel); border-bottom: 1px solid var(--line); font-family: var(--ui); }
 .row.plain { grid-template-columns: 52px 1fr; }
 .node.st-D .name { color: var(--del); }
 .node.viewed .name, .node.viewed .name.chg { color: var(--faint); }
@@ -118,6 +123,8 @@ main.work { display: flex; min-height: 0; }
 .commit:hover { background: var(--hover); }
 .keyed .node.active { background: transparent; }
 .node.hl, .keyed .node.active.hl, .commit.hl { background: var(--accent-soft); }
+.node.hl, .commit.hl { box-shadow: inset 0 0 0 1px var(--accent); }
+body:has(.pop[role="menu"]) :is(.node, .commit).hl { box-shadow: none; }
 .commit input { margin: 0; accent-color: var(--accent); cursor: default; }
 .commit .subject { overflow: hidden; text-overflow: ellipsis; flex: 1; }
 .commit .sha { font: 12px var(--mono); color: var(--faint); }
@@ -126,15 +133,18 @@ main.work { display: flex; min-height: 0; }
 .commit .new { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
 
 .center { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--editor); }
-.toolbar { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 8px 0 16px; border-bottom: 1px solid var(--line); flex: none; }
+.toolbar { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 8px 0 34px; border-bottom: 1px solid var(--line); flex: none; }
 .toolbar[hidden] { display: none; }
 .toolbar .stat { font: 12px var(--mono); }
-.seg { display: inline-flex; gap: 2px; }
-.phead .ib, .toolbar .tb { height: 24px; }
-#toolbar .seg .tb[aria-pressed="true"] { background: var(--active); color: var(--text); }
+.seg { display: inline-flex; flex: none; border: 1px solid var(--line-strong); border-radius: 5px; overflow: hidden; }
+.seg button { height: 24px; padding: 0 9px; border: 0; background: transparent; color: var(--muted); font: 12px var(--ui); }
+.seg button:hover { color: var(--text); }
+.seg button + button { border-left: 1px solid var(--line-strong); }
+.seg button[aria-pressed="true"] { background: var(--active); color: var(--text); }
+.phead .ib { height: 24px; }
 .diff { overflow: auto; flex: 1; min-height: 0; font: var(--code-size)/var(--row) var(--mono); position: relative; }
 .resize.h { width: auto; height: 4px; margin: -2px 0; cursor: row-resize; }
-.term { flex: none; height: 240px; display: flex; flex-direction: column; min-height: 0; border-top: 1px solid var(--line); }
+.term { flex: none; height: 210px; display: flex; flex-direction: column; min-height: 0; border-top: 1px solid var(--line); }
 .term[hidden] { display: none; }
 .term .phead { background: var(--panel); gap: 2px; }
 .ttab { display: inline-flex; align-items: center; gap: 2px; height: 24px; max-width: 220px; padding: 0 2px 0 6px; border-radius: 5px; color: var(--muted); }
@@ -194,17 +204,26 @@ mark.w { background: transparent; color: inherit; border-radius: 2px; }
 .t-fn { color: var(--fn); } .t-cmt { color: var(--cmt); font-style: italic; } .t-mac { color: var(--mac); } .t-h { color: var(--fn); }
 .kind-row { display: flex; align-items: center; gap: 12px; padding: 12px 16px 12px var(--gutter); font-family: var(--ui); color: var(--muted); }
 .kind-row .sha { font: 12px var(--mono); color: var(--text); user-select: text; }
-.diff .empty { display: grid; place-items: center; height: 100%; font-family: var(--ui); color: var(--muted); }
+.diff .empty { display: grid; place-items: center; height: 100%; font: var(--ui-size)/1.4 var(--ui); color: var(--muted); }
 .box { display: flex; flex-direction: column; align-items: center; gap: 8px; max-width: 60ch; text-align: center; }
-.box .mono { font: 12px var(--mono); color: var(--del); user-select: text; }
+.box .mono { font: 14px var(--mono); user-select: text; }
 .box .primary, .box .tb { margin-top: 4px; }
-.lempty { display: grid; place-items: center; height: 100%; padding: 16px; font-family: var(--ui); color: var(--muted); }
-.lempty .box > span:first-child { color: var(--text); }
-.diff .empty .box > span:first-child { color: var(--text); }
+.lempty { display: grid; place-items: center; height: 100%; font-family: var(--ui); color: var(--muted); }
+.box.failed { gap: 4px; padding: 24px; }
+.box.failed > span:first-child { color: var(--del); }
+.box.failed .tb { margin-top: 0; }
+.start { display: grid; grid-template-columns: minmax(0, 440px); justify-content: center; align-content: center; gap: 28px; height: 100%; overflow: auto; padding: 24px; font: var(--ui-size)/1.4 var(--ui); }
+.start h2 { margin: 0 0 6px; padding: 0 10px; font-size: 14px; font-weight: 600; }
+.qrow { display: flex; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 10px; border: 0; border-radius: 5px; background: transparent; text-align: left; }
+.qrow:hover { background: var(--hover); }
+.qrow > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qrow .keys { display: inline-flex; gap: 3px; }
+.qrow:focus-visible, .seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .ov .desc a { color: var(--accent); overflow-wrap: anywhere; }
-body.first #leftBody, body.first .slash, body.first #targetPicker, body.first #submitBtn, body.first #toolbar { visibility: hidden; }
+body.first #leftBody, body.first #targetPicker, body.first #submitBtn, body.first #toolbar { visibility: hidden; }
 .blocker { position: fixed; inset: 34px 0 0; z-index: 30; display: grid; place-items: center; background: var(--bg); font-family: var(--ui); }
 .blocker[hidden] { display: none; }
+.blocker b { font-weight: 600; }
 
 .block { margin-left: var(--gutter); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--block); font: var(--ui-size)/1.5 var(--ui); padding: 8px 0; }
 .block.draft { background: var(--draft-bg); }
@@ -259,11 +278,12 @@ pre.sugg { margin: 4px 0 0; padding: 4px 8px; background: var(--add-bg); font: 1
 .cbar { display: flex; align-items: center; gap: 4px; padding: 0 8px 8px; }
 .cbar .picker { height: 24px; padding: 0 8px; font-size: 12px; color: var(--muted); max-width: 140px; }
 .cbar .picker:hover, .cbar .picker[aria-expanded="true"] { color: var(--text); }
+.cbar .picker .icon { width: 10px; height: 10px; color: var(--faint); }
 .cbar .send { margin-left: auto; }
 
 footer.status { display: flex; align-items: center; gap: 4px; height: 30px; padding: 0 8px; background: var(--chrome); border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
 footer.status[hidden] { display: none; }
-footer .ib { width: 24px; height: 22px; }
+footer .ib { width: 26px; height: 24px; border-radius: 4px; }
 footer .tb { height: 20px; }
 #notices { display: flex; align-items: center; gap: 2px; min-width: 0; }
 #notices .tb, #notices .note { display: inline-flex; align-items: center; gap: 6px; padding: 0 6px; white-space: nowrap; }
@@ -281,7 +301,8 @@ footer .tb { height: 20px; }
   border-radius: 6px; box-shadow: var(--shadow); padding: 4px; max-height: 70vh; overflow: auto;
 }
 .pop hr { border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
-.opt { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; height: 26px; padding: 0 6px; border: 0; border-radius: 5px; background: transparent; white-space: nowrap; }
+.opt { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; height: 24px; padding: 0 6px; border: 0; border-radius: 5px; background: transparent; white-space: nowrap; }
+.opt[hidden] { display: none; }
 .opt:hover { background: var(--hover); }
 .opt.hl { background: var(--hover); }
 .palette .group { padding: 12px 10px 4px; color: var(--muted); font-size: 12px; }
@@ -293,7 +314,8 @@ footer .tb { height: 20px; }
 .opt .folder { flex: 1 1 0; min-width: 0; text-align: left; color: var(--faint); overflow: hidden; text-overflow: ellipsis; }
 .opt .k { margin-left: auto; padding-left: 24px; color: var(--muted); font-size: 12px; }
 .opt.current .title { color: var(--accent); }
-.pop:has(> .filter) { min-width: 220px; }
+.pop:has(> .filter) { min-width: 220px; max-width: 640px; }
+.pop:has(> .filter) .opt { height: 31px; }
 .pop .filter { width: 100%; height: 32px; border: 0; border-bottom: 1px solid var(--line); background: transparent; padding: 0 8px; margin-bottom: 4px; }
 .pop.form { padding: 16px; width: 380px; display: flex; flex-direction: column; gap: 12px; }
 .radio { display: flex; flex-direction: column; gap: 2px; }
@@ -310,35 +332,32 @@ footer .tb { height: 20px; }
 .palette input { width: 100%; height: 38px; border: 0; border-bottom: 1px solid var(--line); background: transparent; padding: 0 12px; }
 .palette .list { max-height: 384px; overflow: auto; padding: 4px; }
 .palette .opt { height: 33px; padding: 0 8px; }
+.palette .opt .k { margin-right: 8px; color: var(--faint); }
 .palette .pfoot { display: flex; align-items: center; justify-content: flex-end; gap: 6px; height: 32px; padding: 0 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
 .palette .pfoot[hidden] { display: none; }
 .keycap { display: inline-grid; place-items: center; height: 21px; min-width: 20px; padding: 0 5px; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 4px; background: var(--panel); color: var(--muted); font-size: 11px; }
 
 .swin {
-  position: fixed; z-index: 40; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(840px, 92vw); height: min(580px, 88vh);
-  background: var(--bg); border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--shadow); display: grid; grid-template-rows: 34px auto 1fr; overflow: hidden;
+  position: fixed; z-index: 40; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(820px, 92vw); height: min(560px, 88vh);
+  background: var(--bg); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); display: grid; grid-template-rows: 34px auto 1fr; overflow: hidden;
 }
 .swin[hidden] { display: none; }
 .swin.behind { z-index: -1; }
 .swin.behind .stitle { color: var(--muted); }
 .stitle { display: flex; align-items: center; padding-left: 12px; background: var(--chrome); border-bottom: 1px solid var(--line); }
-.stitle .t { position: absolute; left: 50%; transform: translateX(-50%); pointer-events: none; }
-.stitle .winctl button { height: 33px; }
-.sbar { display: flex; gap: 10px; align-items: center; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.stitle .t { position: absolute; left: 50%; transform: translateX(-50%); pointer-events: none; font-weight: 600; }
+.sbar { display: flex; gap: 8px; align-items: center; padding: 10px 14px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .sbar .field { flex: 1; }
-.sbar .seg { display: inline-flex; padding: 1px; border: 1px solid var(--line-strong); border-radius: 5px; flex: none; }
-.sbar .seg button { height: 24px; padding: 0 12px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); }
-.sbar .seg button:hover { color: var(--text); }
-.sbar .seg button[aria-pressed="true"] { background: var(--active); color: var(--text); }
-.sbody { display: grid; grid-template-columns: 200px 1fr; min-height: 0; }
+.sbody { display: grid; grid-template-columns: 190px 1fr; min-height: 0; }
 .sbody nav { display: flex; flex-direction: column; gap: 2px; padding: 8px; background: var(--panel); border-right: 1px solid var(--line); overflow: auto; }
 .sbody nav button:not(.tb):not(.ib) { height: 30px; padding: 0 10px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); text-align: left; flex: none; }
 .sbody nav button:not(.tb):not(.ib):hover { color: var(--text); background: var(--hover); }
-.sbody nav button[aria-current="true"] { background: var(--active); color: var(--text); }
+.sbody nav button:not(.tb):not(.ib)[aria-current="true"] { background: var(--active); color: var(--text); }
 .sbody nav .sub { padding-left: 22px !important; }
 .sbody nav .group { display: flex; align-items: center; justify-content: space-between; height: 44px; padding: 16px 4px 0 10px; color: var(--muted); font-size: 12px; }
 .sbody nav .group .ib { width: 24px; height: 24px; }
 .sbody nav .tb { text-align: left; }
+.sbody nav .tb.outline { text-align: center; }
 .scroll .group { padding: 16px 12px 4px; color: var(--muted); font-size: 12px; }
 .primary .cnt { margin-left: 6px; font-weight: 400; }
 .pop .dlist { display: flex; flex-direction: column; border-top: 1px solid var(--line); padding-top: 6px; max-height: 200px; overflow: auto; }
@@ -351,10 +370,10 @@ footer .tb { height: 20px; }
 .flags { display: flex; gap: 2px; }
 .sbody nav .spacer { flex: 1; min-height: 12px; }
 .spage { overflow: auto; padding: 8px 32px 32px; background: var(--editor); }
-.spage h3 { margin: 20px 0 8px; font-size: 15px; font-weight: 600; }
+.spage h3 { margin: 12px 0 6px; font-size: 15px; font-weight: 600; }
 .spage h4 { margin: 28px 0 4px; font-size: 14px; font-weight: 600; }
-.srow { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 44px; border-bottom: 1px solid var(--line); max-width: 680px; }
-.srow .sdesc { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; }
+.srow { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 44px; padding: 12px 0; border-bottom: 1px solid var(--line); max-width: 680px; }
+.srow .sdesc { display: block; white-space: normal; color: var(--muted); font-size: 12px; }
 .srow:has(.sdesc) { min-height: 52px; }
 .srow > label, .srow > .k { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sctl { display: flex; align-items: center; gap: 4px; }
@@ -389,7 +408,8 @@ select.field { cursor: default; }
   <symbol id="i-doc" viewBox="0 0 24 24"><path d="M5 5h14M5 10h14M5 15h9"/></symbol>
   <symbol id="i-left" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></symbol>
   <symbol id="i-right" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></symbol>
-  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 24 24"><path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></symbol>
   <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></symbol>
   <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
@@ -404,16 +424,15 @@ select.field { cursor: default; }
 </svg>
 
 <header class="titlebar">
+  <button class="ib" id="appMenu" title="Menu" aria-label="Application menu" aria-haspopup="menu" aria-expanded="false"><svg class="icon"><use href="#i-menu"/></svg></button>
   <button class="picker" id="projectPicker" aria-haspopup="menu" aria-expanded="false"></button>
-  <span class="slash">/</span>
   <button class="picker" id="targetPicker" aria-haspopup="menu" aria-expanded="false"></button>
   <span class="spacer"></span>
   <button class="primary" id="submitBtn" aria-haspopup="dialog"></button>
-  <button class="ib" id="openSettings" title="Settings  Ctrl-," aria-label="Settings" style="margin-left:6px"><svg class="icon"><use href="#i-gear"/></svg></button>
   <div class="winctl" aria-label="Window">
     <button title="Minimize" aria-label="Minimize"><svg class="icon"><use href="#i-min"/></svg></button>
     <button title="Maximize" aria-label="Maximize"><svg class="icon"><use href="#i-max"/></svg></button>
-    <button class="close" title="Close" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button>
+    <button title="Close" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button>
   </div>
 </header>
 
@@ -440,7 +459,7 @@ select.field { cursor: default; }
 
   <div class="resize" id="resizeRight" aria-hidden="true"></div>
   <aside class="panel right" id="rightPanel" aria-label="Assistant">
-    <div class="phead"><span class="ptitle">Assistant</span><span class="spacer"></span><button class="ib" id="newChat" title="New conversation" aria-label="New conversation"><svg class="icon"><use href="#i-plus"/></svg></button></div>
+    <div class="phead"><span class="ptitle">Assistant</span><span class="spacer"></span><button class="ib" id="newChat" title="New conversation" aria-label="New conversation"><svg class="icon"><use href="#i-plus"/></svg></button><button class="ib" id="closeRight" title="Close  Ctrl+R" aria-label="Close assistant panel"><svg class="icon"><use href="#i-x"/></svg></button></div>
     <div class="scroll" id="chatScroll"><div class="transcript" id="transcript"></div></div>
     <div class="input-box">
       <div class="chips" id="chips"></div>
@@ -451,13 +470,13 @@ select.field { cursor: default; }
 </main>
 
 <footer class="status" id="status">
-  <button class="ib" id="sbLeft" title="Files panel  Ctrl-B" aria-label="Toggle files panel"><svg class="icon"><use href="#i-left"/></svg></button>
+  <button class="ib" id="sbLeft" title="Files panel  Ctrl+B" aria-label="Toggle files panel"><svg class="icon"><use href="#i-left"/></svg></button>
   <span id="msg" role="status"></span>
   <span id="notices"></span>
   <span class="spacer"></span>
   <span class="flags" id="flags"></span>
-  <button class="ib" id="sbTerm" title="Terminal panel  Ctrl-`" aria-label="Toggle terminal panel"><svg class="icon"><use href="#i-term"/></svg></button>
-  <button class="ib" id="sbRight" title="Assistant panel  Ctrl-R" aria-label="Toggle assistant panel"><svg class="icon"><use href="#i-right"/></svg></button>
+  <button class="ib" id="sbTerm" title="Terminal panel  Ctrl+`" aria-label="Toggle terminal panel"><svg class="icon"><use href="#i-term"/></svg></button>
+  <button class="ib" id="sbRight" title="Assistant panel  Ctrl+R" aria-label="Toggle assistant panel"><svg class="icon"><use href="#i-right"/></svg></button>
 </footer>
 
 <div class="blocker" id="blocker" hidden role="alertdialog" aria-label="git is too old"><div class="box"><b>rever needs git 2.40 or newer</b><span class="muted">Found git 2.34.1 at /usr/bin/git. Install a newer git with your package manager, then retry.</span><button class="primary" id="retryGit">Retry</button></div></div>
@@ -500,12 +519,12 @@ const PUSHES = [
   { v: 3, when: "Dec 7" },
 ];
 const KEYS = [
-  ["Navigate", [["Next or previous line", "j / k"], ["Next or previous change", "n / p"], ["Next or previous thread", "Shift-N / Shift-P"], ["Next or previous file", "] / ["], ["Go to file", "Ctrl-P"], ["Open in editor", "Ctrl-O"]]],
-  ["Review", [["Comment", "c"], ["Suggest change", "s"], ["Ask the assistant about the selection", "Ctrl-Enter"], ["Mark viewed and go to next", "v"], ["Unified or split", "u"]]],
-  ["Comment box", [["Add to review", "Ctrl-Enter"], ["Comment now", "Ctrl-Shift-Enter"], ["Cancel", "Esc"]]],
-  ["Reply field", [["Reply now", "Enter"], ["Add the reply to your review", "Ctrl-Enter"]]],
-  ["Terminal", [["Copy", "Ctrl-Shift-C"], ["Paste", "Ctrl-Shift-V"], ["Clear", "Ctrl-L"], ["Every other key goes to the shell", ""]]],
-  ["App", [["Command palette", "Ctrl-Shift-P"], ["Refresh the review", "Ctrl-Shift-R"], ["Files panel", "Ctrl-B"], ["Focus files panel", "Ctrl-Shift-E"], ["Assistant panel", "Ctrl-R"], ["Terminal panel", "Ctrl-`"], ["Zen mode", "Ctrl-K Z"], ["New terminal", "Ctrl-Shift-`"], ["Settings", "Ctrl-,"], ["Keyboard shortcuts", "?"]]],
+  ["Navigate", [["Next or previous line", "J / K"], ["Next or previous change", "N / P"], ["Next or previous thread", "Shift+N / Shift+P"], ["Next or previous file", "] / ["], ["Go to file", "Ctrl+P"], ["Open in editor", "Ctrl+O"]]],
+  ["Review", [["Comment", "C"], ["Suggest change", "S"], ["Ask the assistant about the selection", "Ctrl+Enter"], ["Mark viewed and go to next", "V"], ["Unified or split", "U"]]],
+  ["Comment box", [["Add to review", "Ctrl+Enter"], ["Comment now", "Ctrl+Shift+Enter"], ["Cancel", "Esc"]]],
+  ["Reply field", [["Reply now", "Enter"], ["Add the reply to your review", "Ctrl+Enter"]]],
+  ["Terminal", [["Copy", "Ctrl+Shift+C"], ["Paste", "Ctrl+Shift+V"], ["Clear", "Ctrl+L"], ["Every other key goes to the shell", ""]]],
+  ["App", [["Command palette", "Ctrl+Shift+P"], ["Refresh the review", "Ctrl+Shift+R"], ["Files panel", "Ctrl+B"], ["Focus files panel", "Ctrl+Shift+E"], ["Assistant panel", "Ctrl+R"], ["Terminal panel", "Ctrl+`"], ["Zen mode", "Ctrl+K Z"], ["New terminal", "Ctrl+Shift+`"], ["Settings", "Ctrl+,"], ["Keyboard shortcuts", "?"]]],
 ];
 
 const L = (s) => s.split("\n").map((l) => (l ? [l[0], l.slice(1)] : [" ", ""]));
@@ -696,7 +715,7 @@ const S = {
   nextDraft: 3, pushes: new Set(), hideRebase: true, hideViewed: false, summary: "", verdict: "Commented", composer: null, sel: null, cursor: { file: REFRESH, hunk: 1, idx: 11 }, side: null,
   active: -1, chips: [], agent: AGENTS[0], busy: false, notices: [], load: null, exp: null, pv: null, failNext: false, offline: false, exited: false, empty: null,
   chgClosed: new Set(), sw: { scope: "user", page: "agent:claude", q: "", x: null, y: null },
-  cfg: { user: { theme: "dark", uiSize: 14, codeSize: 13, statusBar: true, shell: "", shellArgs: "", mode: "unified", ws: false, context: 3, generated: true, singleKeys: true, agent: "claude" }, project: {} },
+  cfg: { user: { theme: "system", uiFont: "", codeFont: "", uiSize: 14, codeSize: 13, statusBar: true, shell: "", shellArgs: "", mode: "unified", ws: false, context: 3, generated: true, singleKeys: true, agent: "claude" }, project: {} },
   commits: new Set(COMMITS.map((c) => c.sha)), ovCollapsed: false, token: 0,
   transcript: [
     { role: "user", text: "Summarize the changes" },
@@ -777,10 +796,15 @@ const lineNo = (fi, hi, idx) => { const r = numbered(FILES[fi].hunks[hi])[idx]; 
 let msgTimer;
 function say(text) { $("msg").textContent = text; clearTimeout(msgTimer); msgTimer = setTimeout(() => $("msg").textContent = "", 4000); }
 
+// "~/src/api" gives ["api", "~/src"]
+function splitName(name) { const i = name.lastIndexOf("/"); return i > 0 ? [name.slice(i + 1), name.slice(0, i)] : [name, ""]; }
 function renderTitle() {
   document.body.classList.toggle("first", S.empty === "first");
-  $("projectPicker").innerHTML = `<span class="label">${esc(S.empty === "first" ? "Open a project" : S.project.name)}</span>${icon("chev")}`;
-  $("targetPicker").innerHTML = `<span class="label">${esc(S.target.label)}</span>${icon("chev")}`;
+  const first = S.empty === "first";
+  $("projectPicker").innerHTML = `<span class="label">${esc(first ? "Open a project" : splitName(S.project.name)[0])}</span>`;
+  $("projectPicker").title = first ? "" : S.project.name;
+  $("targetPicker").innerHTML = `${icon("branch")}<span class="label">${esc(S.target.label)}</span>`;
+  $("targetPicker").title = S.target.label;
   const n = S.drafts.length;
   $("submitBtn").innerHTML = (isMr() ? "Submit review" : "Export review") + (n ? `<span class="cnt">${n}</span>` : "");
 }
@@ -788,8 +812,8 @@ function renderToolbar() {
   const [a, d] = stats(diffFiles().map((i) => FILES[i]));
   $("toolbar").innerHTML = `<span class="stat"><span class="add">+${a}</span> <span class="del">−${d}</span></span><span class="spacer"></span>
     <div class="seg" role="group" aria-label="Diff view">
-      <button class="tb" data-mode="unified" aria-pressed="${effMode() === "unified"}" title="Unified  u">Unified</button>
-      <button class="ib" data-mode="split" aria-pressed="${effMode() === "split"}" title="${S.mode === "split" && effMode() === "unified" ? "Split needs a wider pane" : "Split  u"}" >Split</button>
+      <button data-mode="unified" aria-pressed="${effMode() === "unified"}" title="Unified  U">Unified</button>
+      <button data-mode="split" aria-pressed="${effMode() === "split"}" title="${S.mode === "split" && effMode() === "unified" ? "Split needs a wider pane" : "Split  U"}">Split</button>
     </div>`;
   $("toolbar").querySelectorAll("[data-mode]").forEach((b) => b.onclick = () => setMode(b.dataset.mode, true));
 }
@@ -815,7 +839,7 @@ function treeNodes() {
   return out;
 }
 function renderExplorer() {
-  if (S.exp) { $("leftBody").innerHTML = S.exp === "failed" ? `<div class="lempty"><div class="box"><span>Couldn't list the files</span><span class="mono">git ls-tree: fatal: not a tree object</span></div></div>` : ""; return; }
+  if (S.exp) { $("leftBody").innerHTML = S.exp === "failed" ? `<div class="lempty"><div class="box failed"><span>Couldn't list the files</span><span class="mono">git ls-tree: fatal: not a tree object</span></div></div>` : ""; return; }
   const changed = new Map(FILES.map((f, i) => [f.path, i]));
   const dirs = new Set();
   REPO.forEach((p) => p.split("/").slice(0, -1).forEach((_, i, a) => dirs.add(a.slice(0, i + 1).join("/"))));
@@ -835,7 +859,7 @@ function renderExplorer() {
     const path = el.dataset.path, fi = changed.get(path);
     el.onclick = () => fi != null && diffFiles().includes(fi) ? (S.preview = null, jump(fi)) : openPreview(path);
     el.oncontextmenu = (e) => menu(e, [
-      ["Open in editor", "Ctrl-O", () => say(`Opening ${path}`)],
+      ["Open in editor", "Ctrl+O", () => say(`Opening ${path}`)],
       ["Copy path", "", () => { navigator.clipboard?.writeText(path).catch(() => {}); say("Path copied"); }],
     ]);
   });
@@ -850,7 +874,7 @@ function renderPreview() {
   const failed = S.pv === "failed", note = { binary: "Binary file", large: "File too large to show", failed: `Couldn't read ${name}` }[S.pv];
   const text = S.pv ? "" : SOURCES[path] ?? (fi >= 0 ? FILES[fi].hunks.flatMap((h) => h.lines.filter(([k]) => k !== "-").map(([, t]) => t)).join("\n") : "");
   $("diff").innerHTML = `<div class="preview-head"><span class="fname">${esc(name)}</span><span class="dir faint">${esc(parts.join("/"))}</span><span class="spacer"></span><button class="ib" id="closePreview" title="Close  Esc" aria-label="Close file">${icon("x")}</button></div>` +
-    (note ? `<div class="empty"><div class="box"><span>${esc(note)}</span>${failed ? `<span class="mono">git show: fatal: path '${esc(path)}' exists on disk, but not in 'HEAD'</span>` : ""}</div></div>` : S.pv === "loading" ? "" : text.split("\n").map((t, i) => `<div class="row plain"><span class="ln">${i + 1}</span><span class="code">${code(t, lang)}</span></div>`).join(""));
+    (note ? `<div class="empty"><div class="box ${failed ? "failed" : ""}"><span>${esc(note)}</span>${failed ? `<span class="mono">git show: fatal: path '${esc(path)}' exists on disk, but not in 'HEAD'</span>` : ""}</div></div>` : S.pv === "loading" ? "" : text.split("\n").map((t, i) => `<div class="row plain"><span class="ln">${i + 1}</span><span class="code">${code(t, lang)}</span></div>`).join(""));
   $("closePreview").onclick = closePreview;
 }
 function renderLeft() {
@@ -901,8 +925,8 @@ function renderLeft() {
     const fi = +el.dataset.file;
     el.onclick = () => jump(fi);
     if (fi >= 0) el.oncontextmenu = (e) => menu(e, [
-      [S.viewed.has(fi) ? "Mark as not viewed" : "Mark as viewed", "v", () => setViewed(fi, !S.viewed.has(fi))],
-      ["Open in editor", "Ctrl-O", () => say(`Opening ${FILES[fi].path}`)],
+      [S.viewed.has(fi) ? "Mark as not viewed" : "Mark as viewed", "V", () => setViewed(fi, !S.viewed.has(fi))],
+      ["Open in editor", "Ctrl+O", () => say(`Opening ${FILES[fi].path}`)],
       ["Copy path", "", () => { navigator.clipboard?.writeText(FILES[fi].path).catch(() => {}); say("Path copied"); }],
       null,
       [S.tree ? "Show as list" : "Show as tree", "", () => { S.tree = !S.tree; renderLeft(); }],
@@ -917,7 +941,7 @@ function rowCls(fi, hi, idxs) {
 }
 function msgHtml(m, where, i, busy) {
   const k = `${where}:${i}`;
-  if (m.editing) return `<div class="m"><b>You</b><textarea data-mtext="${k}" aria-label="Edit comment">${esc(m.body)}</textarea><div class="row-btns"><button class="primary" data-msave="${k}" title="Ctrl-Enter">Save</button><button class="tb" data-mcancel="${k}" title="Esc">Cancel</button></div></div>`;
+  if (m.editing) return `<div class="m"><b>You</b><textarea data-mtext="${k}" aria-label="Edit comment">${esc(m.body)}</textarea><div class="row-btns"><button class="primary" data-msave="${k}" title="Ctrl+Enter">Save</button><button class="tb" data-mcancel="${k}" title="Esc">Cancel</button></div></div>`;
   const mine = m.who === "You" && !m.saving && !busy;
   return `<div class="m">${mine ? `<div class="mh"><b>You</b><span class="spacer"></span><button class="tb" data-medit="${k}">Edit</button><button class="tb" data-mdel="${k}">Delete</button></div>` : `<b>${esc(m.who)}</b>`}${m.saving ? `<span class="faint">${m.saving}</span>` : esc(m.body)}</div>`;
 }
@@ -926,7 +950,7 @@ function threadHtml(t) {
   const r = S.resolved.has(t.id), pend = S.drafts.filter((d) => d.thread === t.id);
   return `<div class="block ${r ? "resolved" : ""}" data-thread="${t.id}">${t.msgs.map((m, i) => msgHtml(m, t.id, i, t.posting && i === t.msgs.length - 1)).join("")}
     ${pend.map((d) => `<div class="pend"><div class="dh"><b>You</b><span class="pending">Pending</span><span class="spacer"></span><button class="tb" data-del="${d.id}">Delete</button></div><div class="m">${esc(d.body)}</div></div>`).join("")}
-    <div class="acts">${t.posting ? `<span class="faint">Posting…</span>` : r ? "" : `<input class="reply" placeholder="Reply" data-reply="${t.id}" value="${esc(t.replyText || "")}" aria-label="Reply" title="Enter replies now, Ctrl-Enter adds the reply to your review">`}<span class="spacer"></span>${t.posting ? "" : `<button class="tb" data-resolve="${t.id}">${r ? "Unresolve" : "Resolve"}</button>`}</div></div>`;
+    <div class="acts">${t.posting ? `<span class="faint">Posting…</span>` : r ? "" : `<input class="reply" placeholder="Reply" data-reply="${t.id}" value="${esc(t.replyText || "")}" aria-label="Reply" title="Enter replies now, Ctrl+Enter adds the reply to your review">`}<span class="spacer"></span>${t.posting ? "" : `<button class="tb" data-resolve="${t.id}">${r ? "Unresolve" : "Resolve"}</button>`}</div></div>`;
 }
 function draftHtml(d) {
   return `<div class="block draft" data-draft="${d.id}"><div class="dh"><b>You</b><span class="pending">Pending</span><span class="spacer"></span><button class="tb" data-edit="${d.id}">Edit</button><button class="tb" data-del="${d.id}">Delete</button></div>
@@ -934,7 +958,7 @@ function draftHtml(d) {
 }
 function composerHtml() {
   return `<div class="block draft"><div class="cbody"><textarea id="composer" aria-label="Comment">${esc(S.composer.body || "")}</textarea></div>
-    <div class="acts"><button class="primary" id="saveDraft" title="Ctrl-Enter">${isMr() ? "Add to review" : "Comment"}</button>${isMr() ? `<button class="tb" id="postNow" title="Ctrl-Shift-Enter">Comment now</button>` : ""}<button class="tb" id="cancelDraft" title="Esc">Cancel</button></div></div>`;
+    <div class="acts"><button class="primary" id="saveDraft" title="Ctrl+Enter">${isMr() ? "Add to review" : "Comment"}</button>${isMr() ? `<button class="tb" id="postNow" title="Ctrl+Shift+Enter">Comment now</button>` : ""}<button class="tb" id="cancelDraft" title="Esc">Cancel</button></div></div>`;
 }
 function fileBlocks(fi) {
   let html = threadsOf(fi).filter((t) => t.hunk == null).map(threadHtml).join("") + draftsOf(fi).filter((d) => d.hunk == null).map(draftHtml).join("");
@@ -954,7 +978,7 @@ function overview() {
     <div class="fhead" data-ov="1" tabindex="0"><span class="chev">${icon("chev")}</span><span class="fname">Overview</span></div>
     <div class="fbody"><div class="ov"><h2>${esc(O.title)}${O.state ? `<span class="state">${O.state}</span>` : ""}</h2><div class="by">${esc(O.author)}</div><div class="desc">${O.desc}</div>
       <div class="block">${O.thread.map((m, i) => msgHtml(m, "ov", i)).join("")}
-      <div class="acts"><input class="reply" placeholder="Comment" id="ovReply" aria-label="Comment on the merge request" title="Enter comments now, Ctrl-Enter adds the comment to your review"></div></div>
+      <div class="acts"><input class="reply" placeholder="Comment" id="ovReply" aria-label="Comment on the merge request" title="Enter comments now, Ctrl+Enter adds the comment to your review"></div></div>
       ${O.outdated.length ? `<h3>Outdated threads</h3>` + O.outdated.map((t) => `<div class="block"><div class="dh"><span class="loc">${esc(t.loc)}</span></div>${t.msgs.map((m) => `<div class="m"><b>${esc(m.who)}</b>${esc(m.body)}</div>`).join("")}</div>`).join("") : ""}</div></div></div>`;
 }
 
@@ -964,7 +988,7 @@ function renderDiff() {
   if (S.preview) return renderPreview();
   if (none) return emptyState();
   if (S.load) {
-    $("diff").innerHTML = S.load === "failed" ? `<div class="empty"><div class="box"><span>Couldn't load ${esc(S.target.label.split(" ")[0])}</span><span class="mono">${esc(host())}: 502 Bad Gateway</span><button class="tb" id="retryLoad">Retry</button></div></div>` : "";
+    $("diff").innerHTML = S.load === "failed" ? `<div class="empty"><div class="box failed"><span>Couldn't load ${esc(S.target.label.split(" ")[0])}</span><span class="mono">${esc(host())}: 502 Bad Gateway</span><button class="tb outline" id="retryLoad">Retry</button></div></div>` : "";
     if ($("retryLoad")) $("retryLoad").onclick = loadReview;
     return;
   }
@@ -976,7 +1000,7 @@ function renderDiff() {
     html += `<div class="file ${isCollapsed(fi) ? "collapsed" : ""}" id="file-${fi}" data-file="${fi}">
       <div class="fhead${S.cursor?.file === fi && (S.cursor.idx < 0 || isCollapsed(fi)) ? " cursor" : ""}" data-toggle="${fi}" tabindex="0"><span class="chev">${icon("chev")}</span>
         <span class="fname">${esc(name)}</span><span class="dir">${esc(dir)}${f.old ? ` ← ${esc(f.old)}` : ""}</span><span class="spacer"></span>
-        <button class="ib vw" data-viewed="${fi}" aria-pressed="${v}" title="${v ? "Viewed" : "Mark as viewed"}  v" aria-label="Viewed">${icon(v ? "check" : "eye")}</button>
+        <button class="ib vw" data-viewed="${fi}" aria-pressed="${v}" title="${v ? "Viewed" : "Mark as viewed"}  V" aria-label="Viewed">${icon(v ? "check" : "eye")}</button>
       </div><div class="fbody">${fileBlocks(fi)}`;
     if (f.kind) html += `<div class="kind-row"><span>${f.kind}</span><span class="sha">${esc(f.from)}</span><span>→</span><span class="sha">${esc(f.to)}</span></div>`;
     else f.hunks.forEach((h, hi) => {
@@ -992,7 +1016,7 @@ function renderDiff() {
       });
       if (mode === "unified") rows.forEach((r) => {
         const cls = r.k === "+" ? "u-add" : r.k === "-" ? "u-del" : "";
-        html += `<div class="row ${cls}${rowCls(fi, hi, [r.idx])}" data-f="${fi}" data-h="${hi}" data-i="${r.idx}"><button class="addc" title="Comment  c" aria-label="Comment">${icon("plus")}</button><span class="ln" data-pick="${r.idx}">${r.o ?? ""}</span><span class="ln" data-pick="${r.idx}">${r.n ?? ""}</span><span class="sign">${r.k === "-" ? "−" : r.k === "+" ? "+" : ""}</span><span class="code">${codeCut(fi, hi, r, f.lang, r.w)}</span></div>`;
+        html += `<div class="row ${cls}${rowCls(fi, hi, [r.idx])}" data-f="${fi}" data-h="${hi}" data-i="${r.idx}"><button class="addc" title="Comment  C" aria-label="Comment">${icon("plus")}</button><span class="ln" data-pick="${r.idx}">${r.o ?? ""}</span><span class="ln" data-pick="${r.idx}">${r.n ?? ""}</span><span class="sign">${r.k === "-" ? "−" : r.k === "+" ? "+" : ""}</span><span class="code">${codeCut(fi, hi, r, f.lang, r.w)}</span></div>`;
         html += blocksAfter(fi, hi, [r.idx]);
       });
       else {
@@ -1011,7 +1035,7 @@ function renderDiff() {
             const bg = ctx ? "" : left ? "d-bg" : "a-bg";
             return `<span class="ln ${bg} ${left ? "" : "mid"}" data-pick="${x.idx}">${left ? x.o : x.n}</span><span class="sign ${bg}">${ctx ? "" : left ? "−" : "+"}</span><span class="code ${bg}">${codeCut(fi, hi, x, f.lang, ctx ? null : x.w)}</span>`;
           };
-          html += `<div class="row split${rowCls(fi, hi, idxs)}" data-f="${fi}" data-h="${hi}" data-i="${(r || l).idx}"><button class="addc" title="Comment  c" aria-label="Comment">${icon("plus")}</button>${side(l, true)}${side(r, false)}</div>`;
+          html += `<div class="row split${rowCls(fi, hi, idxs)}" data-f="${fi}" data-h="${hi}" data-i="${(r || l).idx}"><button class="addc" title="Comment  C" aria-label="Comment">${icon("plus")}</button>${side(l, true)}${side(r, false)}</div>`;
           const lb = l && l.k === "-" ? blocksAfter(fi, hi, [l.idx]) : "", rb = r ? blocksAfter(fi, hi, [r.idx]) : "";
           if (lb) html += `<div class="sblock">${lb}</div>`;
           if (rb) html += `<div class="sblock r">${rb}</div>`;
@@ -1025,12 +1049,20 @@ function renderDiff() {
   wireDiff();
 }
 
+const OPEN_COMMANDS = [["Open folder…", "", openFolder], ["Add ssh remote…", "", () => openSettings({ scope: "user", page: "remotes" })]];
+const APP_COMMANDS = [["Command palette", "Ctrl+Shift+P", () => openPalette("actions")], ["Settings", "Ctrl+,", () => openSettings()], ["Keyboard shortcuts", "?", () => openPalette("keys")]];
+function startScreen() {
+  const all = [...OPEN_COMMANDS, ...APP_COMMANDS];
+  const row = (c) => `<button class="qrow" data-start="${all.indexOf(c)}"><span>${c[0]}</span>${c[1] ? `<span class="keys">${c[1].split("+").map((k) => `<span class="keycap">${k}</span>`).join("")}</span>` : ""}</button>`;
+  $("diff").innerHTML = `<div class="start"><div><h2>Open a project</h2>${OPEN_COMMANDS.map(row).join("")}</div><div>${APP_COMMANDS.map(row).join("")}</div></div>`;
+  $("diff").querySelectorAll("[data-start]").forEach((b) => b.onclick = all[+b.dataset.start][2]);
+}
 function emptyState() {
-  const [text, acts] = S.empty === "first" ? ["Open a project", [["Open folder…", openFolder], ["Add ssh remote…", () => openSettings({ scope: "user", page: "remotes" })]]]
-    : S.empty === "clean" && S.ws ? ["No changes with whitespace hidden", []]
+  if (S.empty === "first") return startScreen();
+  const [text, acts] = S.empty === "clean" && S.ws ? ["No changes with whitespace hidden", []]
     : S.empty === "clean" ? ["No uncommitted changes", [["Pick a branch", () => $("targetPicker").click()]]]
     : ["No changed files", []];
-  $("diff").innerHTML = `<div class="empty"><div class="box"><span>${text}</span>${acts.map((a, i) => `<button class="tb" data-empty="${i}">${a[0]}</button>`).join("")}</div></div>`;
+  $("diff").innerHTML = `<div class="empty"><div class="box"><span>${text}</span>${acts.map((a, i) => `<button class="tb outline" data-empty="${i}">${a[0]}</button>`).join("")}</div></div>`;
   $("diff").querySelectorAll("[data-empty]").forEach((b) => b.onclick = acts[+b.dataset.empty][1]);
 }
 function useProject(id) { S.project = PROJECTS.find((p) => p.id === id); PROJECTS.sort((a, b) => (b === S.project) - (a === S.project)); }
@@ -1075,9 +1107,9 @@ function wireDiff() {
     h.onkeydown = (e) => e.key === "Enter" && toggleFile(+h.dataset.toggle);
     h.oncontextmenu = (e) => { const fi = +h.dataset.toggle; menu(e, [
       ["Comment on file", "", () => openComposer(fi, null, null, null)],
-      [S.viewed.has(fi) ? "Mark as not viewed" : "Mark as viewed", "v", () => setViewed(fi, !S.viewed.has(fi))],
+      [S.viewed.has(fi) ? "Mark as not viewed" : "Mark as viewed", "V", () => setViewed(fi, !S.viewed.has(fi))],
       null,
-      ["Open in editor", "Ctrl-O", () => say(`Opening ${FILES[fi].path}`)],
+      ["Open in editor", "Ctrl+O", () => say(`Opening ${FILES[fi].path}`)],
       ["Copy path", "", () => { navigator.clipboard?.writeText(FILES[fi].path).catch(() => {}); say("Path copied"); }],
     ]); };
   });
@@ -1105,12 +1137,12 @@ function wireDiff() {
       const inSel = S.sel && S.sel.file === fi && S.sel.hunk === hi && idx >= S.sel.a && idx <= S.sel.b;
       const r = inSel ? S.sel : { file: fi, hunk: hi, a: idx, b: idx };
       menu(e, [
-        ["Comment", "c", () => openComposer(fi, hi, r.a, r.b)],
-        ["Suggest change", "s", () => { openComposer(fi, hi, r.a, r.b); suggest(); }],
-        ["Ask assistant", "Ctrl-Enter", () => askAbout(fi, hi, r.a, r.b)],
+        ["Comment", "C", () => openComposer(fi, hi, r.a, r.b)],
+        ["Suggest change", "S", () => { openComposer(fi, hi, r.a, r.b); suggest(); }],
+        ["Ask assistant", "Ctrl+Enter", () => askAbout(fi, hi, r.a, r.b)],
         null,
-        ["Copy", "Ctrl-C", () => say("Copied")],
-        ["Open in editor", "Ctrl-O", () => say(`Opening ${FILES[fi].path}:${lineNo(fi, hi, r.a)}`)],
+        ["Copy", "Ctrl+C", () => say("Copied")],
+        ["Open in editor", "Ctrl+O", () => say(`Opening ${FILES[fi].path}:${lineNo(fi, hi, r.a)}`)],
         null,
         [S.ws ? "Show whitespace changes" : "Hide whitespace changes", "", () => setWs(!S.ws)],
       ]);
@@ -1187,7 +1219,7 @@ function renderNotices() {
 }
 function loadReview() {
   S.load = "loading"; renderDiff();
-  notify({ key: "load", spin: true, text: `Loading ${S.target.label.split(" ")[0]}` });
+  notify({ key: "load", spin: true, text: `Loading ${S.target.label.split(" ")[0]}…` });
   setTimeout(() => { S.load = null; clearNotice("load"); renderToolbar(); renderDiff(); }, 1500);
 }
 function headMoves() {
@@ -1403,13 +1435,14 @@ function curTerm() { return TERMS.find((t) => t.id === S.termActive) || TERMS[0]
 function renderTerm() {
   if (!TERMS.some((t) => t.id === S.termActive)) S.termActive = TERMS[0]?.id;
   $("termTabs").innerHTML = TERMS.map((t) => `<div class="ttab" role="tab" data-term="${t.id}" aria-selected="${t.id === S.termActive}" title="${esc(t.cwd)}"><span class="t">${esc(t.title)}</span><button class="ib" data-termx="${t.id}" title="Close" aria-label="Close ${esc(t.title)}">${icon("x")}</button></div>`).join("")
-    + `<button class="ib" id="newTerm" title="New terminal  Ctrl-Shift-\`" aria-label="New terminal">${icon("plus")}</button>`;
+    + `<button class="ib" id="newTerm" title="New terminal  Ctrl+Shift+\`" aria-label="New terminal">${icon("plus")}</button><span class="spacer"></span><button class="ib" id="closeTermPanel" title="Close  Ctrl+\`" aria-label="Close terminal panel">${icon("x")}</button>`;
   const t = curTerm(), sc = $("termScreen");
   sc.innerHTML = t ? [...t.lines, promptHtml(t) + esc(t.input) + `<span class="cur"></span>`].join("\n") : "";
   sc.scrollTop = sc.scrollHeight;
   $("termTabs").querySelectorAll("[data-term]").forEach((el) => el.onmousedown = (e) => { if (e.button === 1) { e.preventDefault(); closeTerm(+el.dataset.term); } else if (!e.target.closest("[data-termx]")) { S.termActive = +el.dataset.term; renderTerm(); setTimeout(() => sc.focus()); } });
   $("termTabs").querySelectorAll("[data-termx]").forEach((b) => b.onclick = () => closeTerm(+b.dataset.termx));
   $("newTerm").onclick = newTerm;
+  $("closeTermPanel").onclick = () => togglePanel("term");
 }
 function newTerm() {
   const t = { id: nextTerm++, title: (S.project.kind === "ssh" ? "devbox " : "") + termCwd(), cwd: termCwd(), host: termHost(), input: "", lines: [] };
@@ -1456,7 +1489,7 @@ $("termScreen").onkeydown = (e) => {
 };
 
 let pop = null;
-function closePop() { pop?.remove(); pop = null; document.querySelectorAll('[aria-expanded="true"]').forEach((b) => b.setAttribute("aria-expanded", "false")); }
+function closePop() { if (pop && S.sideBack) { S.sideBack = false; S.side = null; drawSide(); } pop?.remove(); pop = null; document.querySelectorAll('[aria-expanded="true"]').forEach((b) => b.setAttribute("aria-expanded", "false")); }
 function place(el, x, y, alignRight) {
   document.body.appendChild(el);
   const w = el.offsetWidth, h = el.offsetHeight;
@@ -1480,8 +1513,10 @@ function menu(e, items) {
 }
 function filterList(p) {
   const f = p.querySelector("input.filter"); if (!f) return;
+  p.insertAdjacentHTML("beforeend", `<div class="left-empty" hidden>No matches</div>`);
   f.oninput = () => {
-    p.querySelectorAll(".opt").forEach((o) => o.hidden = !o.textContent.toLowerCase().includes(f.value.toLowerCase()));
+    p.querySelectorAll(".opt").forEach((o) => o.hidden = !(o.dataset.find ?? o.textContent).toLowerCase().includes(f.value.toLowerCase()));
+    p.querySelector(".left-empty").hidden = !!p.querySelector(".opt:not([hidden])");
     p.querySelectorAll(".group").forEach((g) => { let n = g.nextElementSibling, any = false; for (; n && !n.matches(".group"); n = n.nextElementSibling) any ||= !n.hidden; g.hidden = !any; });
   };
   f.onkeydown = (e) => { if (e.key === "Enter") [...p.querySelectorAll(".opt")].find((o) => !o.hidden)?.click(); };
@@ -1489,7 +1524,7 @@ function filterList(p) {
 document.addEventListener("mousedown", (e) => { if (pop && !pop.contains(e.target) && !e.target.closest('[aria-expanded="true"]')) closePop(); });
 
 $("projectPicker").onclick = (e) => popup(e.currentTarget,
-  `<input class="filter" aria-label="Find project">` + PROJECTS.map((p) => `<button class="opt ${p === S.project ? "current" : ""}" data-p="${p.id}"><span class="title">${esc(p.name)}</span><span class="k">${esc(p.host)}</span></button>`).join("") +
+  `<input class="filter" aria-label="Find project">` + PROJECTS.map((p) => { const [name, folder] = splitName(p.name); return `<button class="opt ${p === S.project ? "current" : ""}" data-p="${p.id}" data-find="${esc(folder + "/" + name)}"><span class="title">${esc(name)}</span><span class="folder">${esc(folder)}</span></button>`; }).join("") +
   `<hr><button class="opt" data-add="folder"><span class="title">Open folder…</span></button><button class="opt" data-add="ssh"><span class="title">Add ssh remote…</span></button>`,
   (p) => {
     filterList(p);
@@ -1597,14 +1632,14 @@ $("submitBtn").onclick = (e) => {
 };
 
 const ACTIONS = () => [
-  ["Toggle files panel", "Ctrl-B", () => togglePanel("left")],
-  ["Focus files panel", "Ctrl-Shift-E", focusSide],
-  ["Toggle assistant panel", "Ctrl-R", () => togglePanel("right")],
+  ["Toggle files panel", "Ctrl+B", () => togglePanel("left")],
+  ["Focus files panel", "Ctrl+Shift+E", focusSide],
+  ["Toggle assistant panel", "Ctrl+R", () => togglePanel("right")],
   ["Toggle status bar", "", () => { S.status = !S.status; applyPanels(); }],
-  ["Toggle terminal panel", "Ctrl-`", showTerm],
-  ["New terminal", "Ctrl-Shift-`", newTerm],
-  ["Toggle zen mode", "Ctrl-K Z", toggleZen],
-  [effMode() === "split" ? "Unified diff" : "Split diff", "u", () => setMode(effMode() === "split" ? "unified" : "split", true)],
+  ["Toggle terminal panel", "Ctrl+`", showTerm],
+  ["New terminal", "Ctrl+Shift+`", newTerm],
+  ["Toggle zen mode", "Ctrl+K Z", toggleZen],
+  [effMode() === "split" ? "Unified diff" : "Split diff", "U", () => setMode(effMode() === "split" ? "unified" : "split", true)],
   [sinceOnly() ? "Show all changes" : "Show changes since last review", "", () => sinceOnly() ? selectAll() : selectSince()],
   [S.ws ? "Show whitespace changes" : "Hide whitespace changes", "", () => setWs(!S.ws)],
   [S.hideViewed ? "Show viewed files" : "Hide viewed files", "", () => setHideViewed(!S.hideViewed)],
@@ -1612,17 +1647,17 @@ const ACTIONS = () => [
   ["Keyboard shortcuts", "?", () => setTimeout(() => openPalette("keys"))],
   ["Collapse all files", "", () => { diffFiles().forEach((i) => S.collapsed.add(i)); renderDiff(); }],
   ["Expand all files", "", () => { S.collapsed.clear(); renderDiff(); }],
-  ["Mark viewed and go to next", "v", viewAndNext],
+  ["Mark viewed and go to next", "V", viewAndNext],
   ["Show files as tree or list", "", () => { S.tree = !S.tree; renderLeft(); }],
   ["New assistant conversation", "", newChat],
-  ["Refresh the review", "Ctrl-Shift-R", refreshReview],
+  ["Refresh the review", "Ctrl+Shift+R", refreshReview],
   ["Open log", "", () => say("Opened ~/.local/state/rever/rever.2026-12-07.log")],
   [isMr() ? "Submit review" : "Export review", "", () => $("submitBtn").click()],
-  ...(S.empty === "first" ? [] : [["Go to file", "Ctrl-P", () => setTimeout(() => openPalette("files"))], ["Switch review…", "", () => setTimeout(() => $("targetPicker").click())]]),
-  ["Switch project…", "", () => setTimeout(() => $("projectPicker").click())],
+  ...(S.empty === "first" ? [] : [["Go to file", "Ctrl+P", () => setTimeout(() => openPalette("files"))], ["Switch review", "", () => setTimeout(() => $("targetPicker").click())]]),
+  ["Switch project", "", () => setTimeout(() => $("projectPicker").click())],
   ["Open folder…", "", openFolder],
-  ["Toggle theme", "", () => setTheme(S.theme === "dark" ? "light" : "dark")],
-  ["Open settings", "Ctrl-,", () => openSettings()],
+  ["Toggle theme", "", () => { S.cfg.user.theme = S.theme === "dark" ? "light" : "dark"; setTheme(S.cfg.user.theme); }],
+  ["Settings", "Ctrl+,", () => openSettings()],
   ["Mockup: head moves", "", headMoves],
   ["Mockup: history rewritten", "", () => notify({ key: "rewrite", text: "History was rewritten, showing the full diff", tip: "Your last reviewed head is no longer in the branch", act: () => clearNotice("rewrite") })],
   [S.offline ? "Mockup: go online" : "Mockup: go offline", "", toggleOffline],
@@ -1689,8 +1724,10 @@ $("palIn").onkeydown = (e) => {
 document.addEventListener("mousedown", (e) => { if (!$("palette").hidden && !$("palette").contains(e.target)) $("palette").hidden = true; });
 
 const SETTINGS = [
-  ["appearance", "theme", "Theme", "select", [["dark", "Dark"], ["light", "Light"]], "user"],
+  ["appearance", "theme", "Theme", "select", [["system", "System"], ["dark", "Dark"], ["light", "Light"]], "user"],
+  ["appearance", "uiFont", "UI font", "select", [["", "System"], ["Adwaita Sans", "Adwaita Sans"], ["Cantarell", "Cantarell"], ["Inter", "Inter"]], "user"],
   ["appearance", "uiSize", "UI font size", "number", null, "user"],
+  ["appearance", "codeFont", "Code font", "select", [["", "System"], ["Cascadia Code", "Cascadia Code"], ["DejaVu Sans Mono", "DejaVu Sans Mono"], ["JetBrains Mono", "JetBrains Mono"]], "user"],
   ["appearance", "codeSize", "Code font size", "number", null, "user"],
   ["appearance", "statusBar", "Status bar", "bool", null, "user"],
   ["diff", "mode", "Diff view", "select", [["unified", "Unified"], ["split", "Split"]]],
@@ -1703,7 +1740,9 @@ const SETTINGS = [
   ["terminal", "shellArgs", "Arguments", "text", null, "user"],
 ];
 const DESC = {
-  theme: "Dark or light colors for the whole app.",
+  theme: "Follows the system appearance, or stays dark or light.",
+  uiFont: "Font for menus, tabs and panels. System uses the system font.",
+  codeFont: "Font for the diff and the file view. System uses the system monospace font.",
   uiSize: "Text size for menus, tabs and panels.",
   codeSize: "Text size for code in the diff and the file view.",
   statusBar: "Shows the bar at the bottom of the window.",
@@ -1711,7 +1750,7 @@ const DESC = {
   ws: "Leaves out changes that only touch whitespace.",
   context: "Unchanged lines shown around each change.",
   generated: "Files marked generated in .gitattributes start collapsed.",
-  singleKeys: "Single keys such as v, u and ? run commands.",
+  singleKeys: "Single keys such as V, U and ? run commands.",
   agent: "The agent that new conversations start with.",
   shell: "The program that new terminals run.",
   shellArgs: "Passed to the shell when a terminal starts.",
@@ -1721,7 +1760,11 @@ const own = () => (S.cfg.project[S.project.id] ||= {});
 const eff = (k) => own()[k] ?? S.cfg.user[k];
 function applySetting(k) {
   const v = eff(k), root = document.documentElement.style;
-  if (k === "theme") setTheme(v);
+  if (k === "theme") setTheme(v === "system" ? (systemDark.matches ? "dark" : "light") : v);
+  else if (k === "uiFont" || k === "codeFont") {
+    const name = k === "uiFont" ? "--ui" : "--mono";
+    v ? root.setProperty(name, `"${v}", ${k === "uiFont" ? "sans-serif" : "monospace"}`) : root.removeProperty(name);
+  }
   else if (k === "uiSize") root.setProperty("--ui-size", v + "px");
   else if (k === "codeSize") { root.setProperty("--code-size", v + "px"); root.setProperty("--row", Math.round(v * 1.54) + "px"); }
   else if (k === "statusBar") { S.status = v; applyPanels(); }
@@ -1740,6 +1783,8 @@ function openSettings(o = {}) {
 }
 function closeSettings() { $("swin").hidden = true; }
 function setTheme(t) { S.theme = t; document.documentElement.dataset.theme = t; }
+const systemDark = matchMedia("(prefers-color-scheme: dark)");
+systemDark.onchange = () => eff("theme") === "system" && applySetting("theme");
 let SELS = [];
 function ctl(id, type, v, opts, attrs) {
   if (type === "bool") return `<input type="checkbox" id="${id}" ${attrs} ${v ? "checked" : ""}>`;
@@ -1796,7 +1841,7 @@ function renderSettings() {
     + (user ? `<div class="group">Agents<button class="ib" data-newagent title="Add agent" aria-label="Add agent">${icon("plus")}</button></div>${AGENTS.map((a) => navBtn("agent:" + a.id, a.name, "sub")).join("")}` : "");
   w.innerHTML = `<div class="stitle" data-drag><span class="t">Settings</span><span class="spacer"></span><div class="winctl"><button title="Minimize" aria-label="Minimize">${icon("min")}</button><button title="Maximize" aria-label="Maximize">${icon("max")}</button><button class="close" data-close title="Close" aria-label="Close">${icon("x")}</button></div></div>
     <div class="sbar"><span class="seg">${[["user", "User"], ["project", S.project.name]].map(([k, l]) => `<button aria-pressed="${sw.scope === k}" data-scope="${k}">${esc(l)}</button>`).join("")}</span><input class="field" data-sq placeholder="Search settings" aria-label="Search settings" value="${esc(sw.q)}"></div>
-    <div class="sbody"><nav>${nav}<span class="spacer"></span><button class="tb" data-json>Edit in settings.toml</button></nav><div class="spage">${body}</div></div>`;
+    <div class="sbody"><nav>${nav}<span class="spacer"></span><button class="tb outline" data-json>Edit in settings.toml</button></nav><div class="spage">${body}</div></div>`;
   if (sw.x !== null) Object.assign(w.style, { left: sw.x + "px", top: sw.y + "px", transform: "none" });
   wireSettings(w);
 }
@@ -1857,7 +1902,12 @@ function wireSettings(w) {
     w.querySelector("#addForm").onsubmit = (e) => { e.preventDefault(); const f = e.target; list.push(sw.page === "accounts" ? { kind: f[0].value, url: f[1].value } : { host: f[0].value, path: f[1].value }); renderSettings(); };
   }
 }
-$("openSettings").onclick = () => openSettings();
+$("appMenu").onclick = (e) => {
+  const button = e.currentTarget, r = button.getBoundingClientRect();
+  menu({ preventDefault() {}, clientX: r.left, clientY: r.bottom + 4 }, [OPEN_COMMANDS[0], null, ...APP_COMMANDS, null, ["Quit", "", () => say("rever closes")]]);
+  button.setAttribute("aria-expanded", "true");
+  pop.querySelector("button").focus();
+};
 document.addEventListener("mousedown", (e) => {
   const w = $("swin"); if (w.hidden || e.target.closest(".pop")) return;
   w.classList.toggle("behind", !w.contains(e.target));
@@ -1882,7 +1932,13 @@ function focusSide() {
 }
 function moveSide(dir) { const n = sideRows().length; if (n) { S.side = (S.side + dir + n) % n; drawSide(); } }
 new MutationObserver(drawSide).observe($("leftBody"), { childList: true });
-document.addEventListener("mousedown", (e) => { const i = sideRows().indexOf(e.target.closest(".node, .commit")); S.side = i < 0 ? null : i; drawSide(); });
+document.addEventListener("mousedown", (e) => {
+  const row = e.target.closest(".node, .commit");
+  if (e.button === 2 && row?.matches("[data-dir], [data-cdir], [data-file='-1']")) return;
+  // a right click from the diff gives the mark back when its menu closes
+  S.sideBack = e.button === 2 && S.side == null && !!row?.matches(".node");
+  const i = sideRows().indexOf(row); S.side = i < 0 ? null : i; drawSide();
+});
 const cursorRange = () => S.sel || (S.cursor?.idx >= 0 && { file: S.cursor.file, hunk: S.cursor.hunk, a: S.cursor.idx, b: S.cursor.idx });
 function openEditor() {
   if (!S.cursor) return;
@@ -1937,7 +1993,7 @@ document.addEventListener("contextmenu", (e) => { if (!e.target.closest("input, 
 document.querySelectorAll("[data-tab]").forEach((b) => b.onclick = () => { S.tab = b.dataset.tab; S.exp = null; renderLeft(); });
 $("sbLeft").onclick = () => togglePanel("left");
 $("newChat").onclick = newChat;
-$("sbRight").onclick = () => togglePanel("right");
+$("sbRight").onclick = $("closeRight").onclick = () => togglePanel("right");
 $("sbTerm").onclick = showTerm;
 $("retryGit").onclick = () => { $("blocker").hidden = true; };
 $("resizeTerm").onpointerdown = (e) => {
@@ -1959,6 +2015,7 @@ function resizer(handle, panel, sign) {
 resizer($("resizeLeft"), $("leftPanel"), 1);
 resizer($("resizeRight"), $("rightPanel"), -1);
 addEventListener("resize", reflow);
+applySetting("theme");
 renderAll();
 </script>
 </body>

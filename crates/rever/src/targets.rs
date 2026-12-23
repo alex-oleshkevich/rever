@@ -1,6 +1,6 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::ops::RangeInclusive;
-use std::path::PathBuf;
+use std::path::{PathBuf, is_separator};
 use std::sync::Arc;
 
 use gpui_kit::{
@@ -14,6 +14,7 @@ const SHORT_SHA: usize = 7;
 const TOOLTIP_MAX_WIDTH: f32 = 480.;
 const BIDI_EMBEDDINGS: RangeInclusive<char> = '\u{202A}'..='\u{202E}';
 const BIDI_ISOLATES: RangeInclusive<char> = '\u{2066}'..='\u{2069}';
+const USAGE_ERROR: u8 = 2;
 
 pub fn display_text(text: &str) -> SharedString {
     text.chars()
@@ -95,14 +96,25 @@ pub fn active_review(state: &State) -> Option<&Arc<Review>> {
         .find(|review| review.project_id == project_id)
 }
 
+pub fn split_name(name: &str) -> (&str, &str) {
+    match name.rsplit_once(is_separator) {
+        Some((folder, last)) if !folder.is_empty() => (last, folder),
+        _ => (name, ""),
+    }
+}
+
 pub fn project_sections(state: &State) -> Vec<Vec<PickerItem>> {
     let projects = state
         .projects
         .iter()
-        .map(|project| PickerItem {
-            label: display_text(&project.name),
-            detail: Some("local".into()),
-            current: Some(project.project_id) == state.active_project_id,
+        .map(|project| {
+            let name = display_text(&project.name);
+            let (label, folder) = split_name(&name);
+            PickerItem {
+                label: label.to_string().into(),
+                detail: (!folder.is_empty()).then(|| folder.to_string().into()),
+                current: Some(project.project_id) == state.active_project_id,
+            }
         })
         .collect();
 
@@ -121,6 +133,23 @@ pub fn target_items(choices: &[Target], current: &Target) -> Vec<PickerItem> {
             current: target == current,
         })
         .collect()
+}
+
+pub fn option_answer(argument: Option<&OsStr>) -> Option<(u8, String)> {
+    let usage = "Usage: rever [folder]";
+    let argument = argument?.to_string_lossy();
+    if !argument.starts_with('-') {
+        return None;
+    }
+
+    Some(match argument.as_ref() {
+        "--help" | "-h" => (0, usage.to_string()),
+        "--version" | "-V" => (0, format!("rever {}", env!("CARGO_PKG_VERSION"))),
+        option => (
+            USAGE_ERROR,
+            format!("rever: unknown option {option}\n{usage}"),
+        ),
+    })
 }
 
 pub fn folder_argument(arg: Option<OsString>) -> Option<PathBuf> {
