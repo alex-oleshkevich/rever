@@ -1,3 +1,4 @@
+use gpui_kit::base::test_support::texts;
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::test::{TestQueryExt, TestSupportExt, TestWindowExt};
 use gpui_kit::{
@@ -7,7 +8,8 @@ use gpui_kit::{
 };
 use rever_ui::{
     Metrics, Palette, apply_theme, hint, keycaps, kit_rem, muted_picker, notice_button,
-    outline_button, picker, rem_scope, segment_button, segment_group, start_row, window_controls,
+    outline_button, page_tab, picker, rem_scope, segment_button, segment_group, setting_row,
+    start_row, window_controls,
 };
 
 const METRICS: Metrics = Metrics {
@@ -40,6 +42,16 @@ const KEYCAP_HEIGHT: f32 = 21.;
 const SCOPED_REM: f32 = 20.;
 const SCOPED_BOX_HEIGHT: f32 = 40.;
 const KIT_REM_AT_14: f32 = 16.;
+const TAB_COLUMN_WIDTH: f32 = 173.;
+const TAB_HEIGHT: f32 = 32.;
+const TAB_TEXT_INSET: f32 = 10.;
+const ROW_COLUMN_WIDTH: f32 = 566.;
+const ROW_MIN_HEIGHT: f32 = 64.;
+const ROW_CONTROL_WIDTH: f32 = 160.;
+const ROW_CONTROL_HEIGHT: f32 = 28.;
+const ROW_WORDS: usize = 40;
+const SEGMENT_CAP_WIDTH: f32 = 240.;
+const SEGMENT_NARROW_LIMIT: f32 = 100.;
 
 type Content = fn(&mut Window, &mut App) -> AnyElement;
 
@@ -308,4 +320,158 @@ async fn rem_scope_draws_its_child_with_its_rem(cx: &mut TestAppContext) {
         (height(boxed) - SCOPED_BOX_HEIGHT).abs() <= TOLERANCE,
         "{boxed:?}"
     );
+}
+
+fn tabs(_: &mut Window, cx: &mut App) -> AnyElement {
+    div()
+        .w(px(TAB_COLUMN_WIDTH))
+        .flex()
+        .flex_col()
+        .child(page_tab("p", "Appearance", true, cx))
+        .child(page_tab("q", "Diff", false, cx))
+        .into_any_element()
+}
+
+fn control_box(id: &'static str) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .w(px(ROW_CONTROL_WIDTH))
+        .h(px(ROW_CONTROL_HEIGHT))
+}
+
+fn short_row(_: &mut Window, cx: &mut App) -> AnyElement {
+    div()
+        .w(px(ROW_COLUMN_WIDTH))
+        .flex()
+        .flex_col()
+        .child(setting_row("r", "Theme", "Short.", control_box("c"), cx))
+        .into_any_element()
+}
+
+fn long_and_short_rows(_: &mut Window, cx: &mut App) -> AnyElement {
+    div()
+        .w(px(ROW_COLUMN_WIDTH))
+        .flex()
+        .flex_col()
+        .child(setting_row(
+            "r",
+            "Theme",
+            "word ".repeat(ROW_WORDS),
+            control_box("c"),
+            cx,
+        ))
+        .child(setting_row("s", "Theme", "Short.", control_box("d"), cx))
+        .into_any_element()
+}
+
+fn long_and_narrow_segments(_: &mut Window, cx: &mut App) -> AnyElement {
+    div()
+        .flex()
+        .child(segment_button(
+            "s",
+            "a".repeat(LONG_LABEL_LENGTH),
+            false,
+            cx,
+        ))
+        .child(segment_button("t", "User", false, cx))
+        .into_any_element()
+}
+
+// AC 8
+// GIVEN the dark theme and a 173 px column
+// WHEN page_tab "p", selected and labelled "Appearance", and page_tab "q", labelled "Diff", are drawn in it
+// THEN "p" and "q" are 32 px high
+// AND "p" and "q" are 173 px wide
+// AND "p" is selected
+// AND "q" is not selected
+// AND the text "Appearance" starts 10 px right of "p"'s left edge
+#[gpui_kit::test]
+async fn page_tabs_fill_the_column(cx: &mut TestAppContext) {
+    let window = open(cx, tabs);
+
+    let (p, q, label) = read(cx, window, |window| {
+        let label = texts(window)
+            .into_iter()
+            .find(|shown| shown.text() == "Appearance")
+            .unwrap();
+        (window.find("p"), window.find("q"), label.bounds())
+    });
+
+    for tab in [&p, &q] {
+        assert!((height(tab.bounds()) - TAB_HEIGHT).abs() <= TOLERANCE);
+        assert!((width(tab.bounds()) - TAB_COLUMN_WIDTH).abs() <= TOLERANCE);
+    }
+    assert_eq!(p.selected(), Some(true));
+    assert_ne!(q.selected(), Some(true));
+    let inset = f32::from(label.left()) - f32::from(p.bounds().left());
+    assert!((inset - TAB_TEXT_INSET).abs() <= TOLERANCE, "{inset} px");
+}
+
+// AC 9
+// GIVEN the dark theme and a 566 px column
+// WHEN setting_row "r", labelled "Theme" with the description "Short.", and a 160 x 28 box "c" are drawn in it
+// THEN "r" is 566 px wide
+// AND "r" is at least 64 px high
+// AND "c" ends at "r"'s right edge
+#[gpui_kit::test]
+async fn setting_row_fills_the_column(cx: &mut TestAppContext) {
+    let window = open(cx, short_row);
+
+    let (row, control) = read(cx, window, |window| (window.find("r"), window.find("c")));
+
+    assert!((width(row.bounds()) - ROW_COLUMN_WIDTH).abs() <= TOLERANCE);
+    assert!(height(row.bounds()) >= ROW_MIN_HEIGHT, "{:?}", row.bounds());
+    let gap = f32::from(row.bounds().right()) - f32::from(control.bounds().right());
+    assert!(gap.abs() <= TOLERANCE, "{gap} px");
+}
+
+// AC 10
+// GIVEN the dark theme and a 566 px column
+// WHEN setting_row "r", with the description "word " 40 times, and a 160 x 28 box "c" are drawn in it
+// AND setting_row "s", with the description "Short." and a 160 x 28 box "d", is drawn under it
+// THEN "c" is 160 px wide
+// AND "c" ends at "r"'s right edge
+// AND "r" is higher than "s", which is the AC 9 row
+#[gpui_kit::test]
+async fn long_description_wraps_and_keeps_the_control(cx: &mut TestAppContext) {
+    let window = open(cx, long_and_short_rows);
+
+    let (row, control, short) = read(cx, window, |window| {
+        (window.find("r"), window.find("c"), window.find("s"))
+    });
+
+    assert!((width(control.bounds()) - ROW_CONTROL_WIDTH).abs() <= TOLERANCE);
+    let gap = f32::from(row.bounds().right()) - f32::from(control.bounds().right());
+    assert!(gap.abs() <= TOLERANCE, "{gap} px");
+    assert!(
+        height(row.bounds()) > height(short.bounds()),
+        "{:?} vs {:?}",
+        row.bounds(),
+        short.bounds()
+    );
+}
+
+// AC 11
+// GIVEN the dark theme
+// WHEN segment_button "s", labelled with 200 letters "a", and segment_button "t", labelled "User", are drawn in a row
+// THEN "s" is 240 px wide
+// AND the text of "s" has 200 letters
+// AND "t" is narrower than 100 px
+#[gpui_kit::test]
+async fn segment_buttons_cap_their_width(cx: &mut TestAppContext) {
+    let window = open(cx, long_and_narrow_segments);
+
+    let (long, narrow, has_label) = read(cx, window, |window| {
+        let label = "a".repeat(LONG_LABEL_LENGTH);
+        (
+            window.find("s"),
+            window.find("t"),
+            texts(window).iter().any(|shown| shown.text() == label),
+        )
+    });
+
+    assert!((width(long.bounds()) - SEGMENT_CAP_WIDTH).abs() <= TOLERANCE);
+    assert!(has_label);
+    assert!(width(narrow.bounds()) < SEGMENT_NARROW_LIMIT);
 }

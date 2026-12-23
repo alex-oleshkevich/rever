@@ -349,14 +349,20 @@ footer .tb { height: 20px; }
 .stitle { display: flex; align-items: center; padding-left: 12px; background: var(--chrome); border-bottom: 1px solid var(--line); }
 .stitle .t { position: absolute; left: 50%; transform: translateX(-50%); pointer-events: none; font-weight: 600; }
 .sbar { display: flex; gap: 8px; align-items: center; padding: 10px 14px; background: var(--panel); border-bottom: 1px solid var(--line); }
-.sbar .field { flex: 1; }
+.sbar .field { flex: 1; padding: 0 9px; }
+.sbar .seg button { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.snotices { max-height: 120px; overflow: auto; padding: 4px 14px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.snotices div { display: flex; align-items: center; gap: 8px; color: var(--del); font-size: 12px; }
+.snotices span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.swin .field { border-radius: 5px; background: var(--editor); }
 .sbody { display: grid; grid-template-columns: 190px 1fr; min-height: 0; }
-.sbody nav { display: flex; flex-direction: column; gap: 2px; padding: 8px; background: var(--panel); border-right: 1px solid var(--line); overflow: auto; }
-.sbody nav button:not(.tb):not(.ib) { height: 30px; padding: 0 10px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); text-align: left; flex: none; }
+.sbody nav { display: flex; flex-direction: column; gap: 2px; padding: 10px 8px; background: var(--panel); border-right: 1px solid var(--line); overflow: hidden; }
+.sbody nav .slist { display: flex; flex-direction: column; gap: 2px; flex: 1; min-height: 0; overflow: auto; }
+.sbody nav button:not(.tb):not(.ib) { height: 32px; padding: 0 10px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); text-align: left; flex: none; }
 .sbody nav button:not(.tb):not(.ib):hover { color: var(--text); background: var(--hover); }
-.sbody nav button:not(.tb):not(.ib)[aria-current="true"] { background: var(--active); color: var(--text); }
+.sbody nav button:not(.tb):not(.ib)[aria-current="true"] { background: var(--accent-soft); color: var(--text); }
 .sbody nav .sub { padding-left: 22px !important; }
-.sbody nav .group { display: flex; align-items: center; justify-content: space-between; height: 44px; padding: 16px 4px 0 10px; color: var(--muted); font-size: 12px; }
+.sbody nav .group { flex: none; display: flex; align-items: center; justify-content: space-between; height: 44px; padding: 16px 4px 0 10px; color: var(--muted); font-size: 12px; }
 .sbody nav .group .ib { width: 24px; height: 24px; }
 .sbody nav .tb { text-align: left; }
 .sbody nav .tb.outline { text-align: center; }
@@ -374,20 +380,23 @@ footer .tb { height: 20px; }
 .turn .tacts { visibility: hidden; margin-top: 4px; }
 .turn:hover .tacts { visibility: visible; }
 .flags { display: flex; gap: 2px; }
-.sbody nav .spacer { flex: 1; min-height: 12px; }
-.spage { overflow: auto; padding: 8px 32px 32px; background: var(--editor); }
+.spage { overflow: auto; padding: 8px 32px 24px; background: var(--editor); }
 .spage h3 { margin: 12px 0 6px; font-size: 15px; font-weight: 600; }
 .spage h4 { margin: 28px 0 4px; font-size: 14px; font-weight: 600; }
-.srow { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 44px; padding: 12px 0; border-bottom: 1px solid var(--line); max-width: 680px; }
+.srow { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 0; border-bottom: 1px solid var(--line); }
 .srow .sdesc { display: block; white-space: normal; color: var(--muted); font-size: 12px; }
-.srow:has(.sdesc) { min-height: 52px; }
-.srow > label, .srow > .k { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sctl { display: flex; align-items: center; gap: 4px; }
+.srow > label, .srow > .k { flex: 1; min-width: 0; }
+.srow > label { overflow-wrap: anywhere; }
+.srow > .k { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sctl { display: flex; align-items: center; gap: 6px; }
 .sctl .field { width: 300px; }
-.sctl .field.short { width: 72px; }
+.sctl .field.sel { width: 160px; padding: 0 8px 0 9px; }
+.sctl .field.short { width: 90px; }
+.sctl input[type=number] { appearance: textfield; }
+.sctl input[type=number]::-webkit-inner-spin-button { appearance: none; }
 .sctl .field.wide { width: 300px; }
 .srow input[type=checkbox] { cursor: default; }
-.spage .none { padding: 16px 0; color: var(--muted); }
+.spage .none { padding: 16px 0; color: var(--faint); }
 .spage .err { padding: 10px 0; color: var(--del); font-family: var(--mono); font-size: 12px; }
 .spage .foot { display: flex; gap: 6px; padding-top: 16px; max-width: 680px; }
 .kv { width: 100%; max-width: 680px; border-collapse: collapse; margin-top: 4px; }
@@ -486,7 +495,7 @@ select.field { cursor: default; }
 </footer>
 
 <div class="blocker" id="blocker" hidden role="alertdialog" aria-label="git is too old"><div class="box"><b>rever needs git 2.40 or newer</b><span class="muted">Found git 2.34.1 at /usr/bin/git. Install a newer git with your package manager, then retry.</span><button class="primary" id="retryGit">Retry</button></div></div>
-<!-- The app draws this window with gpui-component's setting::Settings (user decision 2026-12-08). This mock is binding for the rows, labels, controls, the pages per scope and what a project override does; not for the layout: search sits at the top of the sidebar, the scope switch, notices and "Edit in settings.toml" sit in a bar under the title bar, and reset is the page title's Reset All with overridden rows marked "Set for this project". -->
+<!-- Binding for the app's settings window: layout, sizes, rows, labels and states. -->
 <section class="swin" id="swin" hidden role="dialog" aria-label="Settings"></section>
 
 <div class="palette" id="palette" hidden role="dialog" aria-label="Command palette">
@@ -723,7 +732,7 @@ const S = {
     { id: 4, file: at("src/auth/token.rs"), hunk: 0, start: 2, end: 2, body: "Expiry is checked twice here. Keep one?", sugg: null }],
   nextDraft: 5, pushes: new Set(), hideRebase: true, hideViewed: false, summary: "", verdict: "Commented", composer: null, sel: null, cursor: { file: REFRESH, hunk: 1, idx: 11 }, side: null,
   active: -1, chips: [], agent: AGENTS[0], busy: false, notices: [], load: null, exp: null, pv: null, failNext: false, offline: false, exited: false, empty: null,
-  chgClosed: new Set(), sw: { scope: "user", page: "agent:claude", q: "", x: null, y: null },
+  chgClosed: new Set(), sw: { scope: "user", page: "appearance", q: "", x: null, y: null, notices: [] },
   cfg: { user: { theme: "system", uiFont: "", codeFont: "", uiSize: 14, codeSize: 13, statusBar: true, shell: "", shellArgs: "", mode: "unified", ws: false, context: 3, generated: true, singleKeys: true, agent: "claude" }, project: {} },
   commits: new Set(COMMITS.map((c) => c.sha)), ovCollapsed: false, token: 0,
   transcript: [
@@ -1698,6 +1707,7 @@ const ACTIONS = () => [
   ["Open folder…", "", openFolder],
   ["Toggle theme", "", () => { S.cfg.user.theme = S.theme === "dark" ? "light" : "dark"; setTheme(S.cfg.user.theme); }],
   ["Settings", "Ctrl+,", () => openSettings()],
+  ["Mockup: settings.toml has an error", "", () => { S.sw.notices = [`settings.toml line 3: invalid type: string "big", expected u16`]; openSettings(); }],
   ["Mockup: head moves", "", headMoves],
   ["Mockup: history rewritten", "", () => notify({ key: "rewrite", text: "History was rewritten, showing the full diff", tip: "Your last reviewed head is no longer in the branch", act: () => clearNotice("rewrite") })],
   [S.offline ? "Mockup: go online" : "Mockup: go offline", "", toggleOffline],
@@ -1814,12 +1824,14 @@ function applySetting(k) {
 }
 function openSettings(o = {}) {
   closePop();
+  if ($("swin").hidden) Object.assign(S.sw, { scope: "user", page: "appearance", q: "" });
   Object.assign(S.sw, o);
   if (o.page) S.sw.q = "";
-  if (S.sw.scope === "project" && !["diff", "assistant"].includes(S.sw.page)) S.sw.page = "assistant";
+  if (S.empty === "first") S.sw.scope = "user";
+  if (S.sw.scope === "project" && !["diff", "assistant"].includes(S.sw.page)) S.sw.page = "diff";
   const w = $("swin"); w.hidden = false; w.classList.remove("behind");
   renderSettings();
-  (w.querySelector('nav [aria-current="true"]') || w.querySelector("[data-sq]")).focus();
+  (((o.page || o.scope) && w.querySelector('nav [aria-current="true"]')) || w.querySelector("[data-sq]")).focus();
 }
 function closeSettings() { $("swin").hidden = true; }
 function setTheme(t) { S.theme = t; document.documentElement.dataset.theme = t; }
@@ -1865,7 +1877,7 @@ function renderSettings() {
   const [pg, id] = sw.page.split(":");
   let body;
   if (q) {
-    const hits = pages.flatMap((p) => rowsFor(p).filter((x) => x[2].toLowerCase().includes(q)).map(settingRow));
+    const hits = pages.flatMap((p) => rowsFor(p).filter((x) => `${x[2]}\n${DESC[x[1]]}`.toLowerCase().includes(q)).map(settingRow));
     body = hits.length ? hits.join("") : `<div class="none">No settings match</div>`;
   } else if (pg === "agent") body = agentPage(AGENTS.find((a) => a.id === id) || AGENTS[0]);
   else if (pg === "accounts") body = `<h3>Accounts</h3>${ACCOUNTS.map((a, i) => `<div class="srow"><span class="k">${esc(a.url)}</span><div class="sctl">${a.ca ? `<span class="muted">CA ${esc(a.ca)}</span>` : ""}<span class="muted">${a.kind}</span><button class="tb" data-rm="${i}">Remove</button></div></div>`).join("")}
@@ -1880,8 +1892,8 @@ function renderSettings() {
   const nav = pages.map((p) => navBtn(p, PAGES[p])).join("")
     + (user ? `<div class="group">Agents<button class="ib" data-newagent title="Add agent" aria-label="Add agent">${icon("plus")}</button></div>${AGENTS.map((a) => navBtn("agent:" + a.id, a.name, "sub")).join("")}` : "");
   w.innerHTML = `<div class="stitle" data-drag><span class="t">Settings</span><span class="spacer"></span><div class="winctl"><button title="Minimize" aria-label="Minimize">${icon("min")}</button><button title="Maximize" aria-label="Maximize">${icon("max")}</button><button class="close" data-close title="Close" aria-label="Close">${icon("x")}</button></div></div>
-    <div class="sbar"><span class="seg">${[["user", "User"], ["project", S.project.name]].map(([k, l]) => `<button aria-pressed="${sw.scope === k}" data-scope="${k}">${esc(l)}</button>`).join("")}</span><input class="field" data-sq placeholder="Search settings" aria-label="Search settings" value="${esc(sw.q)}"></div>
-    <div class="sbody"><nav>${nav}<span class="spacer"></span><button class="tb outline" data-json>Edit in settings.toml</button></nav><div class="spage">${body}</div></div>`;
+    <div><div class="sbar">${S.empty === "first" ? "" : `<span class="seg">${[["user", "User"], ["project", S.project.name]].map(([k, l]) => `<button aria-pressed="${sw.scope === k}" data-scope="${k}"${k === "project" ? ` title="${esc(l)}"` : ""}>${esc(l)}</button>`).join("")}</span>`}<input class="field" data-sq placeholder="Search settings" aria-label="Search settings" value="${esc(sw.q)}"></div>${sw.notices.length ? `<div class="snotices">${sw.notices.map((t, i) => `<div><span>${esc(t)}</span><button class="ib" data-dismiss="${i}" title="Dismiss" aria-label="Dismiss">${icon("x")}</button></div>`).join("")}</div>` : ""}</div>
+    <div class="sbody"><nav><div class="slist">${nav}</div><button class="tb outline" data-json>Edit in settings.toml</button></nav><div class="spage">${body}</div></div>`;
   if (sw.x !== null) Object.assign(w.style, { left: sw.x + "px", top: sw.y + "px", transform: "none" });
   wireSettings(w);
 }
@@ -1889,17 +1901,19 @@ function wireSettings(w) {
   const sw = S.sw, user = sw.scope === "user";
   w.querySelector("[data-close]").onclick = closeSettings;
   w.querySelectorAll(".sel").forEach((b) => b.onclick = () => popup(b, SELS[+b.dataset.sel].map(([v, l]) => `<button class="opt ${v === b.value ? "current" : ""}" data-v="${esc(v)}"><span class="title">${esc(l)}</span></button>`).join(""),
-    (p) => { p.style.minWidth = b.offsetWidth + "px"; p.querySelectorAll("[data-v]").forEach((x) => x.onclick = () => { closePop(); b.value = x.dataset.v; b.querySelector(".label").textContent = x.textContent; b.onchange?.(); }); }));
+    (p) => { p.style.minWidth = b.offsetWidth + "px"; if (/Font$/.test(b.dataset.set)) p.style.width = "260px"; p.querySelectorAll("[data-v]").forEach((x) => x.onclick = () => { closePop(); b.value = x.dataset.v; b.querySelector(".label").textContent = x.textContent; b.onchange?.(); }); }));
   w.querySelector("[data-json]").onclick = () => say("Opened settings.toml");
   w.querySelectorAll("[data-optrefresh]").forEach((b) => b.onclick = () => {
     const a = AGENTS.find((x) => x.id === b.dataset.optrefresh); if (a.refreshing) return;
     a.refreshing = true; renderSettings(); setTimeout(() => { a.refreshing = false; renderSettings(); }, 900);
   });
   w.querySelectorAll("[data-ca]").forEach((b) => b.onclick = () => { b.textContent = "acme-root.pem"; });
-  w.querySelectorAll("[data-scope]").forEach((b) => b.onclick = () => openSettings({ scope: b.dataset.scope, page: b.dataset.scope === "user" ? "appearance" : "assistant" }));
+  w.querySelectorAll("[data-scope]").forEach((b) => b.onclick = () => openSettings({ scope: b.dataset.scope }));
+  w.querySelectorAll("[data-dismiss]").forEach((b) => b.onclick = () => { sw.notices.splice(+b.dataset.dismiss, 1); renderSettings(); w.querySelector("[data-sq]").focus(); });
   w.querySelectorAll("[data-spage]").forEach((b) => b.onclick = () => { sw.page = b.dataset.spage; sw.q = ""; renderSettings(); w.querySelector(`[data-spage="${b.dataset.spage}"]`).focus(); });
   const sq = w.querySelector("[data-sq]");
   sq.oninput = () => { sw.q = sq.value; renderSettings(); const n = w.querySelector("[data-sq]"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); };
+  sq.onkeydown = (e) => { if (e.key === "Escape" && sq.value) { e.stopPropagation(); sq.value = ""; sq.oninput(); } };
   w.querySelectorAll("[data-set]").forEach((el) => el.onchange = () => {
     const k = el.dataset.set, v = el.type === "checkbox" ? el.checked : el.type === "number" ? +el.value : el.value;
     if (user) S.cfg.user[k] = v; else own()[k] = v;

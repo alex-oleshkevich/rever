@@ -26,9 +26,10 @@ approval, checked in both themes. `PLAN.md`, `FEATURES.md` and the mockup never 
 and checking the mockup: [references/mockup.md](references/mockup.md).
 
 **Components before our own (user, 2026-12-08).** When gpui-kit, gpui-component or gpui-base
-has a component for a surface (palette, settings, menus, dialogs, lists), use it, even where it
-looks different from the mockup; that difference is accepted, not a defect. Build our own only
-where no component exists. The mockup still sets layout, tokens, labels and states.
+has a component for a surface (palette, menus, dialogs, lists), use it, even where it looks
+different from the mockup; that difference is accepted, not a defect. Build our own only where no
+component exists. The mockup still sets layout, tokens, labels and states. Exception (E28): the
+settings window is ours, from kit controls, to look like rest-client's.
 
 ## Quiet by placement
 

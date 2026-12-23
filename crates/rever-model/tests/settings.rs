@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use rever_model::{
     Control, DiffView, Effect, Msg, NoticeSource, Page, ProjectSettings, REGISTRY, ReviewId, Scope,
-    Setting, SettingKey, Settings, State, Theme, UiMsg, settings_pages, settings_rows, update,
+    Setting, SettingKey, Settings, State, Theme, UiMsg, settings_pages, settings_rows,
+    settings_search, update,
 };
 
 const DEFAULT_UI_FONT_SIZE: u16 = 14;
@@ -14,6 +15,12 @@ const CONTEXT_LINES_MIN: u16 = 0;
 const CONTEXT_LINES_MAX: u16 = 99;
 const SAMPLE_VALUE: u16 = 5;
 const OVERRIDE_CONTEXT_LINES: u16 = 5;
+const TOO_BIG_FONT_SIZE: u16 = 99;
+const TOO_SMALL_FONT_SIZE: u16 = 3;
+const TOO_BIG_CONTEXT_LINES: u16 = 60000;
+const ONE_OVER_FONT_SIZE: u16 = 33;
+const ONE_UNDER_FONT_SIZE: u16 = 7;
+const ONE_OVER_CONTEXT_LINES: u16 = 100;
 
 fn split_for_repo() -> Msg {
     Msg::Ui(UiMsg::SetProjectSetting(
@@ -27,6 +34,38 @@ fn labels(scope: Scope, page: Page) -> Vec<&'static str> {
         .iter()
         .map(|row| row.label)
         .collect()
+}
+
+fn search_keys(scope: Scope, query: &str) -> Vec<SettingKey> {
+    settings_search(scope, query)
+        .iter()
+        .map(|row| row.key)
+        .collect()
+}
+
+fn load(
+    state: &mut State,
+    ui_font_size: u16,
+    code_font_size: u16,
+    context_lines: u16,
+) -> Vec<Effect> {
+    update(
+        state,
+        Msg::Settings(Ok(Settings {
+            ui_font_size,
+            code_font_size,
+            context_lines,
+            ..Settings::default()
+        })),
+    )
+}
+
+fn sizes(state: &State) -> (u16, u16, u16) {
+    (
+        state.settings.ui_font_size,
+        state.settings.code_font_size,
+        state.settings.context_lines,
+    )
 }
 
 // GIVEN Settings::default()
@@ -496,4 +535,166 @@ fn edit_settings_file_opens_it() {
     assert!(Arc::ptr_eq(&settings, &state.settings));
     assert!(Arc::ptr_eq(&notices, &state.notices));
     assert!(Arc::ptr_eq(&project_settings, &state.project_settings));
+}
+
+// AC 1
+// GIVEN the user scope
+// WHEN the settings are searched for "font"
+// THEN the keys are UI font, UI font size, code font and code font size
+#[test]
+fn search_finds_labels_and_descriptions() {
+    assert_eq!(
+        search_keys(Scope::User, "font"),
+        vec![
+            SettingKey::UiFont,
+            SettingKey::UiFontSize,
+            SettingKey::CodeFont,
+            SettingKey::CodeFontSize,
+        ]
+    );
+}
+
+// AC 2
+// GIVEN the user scope
+// WHEN the settings are searched for "SYSTEM"
+// THEN the keys are theme, UI font and code font
+// WHEN the settings are searched for "  monospace  "
+// THEN the key is code font
+#[test]
+fn search_ignores_case_and_surrounding_spaces() {
+    assert_eq!(
+        search_keys(Scope::User, "SYSTEM"),
+        vec![SettingKey::Theme, SettingKey::UiFont, SettingKey::CodeFont]
+    );
+    assert_eq!(
+        search_keys(Scope::User, "  monospace  "),
+        vec![SettingKey::CodeFont]
+    );
+}
+
+// AC 3
+// GIVEN the user scope
+// WHEN the settings are searched for "diff"
+// THEN the keys are code font, code font size and diff view
+// GIVEN the project scope
+// WHEN the settings are searched for "diff"
+// THEN the key is diff view
+#[test]
+fn search_spans_the_pages_of_a_scope() {
+    assert_eq!(
+        search_keys(Scope::User, "diff"),
+        vec![
+            SettingKey::CodeFont,
+            SettingKey::CodeFontSize,
+            SettingKey::DiffView,
+        ]
+    );
+    assert_eq!(
+        search_keys(Scope::Project, "diff"),
+        vec![SettingKey::DiffView]
+    );
+}
+
+// AC 4
+// GIVEN the user scope
+// WHEN the settings are searched for "zzz", for "" and for "   "
+// THEN no setting is found
+// GIVEN the project scope
+// WHEN the settings are searched for "font"
+// THEN no setting is found
+#[test]
+fn search_finds_nothing_for_no_match_or_blank() {
+    assert!(search_keys(Scope::User, "zzz").is_empty());
+    assert!(search_keys(Scope::User, "").is_empty());
+    assert!(search_keys(Scope::User, "   ").is_empty());
+    assert!(search_keys(Scope::Project, "font").is_empty());
+}
+
+// AC 5
+// GIVEN a fresh state
+// WHEN the settings load with ui font size 99, code font size 3 and context lines 60000
+// THEN the ui font size is 32, the code font size is 8 and the context lines are 99
+// AND no effect is returned
+#[test]
+fn settings_load_clamps_out_of_range_values() {
+    let mut state = State::default();
+
+    let effects = load(
+        &mut state,
+        TOO_BIG_FONT_SIZE,
+        TOO_SMALL_FONT_SIZE,
+        TOO_BIG_CONTEXT_LINES,
+    );
+
+    assert_eq!(
+        sizes(&state),
+        (FONT_SIZE_MAX, FONT_SIZE_MIN, CONTEXT_LINES_MAX)
+    );
+    assert!(effects.is_empty());
+}
+
+// AC 6
+// GIVEN a fresh state
+// WHEN the settings load with ui font size 32, code font size 8 and context lines 99
+// THEN the state has 32, 8 and 99
+// WHEN the settings load with ui font size 33, code font size 7 and context lines 100
+// THEN the state has 32, 8 and 99
+#[test]
+fn settings_load_keeps_the_bounds_and_clamps_past_them() {
+    let mut state = State::default();
+
+    load(&mut state, FONT_SIZE_MAX, FONT_SIZE_MIN, CONTEXT_LINES_MAX);
+    assert_eq!(
+        sizes(&state),
+        (FONT_SIZE_MAX, FONT_SIZE_MIN, CONTEXT_LINES_MAX)
+    );
+
+    load(
+        &mut state,
+        ONE_OVER_FONT_SIZE,
+        ONE_UNDER_FONT_SIZE,
+        ONE_OVER_CONTEXT_LINES,
+    );
+    assert_eq!(
+        sizes(&state),
+        (FONT_SIZE_MAX, FONT_SIZE_MIN, CONTEXT_LINES_MAX)
+    );
+}
+
+// AC 7
+// GIVEN the user settings are the defaults
+// AND the overrides of "/repo" are context lines 60000 and the dark theme
+// WHEN the effective settings for "/repo" are read
+// THEN they have context lines 99
+// AND they have the system theme
+#[test]
+fn effective_settings_clamp_and_ignore_a_theme_override() {
+    let mut state = State::default();
+    update(
+        &mut state,
+        Msg::Ui(UiMsg::SetProjectSetting(
+            "/repo".into(),
+            Setting::ContextLines(TOO_BIG_CONTEXT_LINES),
+        )),
+    );
+    update(
+        &mut state,
+        Msg::Ui(UiMsg::SetProjectSetting(
+            "/repo".into(),
+            Setting::Theme(Theme::Dark),
+        )),
+    );
+
+    assert_eq!(
+        state.project_settings["/repo"],
+        vec![
+            Setting::ContextLines(TOO_BIG_CONTEXT_LINES),
+            Setting::Theme(Theme::Dark),
+        ]
+    );
+    assert_eq!(
+        state.effective_settings("/repo").context_lines,
+        CONTEXT_LINES_MAX
+    );
+    assert_eq!(state.effective_settings("/repo").theme, Theme::System);
 }

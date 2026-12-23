@@ -387,6 +387,21 @@ pub fn settings_rows(scope: Scope, page: Page) -> Vec<&'static SettingSpec> {
         .collect()
 }
 
+pub fn settings_search(scope: Scope, query: &str) -> Vec<&'static SettingSpec> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    REGISTRY
+        .iter()
+        .filter(|spec| scope == Scope::User || spec.project)
+        .filter(|spec| {
+            spec.label.to_lowercase().contains(&query)
+                || spec.description.to_lowercase().contains(&query)
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NoticeId(pub u64);
 
@@ -434,7 +449,10 @@ impl State {
         let mut settings = (*self.settings).clone();
         if let Some(overrides) = self.project_settings.get(project_key) {
             for setting in overrides {
-                apply(&mut settings, setting.clone());
+                let key = setting.key();
+                if REGISTRY.iter().any(|spec| spec.key == key && spec.project) {
+                    apply(&mut settings, setting.clone());
+                }
             }
         }
         settings
@@ -559,7 +577,11 @@ fn step(state: &mut State, msg: Msg) -> Vec<Effect> {
             state.layout.appearance = Some(appearance);
             vec![Effect::SaveLayout(state.layout)]
         }
-        Msg::Settings(Ok(settings)) => {
+        Msg::Settings(Ok(loaded)) => {
+            let mut settings = loaded.clone();
+            for spec in &REGISTRY {
+                apply(&mut settings, loaded.get(spec.key));
+            }
             if settings != *state.settings {
                 state.settings = Arc::new(settings);
             }
@@ -656,14 +678,20 @@ fn apply(settings: &mut Settings, setting: Setting) {
     match setting {
         Setting::Theme(theme) => settings.theme = theme,
         Setting::UiFont(font) => settings.ui_font = font,
-        Setting::UiFontSize(size) => settings.ui_font_size = size,
+        Setting::UiFontSize(size) => {
+            settings.ui_font_size = size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
+        }
         Setting::CodeFont(font) => settings.code_font = font,
-        Setting::CodeFontSize(size) => settings.code_font_size = size,
+        Setting::CodeFontSize(size) => {
+            settings.code_font_size = size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
+        }
         Setting::SingleKeyShortcuts(on) => settings.single_key_shortcuts = on,
         Setting::StatusBar(on) => settings.status_bar = on,
         Setting::DiffView(diff_view) => settings.diff_view = diff_view,
         Setting::HideWhitespace(on) => settings.hide_whitespace = on,
-        Setting::ContextLines(lines) => settings.context_lines = lines,
+        Setting::ContextLines(lines) => {
+            settings.context_lines = lines.clamp(MIN_CONTEXT_LINES, MAX_CONTEXT_LINES)
+        }
         Setting::CollapseGenerated(on) => settings.collapse_generated = on,
     }
 }

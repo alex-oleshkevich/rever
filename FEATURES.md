@@ -64,7 +64,7 @@ The separate, non-modal settings window. Needs: E2.
 
 - ✅ Own title bar, drag, falls behind the main window when that is clicked
 - ✅ User / project scope switch, search, pages from one settings registry in the core; project values in the state directory
-- ✅ Reset All on a page where project values override user values; overridden rows are marked
+- ✅ Reset on each row where a project value overrides the user value; overridden rows are marked
 - ✅ Appearance and Diff pages
 - ✅ Edit in settings.toml; settings re-read when a window regains focus
 
@@ -171,6 +171,15 @@ Review a branch and hand it back to the coder. Needs: E6.
 - ✅ Drafts saved in the review's state file, safe across crashes; a draft whose lines changed moves under the file header, never away
 - ✅ `Shift+N` / `Shift+P` and "Go to thread…" over drafts
 - ✅ Export review: markdown, Copy or Save as; never written into the repository by itself
+
+## E28. Settings window like rest-client's (S)
+
+The inside of the settings window in rest-client's layout and sizes. Needs: E11, E27.
+
+- ✅ Search in the bar, our own page list and rows, fields in rest-client's sizes
+- ✅ Reset on each overridden row, by itself
+- ✅ Values outside their range in settings.toml are clamped
+- ✅ The status bar says when Split is chosen but does not fit
 
 ## E12. Performance gate (M)
 

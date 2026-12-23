@@ -188,7 +188,7 @@ The three columns sit in `h_resizable`, and every panel collapses (D7). `DockAre
 | Pickers, palette | `searchable_list`, `command` | MR, branch, file, thread and shortcut sources |
 | Markdown | `TextView` with `markdown_raw_html(false)`, `on_link_click` and `image_source` | showing the full URL before a link opens; refusing remote images |
 | Assistant | `MessageScroller` (virtualized transcript that follows the tail, with a jump-to-latest button), `Message` and `MessageGroup`, `TextViewState::push_str` for streamed markdown (stream fade set to zero, no decorative motion), `input` for the composer, `popover` for the agent, model and effort pickers in the composer bar | context chips, tool-call rows, "Draft comment", Stop |
-| Settings window | `setting::{Settings, SettingPage, SettingSection}` with bool, dropdown, number and string fields | User/Project scope switch, override reset, agent pages with Refresh |
+| Settings window | `base::Tabs`, `select`, `checkbox`, `NumberInput`, `input` | the bar, page list, rows, override reset; later the Accounts, Remotes and Agents pages |
 | Chrome | `title_bar`, `status_bar`, `popover`, `menu`, `kbd`, `tooltip` | the Submit popover with its draft list |
 | Theme | `Theme` | the mockup's oklch tokens converted to `Hsla` |
 

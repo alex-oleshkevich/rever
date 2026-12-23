@@ -1,4 +1,4 @@
-use gpui_kit::base::{ObservedElement, TestSupportExt as _, TestTextExt as _};
+use gpui_kit::base::{ObservedElement, Tab, TestSupportExt as _, TestTextExt as _};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
@@ -8,8 +8,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, BoxShadow, Decorations, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
-    ParentElement as _, SharedString, Stateful, Styled as _, Window, WindowControlArea, div, px,
-    transparent_black,
+    IntoElement, ParentElement as _, SharedString, Stateful, Styled as _, Window,
+    WindowControlArea, div, px, transparent_black,
 };
 
 use crate::Metrics;
@@ -34,10 +34,13 @@ const TEXT_BUTTON_PADDING: f32 = 10.;
 const PRIMARY_PADDING: f32 = 12.;
 const TAB_HEIGHT: f32 = 24.;
 const TAB_PADDING: f32 = 9.;
+const PAGE_TAB_HEIGHT: f32 = 32.;
+const PAGE_TAB_PADDING: f32 = 10.;
 const SEGMENT_HEIGHT: f32 = 24.;
 const SEGMENT_PADDING: f32 = 9.;
 const SEGMENT_TEXT_SIZE: f32 = 12.;
 const SEGMENT_CORNER: f32 = 4.;
+const SEGMENT_MAX_WIDTH: f32 = 240.;
 const FOCUS_RING_WIDTH: f32 = 2.;
 const START_ROW_HEIGHT: f32 = 32.;
 const START_ROW_PADDING: f32 = 10.;
@@ -52,6 +55,10 @@ const PANEL_TITLE_PADDING: f32 = 4.;
 const EMPTY_GAP: f32 = 8.;
 pub const EMPTY_MAX_WIDTH: f32 = 480.;
 const NOTE_GAP: f32 = 6.;
+const SETTING_ROW_PADDING: f32 = 16.;
+const SETTING_ROW_GAP: f32 = 16.;
+const SETTING_CONTROLS_GAP: f32 = 6.;
+const SETTING_DESCRIPTION_SIZE: f32 = 12.;
 
 fn ghost(
     id: impl Into<ElementId>,
@@ -73,15 +80,19 @@ fn ghost(
         .h(cx.global::<Metrics>().control)
 }
 
+fn inset_ring(color: Hsla) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow::new(px(0.), px(0.), color)
+            .spread_radius(px(FOCUS_RING_WIDTH))
+            .inset(),
+    ]
+}
+
 // the ring is inset: an ancestor that clips would cut the kit's outer one
 fn inset_focus_ring(button: Button, color: Hsla) -> Button {
-    button.focus_ring(false).focus_visible(move |style| {
-        style.shadow(vec![
-            BoxShadow::new(px(0.), px(0.), color)
-                .spread_radius(px(FOCUS_RING_WIDTH))
-                .inset(),
-        ])
-    })
+    button
+        .focus_ring(false)
+        .focus_visible(move |style| style.shadow(inset_ring(color)))
 }
 
 fn window_control(
@@ -379,6 +390,34 @@ pub fn tab_button(
     .child(div().text_base().child(label))
 }
 
+pub fn page_tab(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    cx: &App,
+) -> Tab {
+    let palette = cx.global::<Palette>();
+    let label = label.into();
+
+    Tab::new(id)
+        .selected(selected)
+        .h(px(PAGE_TAB_HEIGHT))
+        .w_full()
+        .px(px(PAGE_TAB_PADDING))
+        .rounded(px(RADIUS))
+        .justify_start()
+        .text_color(palette.muted)
+        .when(selected, |tab| {
+            tab.bg(palette.accent_soft).text_color(palette.text)
+        })
+        .when(!selected, |tab| {
+            tab.hover(|style| style.bg(palette.hover).text_color(palette.text))
+        })
+        .focus_visible(|style| style.shadow(inset_ring(palette.accent)))
+        .accessibility_label(label.clone())
+        .child(div().text_base().child(label.clone()).test_text(label))
+}
+
 pub fn segment_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -397,17 +436,66 @@ pub fn segment_button(
 
     inset_focus_ring(button, palette.accent)
         .h(px(SEGMENT_HEIGHT))
+        .max_w(px(SEGMENT_MAX_WIDTH))
         .px_0()
         .selected(pressed)
         .toggled(pressed)
         .accessibility_label(label.clone())
         .child(
             div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
                 .px(px(SEGMENT_PADDING))
                 .text_size(px(SEGMENT_TEXT_SIZE))
                 .child(label.clone())
                 .test_text(label),
         )
+}
+
+pub fn setting_row(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    controls: impl IntoElement,
+    cx: &App,
+) -> ObservedElement<Stateful<Div>> {
+    let palette = cx.global::<Palette>();
+    let label = label.into();
+    let description = description.into();
+
+    h_flex()
+        .id(id)
+        .test_support()
+        .flex_none()
+        .w_full()
+        .py(px(SETTING_ROW_PADDING))
+        .gap(px(SETTING_ROW_GAP))
+        .border_b_1()
+        .border_color(palette.line)
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_base()
+                        .text_color(palette.text)
+                        .child(label.clone())
+                        .test_text(label),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_size(px(SETTING_DESCRIPTION_SIZE))
+                        .text_color(palette.muted)
+                        .child(description.clone())
+                        .test_text(description),
+                ),
+        )
+        .child(h_flex().gap(px(SETTING_CONTROLS_GAP)).child(controls))
 }
 
 // `Stateful<Div>` outside test builds; tests find the group by its id

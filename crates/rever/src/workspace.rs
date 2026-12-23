@@ -24,8 +24,8 @@ use gpui_kit::{
     px, size,
 };
 use rever_core::{
-    Appearance, Core, DraftId, GitCheck, JobId, Layout, Listing, Load, PanelLayout, Project,
-    ProjectLoad, Repo, Review, Setting, Settings, Source, State, Target, Theme, UiMsg,
+    Appearance, Core, DiffView, DraftId, GitCheck, JobId, Layout, Listing, Load, PanelLayout,
+    Project, ProjectLoad, Repo, Review, Setting, Settings, Source, State, Target, Theme, UiMsg,
     WindowLayout, active_settings, is_shown, target_choices,
 };
 use rever_ui::{
@@ -569,6 +569,14 @@ impl Workspace {
 
         let old = std::mem::replace(&mut self.state, state);
         self.sync(&old, window, cx);
+
+        if active_settings(&old).diff_view == DiffView::Unified
+            && active_settings(&self.state).diff_view == DiffView::Split
+            && self.diff_on_screen()
+            && self.review_pane.read(cx).mode() == DiffMode::Unified
+        {
+            self.say("Split needs a wider pane", cx);
+        }
         cx.notify();
     }
 

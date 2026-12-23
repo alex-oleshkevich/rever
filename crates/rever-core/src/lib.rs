@@ -32,7 +32,7 @@ pub use rever_model::{
     ProjectLoad, ProjectSettings, REGISTRY, Repo, Review, ReviewId, Scope, Setting, SettingKey,
     SettingSpec, Settings, Source, State, Stored, Target, Theme, UiMsg, WindowLayout,
     active_settings, commit_span, is_shown, is_viewed, settings_pages, settings_rows,
-    starts_collapsed, target_choices,
+    settings_search, starts_collapsed, target_choices,
 };
 
 const WORKER_THREADS: usize = 2;
