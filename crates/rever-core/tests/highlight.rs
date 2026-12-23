@@ -17,6 +17,18 @@ const FIRST_BOUND: Duration = Duration::from_secs(5);
 const SECOND_BOUND: Duration = Duration::from_millis(100);
 const COLOR_LIMIT: Duration = Duration::from_millis(100);
 const PARSE_LIMIT: Duration = Duration::from_millis(10);
+const YAML_NESTED: [usize; 3] = [253, 254, 255];
+const YAML_ROWS: [usize; 3] = [99, 126, 127];
+const YAML_ROWS_SAFE: usize = 99;
+const YAML_LAST_SAFE: usize = 50;
+const WRAP_COLUMNS: usize = 32_768;
+const WRAP_DASHES: usize = 150;
+const WRAP_ROWS: usize = 98;
+const PYTHON_ROWS: [usize; 3] = [510, 511, 512];
+const PYTHON_FSTRINGS: [usize; 3] = [200, 384, 385];
+const PYTHON_LAST_SAFE: usize = 200;
+const PYTHON_LAST_TABS: usize = 25;
+const FSTRING_OPENERS: usize = 255;
 
 // a word, which occurrence of it, and its color
 type Word<'a> = (&'a str, usize, Option<Kind>);
@@ -57,6 +69,43 @@ fn assert_well_formed(context: &str, text: &str, spans: &Spans) {
     }
 }
 
+fn assert_words(context: &str, text: &str, spans: &Spans, words: &[Word]) {
+    for &(word, nth, kind) in words {
+        let range = occurrence(text, word, nth);
+        let got: Vec<Option<Kind>> = range.clone().map(|byte| kind_at(spans, byte)).collect();
+        assert_eq!(
+            got,
+            vec![kind; range.len()],
+            "{context}: {word:?} occurrence {nth}"
+        );
+    }
+}
+
+fn assert_in_markdown(
+    highlights: &Highlights,
+    label: &str,
+    head: &str,
+    tail: &str,
+    text: &str,
+    refused: bool,
+) {
+    let markdown = format!("{head}{text}{tail}");
+    let spans = highlights.highlight("markdown", &markdown);
+    assert_words(
+        label,
+        &markdown,
+        &spans,
+        &[("# T", 0, Some(Kind::Function))],
+    );
+    if refused {
+        let body = head.len()..head.len() + text.len();
+        assert!(
+            body.clone().all(|byte| kind_at(&spans, byte).is_none()),
+            "{label}: a refused byte is colored"
+        );
+    }
+}
+
 #[test]
 fn every_language_colors_its_sample() {
     // AC 1: each sample has its words in their colors.
@@ -64,6 +113,7 @@ fn every_language_colors_its_sample() {
     // WHEN each sample is highlighted with a limit of 60 s
     // THEN every byte of the first occurrence of each listed word has its kind
     // AND a word listed as plain has no color on any byte
+    // Superseded 2026-12-23 (E7): the table also has the python, yaml, html and markdown samples of AC 17.
     let highlights = Highlights::new(GENEROUS);
     let cases: &[(&str, &str, &[Word])] = &[
         (
@@ -180,6 +230,52 @@ fn every_language_colors_its_sample() {
                 ("div", 0, Some(Kind::Type)),
                 ("id", 0, Some(Kind::Macro)),
                 ("\"x\"", 0, Some(Kind::String)),
+            ],
+        ),
+        (
+            "python",
+            "def run(a):\n    return a.go(\"s\", 1)  # c\n",
+            &[
+                ("def", 0, Some(Kind::Keyword)),
+                ("run", 0, Some(Kind::Function)),
+                ("go", 0, Some(Kind::Function)),
+                ("\"s\"", 0, Some(Kind::String)),
+                ("1", 0, Some(Kind::Number)),
+                ("# c", 0, Some(Kind::Comment)),
+            ],
+        ),
+        (
+            "yaml",
+            "a: \"s\"\nb: 1\nc: true # c\n",
+            &[
+                ("a", 0, None),
+                ("\"s\"", 0, Some(Kind::String)),
+                ("1", 0, Some(Kind::Number)),
+                ("true", 0, Some(Kind::Number)),
+                ("# c", 0, Some(Kind::Comment)),
+            ],
+        ),
+        (
+            "html",
+            "<p id=\"x\">t</p><script>let a = 1;</script><!-- c -->\n",
+            &[
+                ("p", 0, Some(Kind::Type)),
+                ("id", 0, Some(Kind::Macro)),
+                ("x", 0, Some(Kind::String)),
+                ("let", 0, Some(Kind::Keyword)),
+                ("1", 0, Some(Kind::Number)),
+                ("<!-- c -->", 0, Some(Kind::Comment)),
+            ],
+        ),
+        (
+            "markdown",
+            "# Title\n\nText `code`\n\n```rust\nfn main() {}\n```\n",
+            &[
+                ("# Title", 0, Some(Kind::Function)),
+                ("Text", 0, None),
+                ("code", 0, Some(Kind::String)),
+                ("fn", 0, Some(Kind::Keyword)),
+                ("main", 0, Some(Kind::Function)),
             ],
         ),
     ];
@@ -379,7 +475,7 @@ fn the_cache_keeps_languages_apart() {
 #[test]
 fn hostile_text_never_breaks_the_highlighter() {
     // AC 7: hostile text in every language gives well-formed spans.
-    // GIVEN the nine languages of AC 1
+    // GIVEN the nine languages of AC 1, and python, yaml, html and markdown
     // AND each hostile input repeated to about 8 KB
     // WHEN each pair is highlighted with a limit of 2 s, in a fresh Highlights
     // THEN the spans are in order, do not overlap and are not empty
@@ -395,6 +491,10 @@ fn hostile_text_never_breaks_the_highlighter() {
         "bash",
         "typescript",
         "tsx",
+        "python",
+        "yaml",
+        "html",
+        "markdown",
     ];
     let pieces = [
         "(",
@@ -422,4 +522,235 @@ fn hostile_text_never_breaks_the_highlighter() {
             assert_well_formed(&format!("{language} with {piece:?}"), &text, &spans);
         }
     }
+}
+
+#[test]
+fn markdown_colors_its_fences_and_headings() {
+    // AC 18: a fence names its language, a heading is a title, a code span is a string.
+    // GIVEN markdown "```JS\nlet a = 1;\n```\n"
+    // AND markdown "```nope\nlet a = 1;\n```\n"
+    // AND markdown "## `foo` option\n"
+    // AND markdown "---\na: \"s\"\n---\n"
+    // AND markdown "+++\na = \"s\"\n+++\n"
+    // AND markdown "<div><script>let a = 1;</script></div>\n"
+    // WHEN each is highlighted with a limit of 60 s
+    // THEN "let" in the first is Keyword
+    // AND "let" in the second is plain
+    // AND "foo" in the third is String and "option" is Function
+    // AND "s" in the fourth and in the fifth is String
+    // AND "div" in the sixth is Type and "let" is Keyword
+    let highlights = Highlights::new(GENEROUS);
+    let cases: &[(&str, &[Word])] = &[
+        (
+            "```JS\nlet a = 1;\n```\n",
+            &[("let", 0, Some(Kind::Keyword))],
+        ),
+        ("```nope\nlet a = 1;\n```\n", &[("let", 0, None)]),
+        (
+            "## `foo` option\n",
+            &[
+                ("foo", 0, Some(Kind::String)),
+                ("option", 0, Some(Kind::Function)),
+            ],
+        ),
+        ("---\na: \"s\"\n---\n", &[("\"s\"", 0, Some(Kind::String))]),
+        ("+++\na = \"s\"\n+++\n", &[("\"s\"", 0, Some(Kind::String))]),
+        (
+            "<div><script>let a = 1;</script></div>\n",
+            &[
+                ("div", 0, Some(Kind::Type)),
+                ("let", 0, Some(Kind::Keyword)),
+            ],
+        ),
+    ];
+    for (text, words) in cases {
+        let spans = highlights.highlight("markdown", text);
+        assert_words(&format!("{text:?}"), text, &spans, words);
+    }
+}
+
+#[test]
+fn deep_yaml_stays_plain() {
+    // AC 19: deep yaml ends no process and stays plain, alone and in markdown.
+    // GIVEN yaml "- " repeated n times, then "a", for n = 253, 254 and 255
+    // AND yaml rows for d = 0 to m: d spaces, "a:", a line feed, d spaces, "-", a line feed; then m + 1 spaces and "\"s\"", for m = 99, 126 and 127
+    // AND each text alone, in a markdown fence "# T\n\n```yaml\n" + text + "\n```\n", and as front matter "---\n" + text + "\n---\n\n# T\n"
+    // WHEN each is highlighted with a limit of 60 s
+    // THEN no text ends the process
+    // AND alone every text but m = 99 returns no spans, and that one has its string
+    // AND in both markdown forms "# T" is Function
+    // AND no byte of a refused text is in a span
+    let highlights = Highlights::new(GENEROUS);
+    let rows = |depth: usize| -> String {
+        let rows: String = (0..=depth)
+            .map(|d| {
+                let pad = " ".repeat(d);
+                format!("{pad}a:\n{pad}-\n")
+            })
+            .collect();
+        format!("{rows}{}\"s\"", " ".repeat(depth + 1))
+    };
+    let mut cases: Vec<(String, String, bool)> = YAML_NESTED
+        .iter()
+        .map(|&n| (format!("{n} dashes"), "- ".repeat(n) + "a", true))
+        .collect();
+    cases.extend(
+        YAML_ROWS
+            .iter()
+            .map(|&m| (format!("rows to {m}"), rows(m), m != YAML_ROWS_SAFE)),
+    );
+    for (label, text, refused) in &cases {
+        let alone = highlights.highlight("yaml", text);
+        let strings = if *refused { 0 } else { 1 };
+        assert_eq!(alone.len(), strings, "{label} alone");
+        assert_in_markdown(
+            &highlights,
+            &format!("{label} in a fence"),
+            "# T\n\n```yaml\n",
+            "\n```\n",
+            text,
+            *refused,
+        );
+        assert_in_markdown(
+            &highlights,
+            &format!("{label} as front matter"),
+            "---\n",
+            "\n---\n\n# T\n",
+            text,
+            *refused,
+        );
+    }
+}
+
+#[test]
+fn yaml_columns_never_wrap() {
+    // AC 19a: a text whose columns wrap in the scanner stays plain, it would end the process.
+    // GIVEN a byte order mark, 32_768 spaces, "- " repeated 150 times and a line feed
+    // AND rows for d = 0 to 97: d spaces, "?", a line feed, d spaces, "-", a line feed
+    // AND the same with 32_768 times "a" in quotes and a space in place of the mark and the spaces
+    // WHEN each is highlighted as yaml, alone and in a markdown fence, with a limit of 60 s
+    // THEN no text ends the process
+    // AND alone each returns no spans
+    // AND a byte order mark before "a: \"s\"" leaves the string its color
+    let highlights = Highlights::new(GENEROUS);
+    let rows: String = (0..WRAP_ROWS)
+        .map(|d| format!("{pad}?\n{pad}-\n", pad = " ".repeat(d)))
+        .collect();
+    let dashes = "- ".repeat(WRAP_DASHES);
+    let spaces = format!("\u{feff}{}{dashes}\n{rows}", " ".repeat(WRAP_COLUMNS));
+    let quoted = format!("\"{}\" {dashes}\n{rows}", "a".repeat(WRAP_COLUMNS));
+
+    for text in [&spaces, &quoted] {
+        assert_eq!(highlights.highlight("yaml", text).to_vec(), vec![]);
+        highlights.highlight("markdown", &format!("# T\n\n```yaml\n{text}\n```\n"));
+    }
+    assert_eq!(
+        highlights.highlight("yaml", "\u{feff}a: \"s\"\n").to_vec(),
+        vec![(6..9, Kind::String)]
+    );
+}
+
+#[test]
+fn deep_python_stays_plain() {
+    // AC 20: deep python ends no process and stays plain, alone and in a markdown fence.
+    // GIVEN python rows for d = 0 to n - 1: d spaces, "if x:", a line feed; then n spaces, the string, a line feed
+    // AND the string is "s" for n = 510, 511 and 512
+    // AND for n = 200, 384 and 385 the string is "f\"{" repeated 255 times
+    // AND each text alone and in a markdown fence "# T\n\n```python\n" + text + "\n```\n"
+    // WHEN each is highlighted with a limit of 60 s
+    // THEN no text ends the process
+    // AND alone every text but n = 200 returns no spans
+    // AND n = 200, the one the guard lets through, returns spans
+    // AND in the fence "# T" is Function
+    // AND no byte of a refused text is in a span
+    let highlights = Highlights::new(GENEROUS);
+    let rows = |n: usize, string: &str| -> String {
+        let defs: String = (0..n)
+            .map(|d| format!("{}if x:\n", " ".repeat(d)))
+            .collect();
+        format!("{defs}{}{string}\n", " ".repeat(n))
+    };
+    let mut cases: Vec<(String, String, bool)> = PYTHON_ROWS
+        .iter()
+        .map(|&n| (format!("{n} rows, a string"), rows(n, "\"s\""), true))
+        .collect();
+    cases.extend(PYTHON_FSTRINGS.iter().map(|&n| {
+        let openers = "f\"{".repeat(FSTRING_OPENERS);
+        (
+            format!("{n} rows, f-strings"),
+            rows(n, &openers),
+            n != PYTHON_LAST_SAFE,
+        )
+    }));
+    for (label, text, refused) in &cases {
+        let alone = highlights.highlight("python", text);
+        if *refused {
+            assert_eq!(alone.to_vec(), vec![], "{label} alone");
+        } else {
+            assert!(!alone.is_empty(), "{label} alone");
+        }
+        assert_in_markdown(
+            &highlights,
+            &format!("{label} in a fence"),
+            "# T\n\n```python\n",
+            "\n```\n",
+            text,
+            *refused,
+        );
+    }
+}
+
+#[test]
+fn the_guards_leave_normal_text_alone() {
+    // AC 21: the last text each guard lets through is colored, the first it refuses is plain.
+    // GIVEN yaml "- " repeated 50 times, then "a"
+    // AND yaml "- " repeated 51 times, then "a"
+    // AND python "if x:", a line feed, 200 spaces, "pass", a line feed
+    // AND python "if x:", a line feed, 201 spaces, "pass", a line feed
+    // AND python "if x:", a line feed, 25 tabs, "pass", a line feed, and the same with 26 tabs
+    // WHEN each is highlighted with a limit of 60 s
+    // THEN the first yaml returns String 100..101
+    // AND the second yaml returns no spans
+    // AND the first python returns Keyword 0..2 and Keyword 206..210
+    // AND the second python returns no spans
+    // AND 25 tabs return Keyword 0..2 and Keyword 31..35, 26 return no spans
+    let highlights = Highlights::new(GENEROUS);
+    let python = |spaces: usize| format!("if x:\n{}pass\n", " ".repeat(spaces));
+    assert_eq!(
+        highlights
+            .highlight("yaml", &("- ".repeat(YAML_LAST_SAFE) + "a"))
+            .to_vec(),
+        vec![(100..101, Kind::String)]
+    );
+    assert_eq!(
+        highlights
+            .highlight("yaml", &("- ".repeat(YAML_LAST_SAFE + 1) + "a"))
+            .to_vec(),
+        vec![]
+    );
+    assert_eq!(
+        highlights
+            .highlight("python", &python(PYTHON_LAST_SAFE))
+            .to_vec(),
+        vec![(0..2, Kind::Keyword), (206..210, Kind::Keyword)]
+    );
+    assert_eq!(
+        highlights
+            .highlight("python", &python(PYTHON_LAST_SAFE + 1))
+            .to_vec(),
+        vec![]
+    );
+    let tabs = |tabs: usize| format!("if x:\n{}pass\n", "\t".repeat(tabs));
+    assert_eq!(
+        highlights
+            .highlight("python", &tabs(PYTHON_LAST_TABS))
+            .to_vec(),
+        vec![(0..2, Kind::Keyword), (31..35, Kind::Keyword)]
+    );
+    assert_eq!(
+        highlights
+            .highlight("python", &tabs(PYTHON_LAST_TABS + 1))
+            .to_vec(),
+        vec![]
+    );
 }

@@ -15,6 +15,9 @@ use tree_sitter::{
 const MAX_TEXT: usize = 2 * 1024 * 1024;
 const LIMIT: Duration = Duration::from_secs(5);
 const MAX_SLOW: usize = 4;
+const MAX_INJECTION_DEPTH: u8 = 2;
+const MAX_YAML_NESTING: usize = 200;
+const MAX_PYTHON_INDENT: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -57,7 +60,7 @@ impl Highlights {
     }
 
     pub fn highlight(&self, language: &str, text: &str) -> Spans {
-        let Some(grammar) = GRAMMARS.iter().find(|grammar| grammar.name == language) else {
+        let Some(grammar) = grammar_named(language) else {
             return Spans::default();
         };
         if text.is_empty() || text.len() > MAX_TEXT {
@@ -82,7 +85,8 @@ impl Highlights {
         };
         let started = Instant::now();
         let mut kinds = vec![None; text.len()];
-        let in_time = paint(compiled, text, &mut kinds, started + self.limit);
+        let deadline = started + self.limit;
+        let in_time = paint(grammar, compiled, text, &mut kinds, deadline, 0);
         let spans = if in_time {
             runs(&kinds)
         } else {
@@ -118,6 +122,8 @@ struct Grammar {
     name: &'static str,
     language: fn() -> Language,
     highlights: &'static [&'static str],
+    injections: &'static str,
+    safe: fn(&str) -> bool,
     compiled: OnceLock<Option<Compiled>>,
 }
 
@@ -126,6 +132,7 @@ struct Compiled {
     query: Query,
     kinds: Vec<Option<Option<Kind>>>,
     local: Vec<bool>,
+    injections: Query,
 }
 
 impl Grammar {
@@ -138,8 +145,20 @@ impl Grammar {
             name,
             language,
             highlights,
+            injections: "",
+            safe: |_| true,
             compiled: OnceLock::new(),
         }
+    }
+
+    const fn injecting(mut self, injections: &'static str) -> Grammar {
+        self.injections = injections;
+        self
+    }
+
+    const fn guarded(mut self, safe: fn(&str) -> bool) -> Grammar {
+        self.safe = safe;
+        self
     }
 
     fn compiled(&self) -> Option<&Compiled> {
@@ -149,11 +168,15 @@ impl Grammar {
     fn compile(&self) -> Option<Compiled> {
         let started = Instant::now();
         let language = (self.language)();
-        let query = Query::new(&language, &self.highlights.join("\n"))
-            .inspect_err(|error| {
-                warn!(language = self.name, error = %error, "grammar failed to load");
-            })
-            .ok()?;
+        let compile = |source: &str| {
+            Query::new(&language, source)
+                .inspect_err(|error| {
+                    warn!(language = self.name, error = %error, "grammar failed to load");
+                })
+                .ok()
+        };
+        let query = compile(&self.highlights.join("\n"))?;
+        let injections = compile(self.injections)?;
 
         let kinds = query
             .capture_names()
@@ -181,12 +204,13 @@ impl Grammar {
             query,
             kinds,
             local,
+            injections,
         })
     }
 }
 
 // a later capture paints over an earlier one, so "ours" goes last
-static GRAMMARS: [Grammar; 9] = [
+static GRAMMARS: [Grammar; 14] = [
     Grammar::new(
         "rust",
         || tree_sitter_rust::LANGUAGE.into(),
@@ -263,7 +287,51 @@ static GRAMMARS: [Grammar; 9] = [
             tree_sitter_typescript::HIGHLIGHTS_QUERY,
         ],
     ),
+    Grammar::new(
+        "python",
+        || tree_sitter_python::LANGUAGE.into(),
+        &[
+            tree_sitter_python::HIGHLIGHTS_QUERY,
+            "(call function: (attribute attribute: (identifier) @function.method))",
+        ],
+    )
+    .guarded(python_safe),
+    Grammar::new(
+        "yaml",
+        || tree_sitter_yaml::LANGUAGE.into(),
+        &[tree_sitter_yaml::HIGHLIGHTS_QUERY],
+    )
+    .guarded(yaml_safe),
+    Grammar::new(
+        "html",
+        || tree_sitter_html::LANGUAGE.into(),
+        &[tree_sitter_html::HIGHLIGHTS_QUERY],
+    )
+    .injecting(tree_sitter_html::INJECTIONS_QUERY),
+    Grammar::new(
+        "markdown",
+        || tree_sitter_md::LANGUAGE.into(),
+        &["(atx_heading) @text.title"],
+    )
+    .injecting(
+        r#"
+(fenced_code_block (info_string (language) @injection.language) (code_fence_content) @injection.content)
+((inline) @injection.content (#set! injection.language "markdown_inline"))
+((html_block) @injection.content (#set! injection.language "html"))
+((minus_metadata) @injection.content (#set! injection.language "yaml"))
+((plus_metadata) @injection.content (#set! injection.language "toml"))
+"#,
+    ),
+    Grammar::new(
+        "markdown_inline",
+        || tree_sitter_md::INLINE_LANGUAGE.into(),
+        &["(code_span) @text.literal"],
+    ),
 ];
+
+fn grammar_named(name: &str) -> Option<&'static Grammar> {
+    GRAMMARS.iter().find(|grammar| grammar.name == name)
+}
 
 // the first entry that starts the capture's name wins
 const NAMES: [(&str, Option<Kind>); 38] = [
@@ -307,7 +375,66 @@ const NAMES: [(&str, Option<Kind>); 38] = [
     ("punctuation", None),
 ];
 
-fn paint(compiled: &Compiled, text: &str, kinds: &mut [Option<Kind>], deadline: Instant) -> bool {
+fn fence_language(name: &str) -> &str {
+    match name {
+        "rs" => "rust",
+        "js" | "jsx" => "javascript",
+        "ts" => "typescript",
+        "py" => "python",
+        "sh" | "shell" => "bash",
+        "yml" => "yaml",
+        "md" => "markdown",
+        "jsonc" => "json",
+        "golang" => "go",
+        _ => name,
+    }
+}
+
+// too deep for a scanner's saved state ends the process: YAML at 254 levels, Python at 384
+fn yaml_safe(text: &str) -> bool {
+    text.split(['\n', '\r']).all(|line| {
+        let line = line.as_bytes();
+        let indicator = |at: usize| {
+            matches!(line[at], b'-' | b'?' | b':')
+                && matches!(line.get(at + 1), None | Some(b' ' | b'\t' | 0))
+        };
+        let lead = (0..line.len())
+            .find(|&at| !(matches!(line[at], b' ' | b'\t' | b'>') || indicator(at)))
+            .unwrap_or(line.len());
+        let rest = (lead..line.len()).filter(|&at| indicator(at)).count();
+        // past that its column counter wraps, and nesting starts over from below zero
+        line.len() <= i16::MAX as usize && 2 * lead + rest <= MAX_YAML_NESTING
+    })
+}
+
+fn python_safe(text: &str) -> bool {
+    let mut width = 0;
+    let mut continued = false;
+    text.bytes().all(|byte| {
+        match byte {
+            b' ' => width += 1,
+            b'\t' => width += 8,
+            b'\\' => {}
+            b'\r' | b'\n' if continued => {}
+            _ => width = 0,
+        }
+        // a continuation's line break can be CRLF
+        continued = byte == b'\\' || (continued && byte == b'\r');
+        width <= MAX_PYTHON_INDENT
+    })
+}
+
+fn paint(
+    grammar: &Grammar,
+    compiled: &Compiled,
+    text: &str,
+    kinds: &mut [Option<Kind>],
+    deadline: Instant,
+    depth: u8,
+) -> bool {
+    if !(grammar.safe)(text) {
+        return true;
+    }
     let check = || {
         if Instant::now() < deadline {
             ControlFlow::Continue(())
@@ -345,6 +472,48 @@ fn paint(compiled: &Compiled, text: &str, kinds: &mut [Option<Kind>], deadline: 
         let capture = found.captures()[*index];
         if let Some(kind) = compiled.kinds[capture.index as usize] {
             kinds[capture.node.byte_range()].fill(kind);
+        }
+    }
+
+    if depth < MAX_INJECTION_DEPTH && compiled.injections.pattern_count() > 0 {
+        let mut querying = |_: &QueryCursorState| check();
+        let mut cursor = QueryCursor::new();
+        let mut matches = cursor.matches_with_options(
+            &compiled.injections,
+            tree.root_node(),
+            bytes,
+            QueryCursorOptions::new().progress_callback(&mut querying),
+        );
+        while let Some(found) = matches.next() {
+            let mut language = compiled
+                .injections
+                .property_settings(found.pattern_index)
+                .first()
+                .and_then(|property| property.value.as_deref())
+                .map(str::to_owned);
+            let mut content = None;
+            for capture in found.captures() {
+                let range = capture.node.byte_range();
+                match compiled.injections.capture_names()[capture.index as usize] {
+                    "injection.language" => language = Some(text[range].to_ascii_lowercase()),
+                    "injection.content" => content = Some(range),
+                    _ => {}
+                }
+            }
+
+            let (Some(language), Some(content)) = (language, content) else {
+                continue;
+            };
+            let Some(grammar) = grammar_named(fence_language(&language)) else {
+                continue;
+            };
+            let Some(compiled) = grammar.compiled() else {
+                continue;
+            };
+            let (text, kinds) = (&text[content.clone()], &mut kinds[content]);
+            if !paint(grammar, compiled, text, kinds, deadline, depth + 1) {
+                return false;
+            }
         }
     }
 

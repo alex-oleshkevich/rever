@@ -102,7 +102,7 @@ Read a change comfortably. Needs: E3, E4, E5.
 Correct colors, never in the way. Needs: E6.
 
 - ✅ Rust, TypeScript, TSX, JavaScript, Go, JSON, TOML, CSS and Bash; other files stay plain
-- 📋 Markdown with its code fences, HTML, YAML and Python
+- ✅ Markdown with its code fences, HTML with its scripts and styles, YAML and Python
 - 📋 The rest of the 23 curated, permissively licensed tree-sitter grammars, all listed in the asset manifest
 - ✅ Both sides colored through `Diff`'s highlighter hook with the core's `Highlights`
 - ✅ Plain text first, colors within 100 ms; a text that takes over 5 s stays plain
