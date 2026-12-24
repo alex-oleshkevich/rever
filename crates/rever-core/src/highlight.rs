@@ -67,7 +67,8 @@ impl Highlights {
         let Some(grammar) = grammar_named(language, text) else {
             return Spans::default();
         };
-        if text.is_empty() || text.len() > MAX_TEXT {
+        // the C scanners take a NUL for the end of the text; Kotlin's then loses count and aborts
+        if text.is_empty() || text.len() > MAX_TEXT || text.contains('\0') {
             return Spans::default();
         }
 

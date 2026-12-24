@@ -38,6 +38,7 @@ const RUBY_SLASHES_LAST_SAFE: usize = 199;
 const RUBY_LETTERS_LAST_SAFE: usize = 255;
 const KOTLIN_DOLLARS: [usize; 3] = [512, 513, 514];
 const KOTLIN_DOLLARS_LAST_SAFE: usize = 500;
+const KOTLIN_OPEN_STRINGS: usize = 600;
 const SCANNER_CHARS: usize = 200_000;
 const SCANNER_LIMIT: Duration = Duration::from_millis(500);
 const SCANNER_BOUND: Duration = Duration::from_secs(5);
@@ -1074,6 +1075,27 @@ fn nested_kotlin_strings_stay_plain() {
             "\n```\n",
             &text,
             true,
+        );
+    }
+}
+
+#[test]
+fn a_text_with_a_nul_stays_plain() {
+    // A NUL ends a scanner's string early, so strings nest without any "$".
+    // GIVEN kotlin "val y = \"\0;\n" 600 times
+    // AND rust "fn a() {}\0"
+    // WHEN each is highlighted
+    // THEN no text ends the process
+    // AND each returns no spans
+    let highlights = Highlights::new(GENEROUS);
+    for (language, text) in [
+        ("kotlin", "val y = \"\0;\n".repeat(KOTLIN_OPEN_STRINGS)),
+        ("rust", "fn a() {}\0".to_string()),
+    ] {
+        assert_eq!(
+            highlights.highlight(language, &text).to_vec(),
+            vec![],
+            "{language}"
         );
     }
 }
