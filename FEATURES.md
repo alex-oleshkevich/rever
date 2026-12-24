@@ -28,14 +28,14 @@ Proves gpui-component's `Diff` and the toolchain before anything else is built. 
 
 The Elm-style core with nothing but settings in it. Needs: nothing.
 
-- 📋 `rever-model` with `Msg`, `State`, `Effect` and a pure `update`; `rever-core` with `Core::start`, `send`, `state`, `shutdown` and the runtime on its own thread
-- 📋 The UI channel polled first, a bounded results channel. Job cancellation lands with the first job (E5)
-- 📋 `rever.lock`: one rever per user; a second launch exits and says why
-- 📋 `settings.toml` read and written with comments kept, atomically, writes finished before exit; reload on request. Project values land with the scope switch (E4)
-- 📋 Status-bar notices as state: dismissed, or cleared when their cause is fixed. Timed notices land with their first user
-- 📋 The E0 diff spike moves to `just spike`; the app opens an empty window
-- 📋 Logs: daily files, seven kept; panics logged with their backtrace
-- 📋 Gates in `just verify`: no gpui in `rever-core`, clippy bans, `cargo deny` with the allow-list and its build-time exceptions. CI on three OSes waits for a remote
+- ✅ `rever-model` with `Msg`, `State`, `Effect` and a pure `update`; `rever-core` with `Core::start`, `send`, `state`, `shutdown` and the runtime on its own thread
+- ✅ The UI channel polled first, a bounded results channel. Job cancellation lands with the first job (E5)
+- ✅ `rever.lock`: one rever per user; a second launch exits and says why
+- ✅ `settings.toml` read and written with comments kept, atomically, writes finished before exit; reload on request. Project values land with the scope switch (E4)
+- ✅ Status-bar notices as state: dismissed, or cleared when their cause is fixed. Timed notices land with their first user
+- ✅ The E0 diff spike moves to `just spike`; the app opens an empty window
+- ✅ Logs: daily files, seven kept; panics logged with their backtrace
+- ✅ Gates in `just verify`: no gpui in `rever-core`, clippy bans, `cargo deny` with the allow-list and its build-time exceptions. CI on three OSes waits for a remote
 
 ## E2. App shell (S)
 
