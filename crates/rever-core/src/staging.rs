@@ -428,21 +428,7 @@ impl Cli {
         let Some(branch) = self.check(job).await?.branch else {
             return Err(moved_on());
         };
-        let command = user_command(&self.program, &job.repo);
-        let args = argv(&["config", "--get", "core.sshCommand"]);
-        let config = self
-            .run_command(command, &job.repo, args, &[1], None)
-            .await?;
-        let config = String::from_utf8_lossy(&config);
-        let config = Some(config.trim_end()).filter(|config| !config.is_empty());
-
-        let mut command = user_command(&self.program, &job.repo);
-        command.env("LC_ALL", "C");
-        let env_command = env::var("GIT_SSH_COMMAND").ok();
-        let git_ssh = env::var("GIT_SSH").ok();
-        if let Some(ssh) = batch_ssh(env_command.as_deref(), config, git_ssh.as_deref()) {
-            command.env("GIT_SSH_COMMAND", ssh);
-        }
+        let mut command = self.remote_command(&job.repo).await?;
         command.args(["push", "--porcelain"]);
         if to.upstream.is_none() {
             command.arg("-u");
@@ -453,6 +439,23 @@ impl Cli {
         job.finish(command, &[], started).await?;
 
         Ok(format!("Pushed to {}/{branch}", to.remote))
+    }
+
+    pub(crate) async fn remote_command(&self, repo: &Path) -> Result<Command, String> {
+        let command = user_command(&self.program, repo);
+        let args = argv(&["config", "--get", "core.sshCommand"]);
+        let config = self.run_command(command, repo, args, &[1], None).await?;
+        let config = String::from_utf8_lossy(&config);
+        let config = Some(config.trim_end()).filter(|config| !config.is_empty());
+
+        let mut command = user_command(&self.program, repo);
+        command.env("LC_ALL", "C");
+        let env_command = env::var("GIT_SSH_COMMAND").ok();
+        let git_ssh = env::var("GIT_SSH").ok();
+        if let Some(ssh) = batch_ssh(env_command.as_deref(), config, git_ssh.as_deref()) {
+            command.env("GIT_SSH_COMMAND", ssh);
+        }
+        Ok(command)
     }
 
     pub(crate) async fn push_to(&self, repo: &Path, staging: &Staging) -> Option<PushTo> {
@@ -550,7 +553,7 @@ impl Job<'_> {
     }
 }
 
-// for commit and push: hooks inherit this environment, and would inherit any `-c` option too
+// the hooks of commit and push inherit this environment, and would inherit any `-c` option too
 fn user_command(program: &Path, repo: &Path) -> Command {
     let mut command = spawn::command(program);
     command.current_dir(repo).env("GIT_TERMINAL_PROMPT", "0");
@@ -626,6 +629,19 @@ fn lock_left(output: &str) -> Option<String> {
     ))
 }
 
+pub(crate) fn host_key_failure(output: &str, then: &str) -> Option<String> {
+    // ssh reports a changed key as a failed verification too
+    if output.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
+        Some("This server's ssh key has changed. Find out why before you connect again".into())
+    } else if output.contains("Host key verification failed") {
+        Some(format!(
+            "This server's ssh key isn't trusted yet. Connect once with ssh in a terminal, then {then}"
+        ))
+    } else {
+        None
+    }
+}
+
 fn push_failure(output: &str, remote: &str, branch: &str) -> String {
     let refused = output
         .lines()
@@ -646,9 +662,8 @@ fn push_failure(output: &str, remote: &str, branch: &str) -> String {
         };
     }
     let says = |sign: &str| output.contains(sign);
-    if says("Host key verification failed") {
-        "This server's ssh key isn't trusted yet. Connect once with ssh in a terminal, then push"
-            .into()
+    if let Some(text) = host_key_failure(output, "push") {
+        text
     } else if says("Permission denied (")
         || says("could not read Username")
         || says("could not read Password")

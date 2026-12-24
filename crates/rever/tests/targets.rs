@@ -21,6 +21,7 @@ fn repo() -> Arc<Repo> {
         head: Some("refs/heads/feature".into()),
         dirty: true,
         base: Some("refs/remotes/origin/main".into()),
+        remotes: Default::default(),
         branches: [
             Branch {
                 refname: "refs/heads/main".into(),

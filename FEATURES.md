@@ -212,17 +212,16 @@ Connect to GitLab safely. Needs: E4.
 - ✅ Instance version read on connect
 - ✅ Wrong, expired and too narrow tokens, rate limits, certificates and wrong addresses explained
 
-## E14. MR picker and checkout (L)
+## E14. Open a merge request (M)
 
 Review the MRs of an open repository. Needs: E8, E13.
 
-- 📋 The project's forge comes from its remote's host, matched to an account
-- 📋 MR picker in the target picker: review requested from you, yours, then all open, refreshed in the background; Forgejo listed per repository
-- 📋 Open by `#123`, `!123` or a pasted URL, closed and merged too; the MR's state in the Overview header
-- 📋 Opening an MR fetches its head into `refs/rever/mr/<N>/` and checks out a detached worktree, on this computer or over ssh; hooks off; removed when the review closes (D30)
-- 📋 `rever-cli` with `askpass`; `GIT_ASKPASS` through it, tested from a path with spaces on Windows; tokens never in argv or git config
-- 📋 Base SHA exactly as the forge computes it; rename threshold `-M50%`; generated files through `check-attr`
-- 📋 GitHub and GitLab first
+- ✅ The project's account comes from its remotes' addresses
+- ✅ Open by `!123`, `#123` or a pasted URL, merged and closed too; every failure says what to do
+- ✅ The head is fetched by its commit into `refs/rever/mr/<N>/`, over https or ssh, hooks off; nothing else in the repository changes
+- ✅ git gets the token from a credential helper set for that one command; never in argv or git config
+- ✅ Base commit exactly as GitLab computes it; rename threshold `-M50%`; generated files through `check-attr`
+- 📋 The list in the target picker: review requested from you, yours, then all open, refreshed each time it opens
 
 ## E15. Threads and comment now (L)
 
@@ -230,6 +229,7 @@ Read and answer an MR's discussion. Needs: E11, E14.
 
 - 📋 Overview: description, general discussion with replies, outdated threads with their file and line; sanitized markdown
 - 📋 Changes sidebar: the Overview at the top
+- 📋 The MR's title and state in the picker button and the Overview header
 - 📋 Existing threads inline: reply, resolve, unresolve
 - 📋 **Comment now** (`Ctrl+Shift+Enter`): posts at once with a "Posting…" state; on failure the text returns to the composer
 - 📋 Reply now (`Enter` in a reply field), with GitHub's root comment id
@@ -268,9 +268,17 @@ Follow a change across pushes, including force-pushes. Needs: E17.
 - 📋 Compare any two pushes through `git merge-tree --write-tree`, hiding changes that come only from a rebase (right-click to show them); a conflicting replay shows the plain diff and says so
 - 📋 Force push that breaks "since last review" falls back to the full diff and says so
 
+## E30. MR checkout (M)
+
+An MR's files on disk, for the editor and the agent. Needs: E18.
+
+- 📋 A detached worktree per MR, on this computer or over ssh; hooks off (D30)
+- 📋 Removed when the review closes, unless it holds changes or a commit of yours
+- 📋 The notice about a missing or rejected account opens Accounts
+
 ## E29. GitHub (L)
 
-The steps of E13 to E18 for GitHub (D32). Needs: E18.
+The steps of E13 to E18 and E30 for GitHub (D32). Needs: E30.
 
 - 📋 Accounts with a kind; `gh`, `glab` and `REVER_TOKEN_<HOST>` as token sources; GraphQL `errors`
 - 📋 The GitHub lines of E14 to E17, moved here when each of them is planned
@@ -313,9 +321,9 @@ Bring your own ACP agent to explain the change. Needs: E4, E11.
 
 ## E22. MCP tools and remote agents (M)
 
-Give agents the review, wherever they run. Needs: E14, E15, E19, E21.
+Give agents the review, wherever they run. Needs: E15, E19, E21, E30.
 
-- 📋 MCP server on `127.0.0.1` with a session token; `rever-cli mcp` stdio bridge
+- 📋 MCP server on `127.0.0.1` with a session token; the new console binary `rever-cli` with its `mcp` stdio bridge
 - 📋 Tools: `get_review`, `get_diff`, `read_file`, `list_threads`, answered from core state or through git
 - 📋 The agent's cwd is the MR's worktree
 - 📋 Remote agents started through `ssh host sh -s` with an exporting start script that ends in `exec`

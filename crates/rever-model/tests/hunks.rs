@@ -20,6 +20,7 @@ fn sample_repo() -> Repo {
         head: Some("refs/heads/main".into()),
         dirty: true,
         base: None,
+        remotes: Default::default(),
         branches: [Branch {
             refname: "refs/heads/main".into(),
             name: "main".into(),

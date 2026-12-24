@@ -163,7 +163,7 @@ impl Render for HistoryView {
                     let select_view = view.clone();
                     let project_id = review.project_id;
                     let history = review.history.clone();
-                    let branch = matches!(history, Target::Branch { .. });
+                    let branch = matches!(history, Target::Branch { .. } | Target::Mr { .. });
                     let short = sha.chars().take(SHA_LENGTH).collect::<String>();
                     let subject = display_text(&commit.subject);
                     let highlighted = selected.as_ref() == Some(&sha);

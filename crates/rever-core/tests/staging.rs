@@ -1974,6 +1974,7 @@ async fn push_text(rig: &Rig) -> String {
 // WHEN Push is sent with "Permission denied (publickey)." and with "Host key verification failed."
 // THEN the texts are the ones for a password and for an untrusted key
 // AND the script was given `-o BatchMode=yes`
+// Added 2026-12-24 (E14): when ssh warns that the host's key has changed, the text says that instead
 #[tokio::test]
 async fn ssh_refusals_are_explained() {
     assert!(
@@ -2004,6 +2005,15 @@ async fn ssh_refusals_are_explained() {
     assert_eq!(
         push_text(&rig).await,
         "This server's ssh key isn't trusted yet. Connect once with ssh in a terminal, then push"
+    );
+    fs::write(
+        &message,
+        "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key verification failed.\n",
+    )
+    .unwrap();
+    assert_eq!(
+        push_text(&rig).await,
+        "This server's ssh key has changed. Find out why before you connect again"
     );
 
     assert!(

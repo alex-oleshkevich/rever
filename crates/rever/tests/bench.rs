@@ -340,6 +340,7 @@ async fn review_suite(cx: &mut TestAppContext) {
         stored: Stored::Loaded,
         staging: Arc::default(),
         part: Default::default(),
+        diff_refs: None,
         load_id: JobId(0),
         message: Default::default(),
     };
@@ -525,6 +526,7 @@ fn review_with(files: &Arc<[Arc<FileDiff>]>, viewed: Arc<BTreeMap<Arc<str>, Arc<
         stored: Stored::Loaded,
         staging: Arc::default(),
         part: Default::default(),
+        diff_refs: None,
         load_id: JobId(0),
         message: Default::default(),
     }

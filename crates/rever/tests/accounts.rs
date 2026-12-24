@@ -305,7 +305,7 @@ fn unauthorized(_: &Request) -> Answer {
     Answer {
         status: 401,
         headers: Vec::new(),
-        body: String::new(),
+        body: Vec::new(),
     }
 }
 

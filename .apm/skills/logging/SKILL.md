@@ -17,7 +17,7 @@ Each binary installs one subscriber in `main`:
 | Binary | Sink | Why |
 |---|---|---|
 | `rever` | `<state>/rever/rever.YYYY-MM-DD.log` | a GUI has no terminal |
-| `rever-cli askpass`, `rever-cli mcp` | `<state>/rever/cli.YYYY-MM-DD.log` | stdio is the protocol |
+| `rever-cli mcp` | `<state>/rever/cli.YYYY-MM-DD.log` | stdio is the protocol |
 
 `<state>` comes from `etcetera` (XDG state dir on Linux, the platform equivalent elsewhere). Files
 rotate daily and keep 7, written by a background thread whose guard lives in `main`. Return from
@@ -47,6 +47,6 @@ warn!(error = format!("{error:#}"), "submit failed");
 - **Text from outside** (paths, forge text, agent output, remote stderr) goes in a `?` field or a
   plain string field, which `fmt` escapes. `%` and the message text are written raw.
 - Errors: `error = format!("{error:#}")`, the whole chain on one escaped line.
-- **Never log a secret.** Tokens, askpass answers, auth headers and agent env values get a `Debug`
+- **Never log a secret.** Tokens, auth headers and agent env values get a `Debug`
   impl that prints a label or length. A redaction `Debug` has a test that formats a secret and
   checks it is absent.

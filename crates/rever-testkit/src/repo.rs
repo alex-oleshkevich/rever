@@ -27,13 +27,13 @@ impl FixtureRepo {
     }
 }
 
-struct Git<'a> {
-    dir: &'a Path,
-    home: &'a Path,
+pub(crate) struct Git<'a> {
+    pub(crate) dir: &'a Path,
+    pub(crate) home: &'a Path,
 }
 
 impl Git<'_> {
-    fn run(&self, args: &[&str], env: &[(&str, &str)], input: &[u8]) -> String {
+    pub(crate) fn run(&self, args: &[&str], env: &[(&str, &str)], input: &[u8]) -> String {
         let mut command = Command::new("git");
         for (key, _) in env::vars_os() {
             if key.to_string_lossy().starts_with("GIT_") {
@@ -70,11 +70,11 @@ impl Git<'_> {
             .to_owned()
     }
 
-    fn git(&self, args: &[&str]) -> String {
+    pub(crate) fn git(&self, args: &[&str]) -> String {
         self.run(args, &[], &[])
     }
 
-    fn commit(&self, date: &str, message: &str) {
+    pub(crate) fn commit(&self, date: &str, message: &str) {
         self.run(
             &["commit", "-q", "-m", message],
             &[("GIT_AUTHOR_DATE", date), ("GIT_COMMITTER_DATE", date)],
@@ -82,18 +82,18 @@ impl Git<'_> {
         );
     }
 
-    fn hash(&self, contents: &str) -> String {
+    pub(crate) fn hash(&self, contents: &str) -> String {
         self.run(&["hash-object", "-w", "--stdin"], &[], contents.as_bytes())
     }
 
-    fn write(&self, rel: &str, contents: impl AsRef<[u8]>) {
+    pub(crate) fn write(&self, rel: &str, contents: impl AsRef<[u8]>) {
         let file = self.dir.join(rel);
         fs::create_dir_all(file.parent().expect("fixture file has a parent"))
             .expect("create fixture dir");
         fs::write(&file, contents).expect("write fixture file");
     }
 
-    fn append(&self, rel: &str, text: &str) {
+    pub(crate) fn append(&self, rel: &str, text: &str) {
         let mut file = OpenOptions::new()
             .append(true)
             .open(self.dir.join(rel))
@@ -107,7 +107,7 @@ fn null_device() -> &'static str {
     if cfg!(windows) { "NUL" } else { "/dev/null" }
 }
 
-fn init<'a>(dir: &'a Path, home: &'a Path) -> Git<'a> {
+pub(crate) fn init<'a>(dir: &'a Path, home: &'a Path) -> Git<'a> {
     fs::create_dir_all(dir).expect("create fixture dir");
     let g = Git { dir, home };
     g.git(&["init", "-q", "-b", "main"]);
@@ -463,7 +463,7 @@ pub fn remote_pair() -> (FixtureRepo, PathBuf) {
 }
 
 #[cfg(unix)]
-fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+pub(crate) fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let path = dir.join(name);
     let mut child = Command::new("sh")
         .arg("-c")

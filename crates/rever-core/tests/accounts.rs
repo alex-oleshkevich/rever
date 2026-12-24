@@ -119,7 +119,7 @@ fn reply(status: u16, body: &str) -> Answer {
     Answer {
         status,
         headers: Vec::new(),
-        body: body.to_string(),
+        body: body.into(),
     }
 }
 
@@ -966,13 +966,13 @@ async fn rate_limits() {
     let after_42 = FakeGitLab::start(|_| Answer {
         status: 429,
         headers: vec![("Retry-After".to_string(), "42".to_string())],
-        body: "slow down".to_string(),
+        body: "slow down".into(),
     });
     let no_header = FakeGitLab::start(|_| reply(429, "slow down"));
     let huge = FakeGitLab::start(|_| Answer {
         status: 429,
         headers: vec![("Retry-After".to_string(), "99999999".to_string())],
-        body: "slow down".to_string(),
+        body: "slow down".into(),
     });
     let root = TempDir::new().unwrap();
     let store = mock_store();
@@ -1024,7 +1024,7 @@ async fn not_gitlab() {
         FakeGitLab::start(|_| Answer {
             status: 302,
             headers: vec![("Location".to_string(), "/users/sign_in".to_string())],
-            body: String::new(),
+            body: Vec::new(),
         }),
     ];
     let root = TempDir::new().unwrap();
@@ -1092,7 +1092,7 @@ async fn redirects_are_not_followed() {
             "Location".to_string(),
             format!("{second_url}/api/v4/metadata"),
         )],
-        body: String::new(),
+        body: Vec::new(),
     });
     let root = TempDir::new().unwrap();
     let store = mock_store();

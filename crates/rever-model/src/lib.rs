@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 mod account;
 mod draft;
+mod forge;
 mod review;
 mod staging;
 
@@ -13,11 +14,12 @@ pub use account::{
     Account, AccountCall, AccountCheck, AccountError, AccountInput, AccountReply, Secret,
 };
 pub use draft::{Anchor, Draft, DraftId, DraftInput, LineRef, LineSide, SavedReview, Stored};
+pub use forge::{DiffRefs, ForgeCall, ForgeProject, ForgeReply, reads_as_mr};
 pub use review::{
     Branch, Commit, FileDiff, FileKind, FileLoad, FileStatus, FileText, GitCheck, GitJob,
-    GitOutput, JobId, Listing, Load, OpenFile, Project, ProjectId, ProjectLoad, Repo, Review,
-    ReviewId, Source, Target, active_settings, commit_span, default_target, is_shown, is_viewed,
-    starts_collapsed, target_choices, tree_order,
+    GitOutput, JobId, Listing, Load, OpenFile, Project, ProjectId, ProjectLoad, Remote, Repo,
+    Review, ReviewId, Source, Target, active_settings, commit_span, default_target, is_shown,
+    is_viewed, starts_collapsed, target_choices, tree_order,
 };
 pub use staging::{
     Change, Entry, Files, GitAction, GitWrite, HunkAction, Part, PushTo, SavedMessage, SeenFile,
@@ -489,6 +491,7 @@ pub enum UiMsg {
     KeymapChecked(Option<String>),
     OpenProject(Source),
     OpenReview(ProjectId, Target),
+    OpenMr(ProjectId, String),
     CheckGit,
     SetProjectSetting(String, Setting),
     ResetProjectSetting(String, SettingKey),
@@ -520,6 +523,7 @@ pub enum Msg {
     SettingsWriteFailed(String),
     Keymap(Result<Vec<Binding>, String>),
     Git(JobId, Result<GitOutput, String>),
+    Forge(JobId, Result<ForgeReply, String>),
     GitChecked(GitCheck),
     ActionFailed(String),
     Projects(Vec<(Source, Arc<str>)>),
@@ -535,6 +539,7 @@ pub enum Effect {
     WriteSetting(Setting),
     SaveLayout(Layout),
     Git(JobId, GitJob),
+    Forge(JobId, ForgeCall),
     Cancel(JobId),
     CheckGit,
     SaveProjectSettings(Arc<ProjectSettings>),
@@ -642,10 +647,12 @@ fn step(state: &mut State, msg: Msg) -> Vec<Effect> {
         Msg::Ui(UiMsg::OpenReview(project_id, target)) => {
             review::open_review(state, project_id, target)
         }
+        Msg::Ui(UiMsg::OpenMr(project_id, text)) => forge::open_mr(state, project_id, &text),
         Msg::Ui(UiMsg::HideWhitespace(on)) => review::hide_whitespace(state, on),
         Msg::Ui(UiMsg::ExpandFile(review_id, path)) => review::expand_file(state, review_id, path),
         Msg::Ui(UiMsg::CheckGit) => vec![Effect::CheckGit],
         Msg::Git(job_id, result) => review::git_done(state, job_id, result),
+        Msg::Forge(job_id, result) => forge::forge_done(state, job_id, result),
         Msg::ReviewState(review_id, saved) => review::review_state_loaded(state, review_id, saved),
         Msg::Ui(UiMsg::MarkViewed(review_id, path, on)) => {
             review::mark_viewed(state, review_id, path, on)

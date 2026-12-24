@@ -38,7 +38,7 @@ Rules:
 | `rever-core` | lib, no UI | `Core`, the runtime thread and the effect runner: git and ssh, forges, state files, agents and MCP, terminals, keyring, settings files, highlighting |
 | `rever-ui` | lib, gpui | generic widgets on `gpui-kit` with no rever types: window shell with three resizable, collapsible panels, title bar, status bar, panel header, icon button, menus and popovers, empty state, shortcut sheet, settings scaffold, chat transcript and composer, terminal view, the theme. Starts in E2 |
 | `rever` | bin, GUI subsystem on Windows | the app: maps `State` to `rever-ui` widgets and `Diff`; one main window and the settings window |
-| `rever-cli` | bin, console | `askpass` (git's `GIT_ASKPASS`) and `mcp` (a stdio bridge to the core's MCP server on `127.0.0.1`). Both are driven over stdio, which a Windows GUI-subsystem binary can't offer |
+| `rever-cli` | bin, console | from E22: `mcp` (a stdio bridge to the core's MCP server on `127.0.0.1`), driven over stdio, which a Windows GUI-subsystem binary can't offer |
 | `rever-testkit` | dev-only | fixture repo builder, stress fixture, fake ACP agent, recorded forge responses |
 
 `rever-model` never depends on `rever-core`, and `rever-ui` on neither. Split further only when compile times call for it. One process runs one `Core`.
@@ -80,7 +80,7 @@ pub enum Msg {
 }
 
 pub enum UiMsg {
-    OpenProject(Source), OpenReview(ProjectId, Target), CloseReview(ReviewId), Refresh(ReviewId),
+    OpenProject(Source), OpenReview(ProjectId, Target), OpenMr(ProjectId, String), CloseReview(ReviewId), Refresh(ReviewId),
     SaveDraft(ReviewId, DraftInput), DeleteDraft(ReviewId, DraftId), PostNow(ReviewId, DraftInput), DismissPost(ReviewId, PostId),
     Reply(ReviewId, ThreadId, String, Publish), Resolve(ReviewId, ThreadId, bool),
     MarkViewed(ReviewId, Arc<str>, bool), Submit(ReviewId, Verdict, String), Export(PathBuf, Arc<str>),
@@ -112,7 +112,7 @@ pub struct State {
 
 pub struct Review {
     pub source: Source, pub target: Target, pub mr_state: Option<MrState>, // open, draft, merged, closed
-    pub heads: Arc<[Push]>, pub base_sha: Sha, pub start_sha: Sha, pub head_sha: Sha, // start_sha differs from base only on GitLab
+    pub heads: Arc<[Push]>, pub diff_refs: Option<DiffRefs>, // an MR's base_sha and head_sha, none before the forge answered; start_sha comes with E15
     pub overview: Option<Arc<Overview>>,               // description, general threads, outdated threads
     pub files: Arc<[Arc<FileDiff>]>,
     pub threads: Arc<[Arc<Thread>]>, pub drafts: Arc<[Draft]>, pub viewed: Arc<BTreeMap<Arc<str>, Arc<str>>>,  // path to blob sha
@@ -126,7 +126,7 @@ pub struct Review {
 }
 
 pub enum Source { Local { path }, Ssh { host, path }, Forge { account_id, repo } }
-pub enum Target { WorkingTree, Branch { base, head }, Mr { number }, Commit { sha }, Range { from, to } }
+pub enum Target { WorkingTree, Branch { base, head }, Mr { project, number }, Commit { sha }, Range { from, to } }
 pub struct FileDiff { old_path: Arc<str>, new_path: Arc<str>, status, old_mode: u32, new_mode: u32, kind /* text|binary|symlink|submodule|lfs */, added: u32, removed: u32, patch: Arc<str>, generated: bool, full_context: bool }
 pub enum Anchor { Line { path, start: LineRef, end: LineRef }, File { path }, Reply { thread_id }, General }   // LineRef { side, line }: a range can start on the old side; Reply and General come with E16
 pub struct Draft { draft_id, anchor: Anchor, quote: Arc<str>, body: Arc<str> }   // quote: the patch lines as they were; E16 and E17 add anchor_head_sha, remote_id and outdated
@@ -320,7 +320,7 @@ flowchart TD
 | A2 | Every in-flight and failed state is a `State` field; `Core::send` returns nothing |
 | A3 | Presentation state (cursor, scroll, folds, typing, hover) stays in gpui entities |
 | A4 | GUI on `gpui-kit` 0.13 / `gpui-pre =0.3.16`, with `diff::Diff` for the diff view; a `list`-based view is the M0 fallback for the diff only |
-| A5 | Crates: pure `rever-model`, `rever-core` with the runtime and no UI, generic `rever-ui` with no rever types, the `rever` app; `rever-cli` holds only `askpass` and `mcp` (§2) |
+| A5 | Crates: pure `rever-model`, `rever-core` with the runtime and no UI, generic `rever-ui` with no rever types, the `rever` app; `rever-cli` holds only `mcp` (§2) |
 | A6 | No TUI or headless frontend now; the `Core` interface leaves room for one |
 | A7 | License allow-list is permissive only (§6). MPL-2.0 stays out of anything that ships, which rules out `nucleo`, `cynic`, `imbl` and `dirs`; build-time-only tools and the unmodified `dwrote` and `option-ext` in the gpui stack are listed exceptions |
 | A8 | Terminal output is the one stream outside `update`: the effect runner owns each PTY and its grid, the GUI reads the grid and repaints at most once per frame, and only tab lifecycle (open, title, exit) and keystrokes are messages |

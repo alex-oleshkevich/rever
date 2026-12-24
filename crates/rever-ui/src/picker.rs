@@ -50,14 +50,21 @@ impl EventEmitter<PickerPicked> for PickerState {}
 
 impl PickerState {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let command = cx.new(|cx| CommandState::new(window, cx));
+        // the workspace builds rows from the query, so it must re-render on each keystroke
+        cx.observe(&command, |_, _, cx| cx.notify()).detach();
         Self {
-            command: cx.new(|cx| CommandState::new(window, cx)),
+            command,
             open: false,
         }
     }
 
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    pub fn query(&self, cx: &App) -> SharedString {
+        self.command.read(cx).query(cx)
     }
 
     pub fn set_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {

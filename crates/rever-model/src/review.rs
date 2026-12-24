@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::draft::{Draft, DraftId, SavedReview, Stored};
+use crate::forge::{self, DiffRefs};
 use crate::staging::{Part, SavedMessage, Staging, Work, drop_landed};
 use crate::{Effect, NoticeSource, Settings, State, show_notice};
 
@@ -31,6 +32,8 @@ pub enum Target {
     Commit { sha: Arc<str> },
     // from is the oldest included commit: the diff is from^..to
     Range { from: Arc<str>, to: Arc<str> },
+    // project is the web address, such as gitlab.com/acme/api
+    Mr { project: Arc<str>, number: u64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,12 +49,19 @@ pub struct Commit {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Remote {
+    pub name: Arc<str>,
+    pub url: Arc<str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Repo {
     pub path: Arc<Path>,
     pub name: Arc<str>,
     pub head: Option<Arc<str>>,
     pub dirty: bool,
     pub base: Option<Arc<str>>,
+    pub remotes: Arc<[Remote]>,
     pub branches: Arc<[Branch]>,
 }
 
@@ -130,6 +140,7 @@ pub struct Review {
     pub open_file: Option<OpenFile>,
     pub staging: Arc<Staging>,
     pub part: Part,
+    pub diff_refs: Option<DiffRefs>,
     pub load_id: JobId,
     pub message: SavedMessage,
 }
@@ -288,7 +299,9 @@ pub fn commit_span(review: &Review) -> Option<(usize, usize)> {
     let position = |sha: &Arc<str>| review.commits.iter().position(|commit| commit.sha == *sha);
     match &review.target {
         Target::WorkingTree => None,
-        Target::Branch { .. } => Some((0, review.commits.len().checked_sub(1)?)),
+        Target::Branch { .. } | Target::Mr { .. } => {
+            Some((0, review.commits.len().checked_sub(1)?))
+        }
         Target::Commit { sha } => position(sha).map(|index| (index, index)),
         Target::Range { from, to } => {
             let newest = position(to)?;
@@ -444,18 +457,36 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
                 old.drafts.clone(),
                 old.stored,
                 old.message.clone(),
+                (old.target != target)
+                    .then(|| old.diff_refs.clone())
+                    .flatten(),
             )
         });
-    let (history, commits, viewed, drafts, stored, message) = carried.unwrap_or_else(|| {
-        (
-            target.clone(),
-            Arc::default(),
-            Arc::default(),
-            Arc::default(),
-            Stored::Loading,
-            SavedMessage::default(),
-        )
-    });
+    let (history, commits, viewed, drafts, stored, message, diff_refs) =
+        carried.unwrap_or_else(|| {
+            (
+                target.clone(),
+                Arc::default(),
+                Arc::default(),
+                Arc::default(),
+                Stored::Loading,
+                SavedMessage::default(),
+                None,
+            )
+        });
+
+    let call = match &target {
+        Target::Mr { project, number } if diff_refs.is_none() => {
+            let accounts = &state.settings.accounts;
+            let Some(call) = forge::open_call(&repo, accounts, project, *number) else {
+                let text = forge::no_account(forge::host_of(project), false);
+                show_notice(state, NoticeSource::Action, text);
+                return Vec::new();
+            };
+            Some(call)
+        }
+        _ => None,
+    };
 
     let mut effects = close_review(state);
     let review_id = ReviewId(take_id(state));
@@ -463,7 +494,7 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
     let review = Review {
         review_id,
         project_id,
-        target: target.clone(),
+        target,
         load: Load::Loading { job_id },
         files: Arc::default(),
         commits,
@@ -476,23 +507,23 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
         open_file: None,
         staging: Arc::default(),
         part: Part::All,
+        diff_refs,
         load_id: job_id,
         message,
     };
+    let job = load_job(
+        &review,
+        repo.path.clone(),
+        state.hide_whitespace,
+        collapse_generated,
+    );
     Arc::make_mut(&mut state.reviews).insert(review_id, Arc::new(review));
     state.active_project_id = Some(project_id);
 
-    effects.push(Effect::Git(
-        job_id,
-        GitJob::LoadReview {
-            repo: repo.path.clone(),
-            target,
-            hide_whitespace: state.hide_whitespace,
-            collapse_generated,
-            expanded: Arc::default(),
-            part: Part::All,
-        },
-    ));
+    effects.extend(match job {
+        Some(job) => Some(Effect::Git(job_id, job)),
+        None => call.map(|call| Effect::Forge(job_id, call)),
+    });
     if stored == Stored::Loading {
         effects.push(Effect::LoadReviewState(
             review_id,
@@ -864,7 +895,8 @@ pub(crate) fn check_commit(
 }
 
 fn span_target(review: &Review, (lo, hi): (usize, usize)) -> Target {
-    if (lo, hi) == (0, review.commits.len() - 1) && matches!(review.history, Target::Branch { .. })
+    if (lo, hi) == (0, review.commits.len() - 1)
+        && matches!(review.history, Target::Branch { .. } | Target::Mr { .. })
     {
         return review.history.clone();
     }
@@ -889,7 +921,9 @@ pub(crate) fn list_files(state: &mut State, review_id: ReviewId) -> Vec<Effect> 
     let Some(repo) = repo_path(state, review.project_id) else {
         return Vec::new();
     };
-    let target = review.target.clone();
+    let Some(target) = git_target(review) else {
+        return Vec::new();
+    };
 
     let job_id = JobId(take_id(state));
     if let Some(review) = review_mut(state, review_id) {
@@ -905,7 +939,9 @@ pub(crate) fn open_file(state: &mut State, review_id: ReviewId, path: Arc<str>) 
     let Some(repo) = repo_path(state, review.project_id) else {
         return Vec::new();
     };
-    let target = review.target.clone();
+    let Some(target) = git_target(review) else {
+        return Vec::new();
+    };
 
     let mut effects = Vec::new();
     if let Some(OpenFile {
@@ -956,12 +992,16 @@ pub(crate) fn open_in_editor(
 }
 
 pub(crate) fn repo_path(state: &State, project_id: ProjectId) -> Option<Arc<Path>> {
+    ready_repo(state, project_id).map(|repo| repo.path.clone())
+}
+
+pub(crate) fn ready_repo(state: &State, project_id: ProjectId) -> Option<&Arc<Repo>> {
     let project = state
         .projects
         .iter()
         .find(|project| project.project_id == project_id)?;
     match &project.load {
-        ProjectLoad::Ready(repo) => Some(repo.path.clone()),
+        ProjectLoad::Ready(repo) => Some(repo),
         ProjectLoad::NotOpened | ProjectLoad::Loading { .. } | ProjectLoad::Failed(_) => None,
     }
 }
@@ -983,6 +1023,13 @@ pub(crate) fn reload(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
     };
     let collapse_generated = active_settings(state).collapse_generated;
     let hide_whitespace = state.hide_whitespace;
+    let Some(job) = state
+        .reviews
+        .get(&review_id)
+        .and_then(|review| load_job(review, repo_path, hide_whitespace, collapse_generated))
+    else {
+        return Vec::new();
+    };
     let job_id = JobId(take_id(state));
     let Some(review) = review_mut(state, review_id) else {
         return Vec::new();
@@ -993,18 +1040,38 @@ pub(crate) fn reload(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
         effects.push(Effect::Cancel(running));
     }
     review.load = Load::Loading { job_id };
-    effects.push(Effect::Git(
-        job_id,
-        GitJob::LoadReview {
-            repo: repo_path,
-            target: review.target.clone(),
-            hide_whitespace,
-            collapse_generated,
-            expanded: review.expanded.clone(),
-            part: review.part,
-        },
-    ));
+    effects.push(Effect::Git(job_id, job));
     effects
+}
+
+// None until an MR's commits are fetched: git has nothing to read before that
+pub(crate) fn git_target(review: &Review) -> Option<Target> {
+    match &review.target {
+        Target::Mr { .. } => review.diff_refs.as_ref().map(|diff_refs| Target::Branch {
+            base: diff_refs.base_sha.clone(),
+            head: diff_refs.head_sha.clone(),
+        }),
+        Target::WorkingTree
+        | Target::Branch { .. }
+        | Target::Commit { .. }
+        | Target::Range { .. } => Some(review.target.clone()),
+    }
+}
+
+pub(crate) fn load_job(
+    review: &Review,
+    repo: Arc<Path>,
+    hide_whitespace: bool,
+    collapse_generated: bool,
+) -> Option<GitJob> {
+    Some(GitJob::LoadReview {
+        repo,
+        target: git_target(review)?,
+        hide_whitespace,
+        collapse_generated,
+        expanded: review.expanded.clone(),
+        part: review.part,
+    })
 }
 
 pub(crate) fn review_mut(state: &mut State, review_id: ReviewId) -> Option<&mut Review> {

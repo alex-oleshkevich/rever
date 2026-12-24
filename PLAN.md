@@ -250,7 +250,7 @@ The full design is in [docs/architecture.md](docs/architecture.md), including th
 |---|---|
 | `rever-core` | `Core::send(UiMsg)`, `Core::state() -> watch<Arc<State>>`, `update`, effect runner, git and ssh, forges, store, agents and MCP, highlighting, settings. No UI dependency |
 | `rever` | the gpui app on `gpui-kit`: title bar, sidebar, review pane with gpui-component's `Diff`, assistant panel, terminal panel, status bar, settings window. One main window |
-| `rever-cli` | console helpers driven over stdio: `askpass` and the `mcp` bridge |
+| `rever-cli` | console helper driven over stdio: the `mcp` bridge (from E22) |
 | `rever-testkit` | dev-only: fixture repos, stress fixture, fake ACP agent, recorded forge responses |
 
 - CI fails if `rever-core` pulls in gpui.
@@ -325,16 +325,16 @@ flowchart LR
 ### MR heads are git refs
 
 - **Opening an MR checks it out** into a detached worktree under rever's cache directory on the machine that holds the repository (`<cache>/rever/worktrees/<repo>/<N>`), and the diff runs there like any branch diff (D30):
-  - In the project's repository: `git fetch --no-tags <remote> +<MR head ref>:refs/rever/mr/<N>/head +refs/heads/<target>:refs/rever/mr/<N>/base`, then `git worktree add --detach <path> refs/rever/mr/<N>/head`. rever writes only those refs, the worktree entry and the fetched objects: never your branches, index, working tree or config.
+  - In the project's repository: `git fetch --no-tags <remote> +<MR head>:refs/rever/mr/<N>/head`, then `git worktree add --detach <path> refs/rever/mr/<N>/head`. rever writes only those refs, the worktree entry and the fetched objects: never your branches, index, working tree or config.
 
-  | Forge | MR head ref |
+  | Forge | MR head |
   |---|---|
   | GitHub, Forgejo, Gitea | `refs/pull/N/head` |
-  | GitLab | `refs/merge-requests/N/head` |
+  | GitLab | the commit `diff_refs.head_sha`, fetched from the account's address or the ssh remote. `refs/merge-requests/N/head` is deleted 14 days after a merge or close. No base ref: the base is an ancestor of the head |
 
-- **Hooks never run:** every checkout runs with `-c core.hooksPath=<an empty directory>`, since a repository can point its hooks into its own tree (husky) and an MR would then run its code on checkout.
+- **Hooks never run:** every fetch and checkout runs with `-c core.hooksPath=<an empty directory>`, since a repository can point its hooks into its own tree (husky) and an MR would then run its code on checkout. Hooks that a git config defines (`hook.<name>.command`) ignore that option, so fetch and checkout also switch off each event they can fire: `-c hook.reference-transaction.enabled=false`, and so on.
 - **Closing the review** runs `git worktree remove --force` and deletes `refs/rever/mr/<N>/*`; reopening checks it out again.
-- **Auth:** git reads the token through `GIT_ASKPASS` pointing at `rever-cli askpass`, which gets the token from an environment variable. The token never appears in argv or in git config.
+- **Auth:** git gets the token from a credential helper that rever sets for that one command, for the account's scheme, host and port only. The helper prints an environment variable, the way git's FAQ describes it. The user's own helpers are off for that command, so none of them stores the token, and it never appears in argv or in git config.
 
 ### The base SHA must match the forge exactly
 
@@ -418,7 +418,7 @@ Rever's drafts are local until Submit, so "Comment now" never collides with a re
 
 - Tokens live in the OS keyring: Secret Service on Linux, Keychain on macOS, Credential Manager on Windows.
 - When the keyring can't store a token (there is none, it is locked, or it fails), rever says so and offers a file that only your user can read: `tokens.json` in the state directory, mode `0600`. `REVER_TOKEN_<HOST>`, `gh` and `glab` as token sources come with GitHub (E29).
-- GitLab: a personal access token with the scope `api`, or a fine-grained one with at least Metadata: Read.
+- GitLab: a personal access token with the scope `api`, or a fine-grained one with at least Metadata: Read; opening a merge request also needs Merge Request: Read and Code: Download.
 - One account per URL; connecting it again replaces token and CA. `http://` only to this computer and never through a proxy; redirects aren't followed.
 - Tokens never go in `settings.toml`.
 - A token that lacks a scope fails with an error naming the scopes rever needs.
@@ -566,7 +566,7 @@ Memory: ≤ 150 MB idle on a typical MR (a guess until measured), ≤ 1 GB on th
 | `update` | Pure tests: feed messages, assert state and effects, with no runtime. Most domain behavior is tested here |
 | UI | gpui `TestAppContext`, only for what gpui itself can get wrong: panel toggles, sidebar views, navigation, collapse, composer, context menus, settings window and scopes, empty states |
 | Performance | The CI bench and the per-release checks from §8 |
-| Platforms | CI matrix: Linux, macOS, Windows. The bench gate runs on Linux; the other two run the test suite. Windows CI runs `rever-cli askpass` from a path with spaces |
+| Platforms | CI matrix: Linux, macOS, Windows. The bench gate runs on Linux; the other two run the test suite. |
 
 ## 11. Milestones
 
@@ -576,7 +576,7 @@ Each milestone groups epics from FEATURES.md and produces something you can use.
 |---|---|---|
 | M0 | E0 | **gpui spike, about 2 weeks, go/no-go.** Unsigned builds on all three OSes that render the stress fixture: unified and split, sticky headers, text selection, the inline composer with IME input, highlighting of both sides. The diff is gpui-component's `Diff` fed from a stub of `rever-core` state, so the spike also proves the core/UI seam and the component's scale; the frame bench runs on this real diff. If gpui fails here, we know before writing forge, ssh or ACP code |
 | M1 | E1–E12, E25 | Local review: uncommitted changes, branch, commit or range; stage, commit and push; file tree, viewed marks, drafts, export, command palette, open in editor, the CI bench |
-| M2 | E13–E18 | GitLab: accounts, MR picker, overview, threads, comment now, re-anchoring, submit, "since last review", push compare |
+| M2 | E13–E18, E30 | GitLab: accounts, MR picker, overview, threads, comment now, re-anchoring, submit, "since last review", push compare |
 | M2b | E29 | GitHub: the same steps as M2 |
 | M3 | E19 | Remote sources over ssh |
 | M4 | E21, E22 | Assistant: ACP agents, agent settings pages with session options, MCP tools, remote agents, permission policy |

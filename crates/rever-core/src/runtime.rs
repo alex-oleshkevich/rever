@@ -17,7 +17,7 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 
-use crate::{editor, forge, git::Git, keymap, settings, store, tokens::Tokens};
+use crate::{editor, forge, git::Git, keymap, mr, settings, store, tokens::Tokens};
 
 const RESULTS_CAPACITY: usize = 64;
 const WRITE_START_SECS: u64 = 3;
@@ -87,6 +87,16 @@ async fn effects_task(
                 };
                 let work = git_task(job_id, target, git.job(job), results.clone());
                 let handle = tokio::spawn(work);
+                jobs.insert(job_id, handle.abort_handle());
+                None
+            }
+            Effect::Forge(job_id, call) => {
+                jobs.retain(|_, handle| !handle.is_finished());
+                let work = mr::run(call, git.clone(), paths.tokens.clone());
+                let results = results.clone();
+                let handle = tokio::spawn(async move {
+                    results.send(Msg::Forge(job_id, work.await)).await.ok();
+                });
                 jobs.insert(job_id, handle.abort_handle());
                 None
             }

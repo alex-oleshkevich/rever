@@ -1,16 +1,27 @@
+use std::path::Path;
 use std::thread;
 
-use rever_testkit::{Answer, FakeGitLab, Request, good};
+use rever_testkit::{Answer, FakeGitLab, Request, build_mr_origin, good};
 
 fn main() {
     let mut args = std::env::args().skip(1);
     let port: u16 = args
         .next()
-        .expect("usage: fake_gitlab <port> [tls]")
+        .expect("usage: fake_gitlab <port> [tls] [dir]")
         .parse()
         .expect("port");
     let tls = args.next().as_deref() == Some("tls");
-    let server = FakeGitLab::start_on(port, tls, answer);
+    let origin = args.next().map(|dir| build_mr_origin(Path::new(&dir)));
+    let fixture = origin.as_ref().map(|origin| origin.answer("good"));
+    let server = FakeGitLab::start_on(port, tls, move |request| match &fixture {
+        Some(fixture) if request.authorization.as_deref() != Some("Bearer slow") => {
+            fixture(request)
+        }
+        _ => answer(request),
+    });
+    if let Some(origin) = &origin {
+        origin.set_origin(&format!("{}/acme/api.git", server.url));
+    }
     println!("{}", server.url);
     loop {
         thread::park();

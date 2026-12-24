@@ -1,0 +1,304 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use crate::review::{
+    JobId, Load, ProjectId, Remote, Repo, Target, active_settings, load_job, open_review,
+    ready_repo, repo_path, review_mut,
+};
+use crate::{Account, Effect, NoticeSource, State, retain_notices, show_notice};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffRefs {
+    pub base_sha: Arc<str>,
+    pub head_sha: Arc<str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForgeProject {
+    pub account: Account,
+    pub project: Arc<str>,
+    // the ssh remote's own URL: the fetch goes there, an http(s) one is built from the account
+    pub ssh: Option<Arc<str>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ForgeCall {
+    OpenMr {
+        repo: Arc<Path>,
+        from: ForgeProject,
+        number: u64,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ForgeReply {
+    Refs(DiffRefs),
+}
+
+enum RemoteUrl<'a> {
+    Web(&'a str),
+    Ssh { host: &'a str, path: &'a str },
+}
+
+impl ForgeProject {
+    pub(crate) fn web_address(&self) -> String {
+        format!("{}/{}", address(&self.account), self.project)
+    }
+}
+
+pub fn reads_as_mr(text: &str) -> bool {
+    read_mr(text).is_some()
+}
+
+fn read_mr(text: &str) -> Option<(Option<&str>, u64)> {
+    let text = text.trim();
+    let (project, digits) = match text.strip_prefix(['!', '#']) {
+        Some(digits) => (None, digits),
+        None => {
+            let (scheme, rest) = text.split_once("://")?;
+            if !matches!(scheme, "http" | "https") {
+                return None;
+            }
+            let (project, tail) = rest
+                .split_once("/-/merge_requests/")
+                .or_else(|| rest.split_once("/merge_requests/"))?;
+            (Some(project), tail.split(['/', '?', '#']).next()?)
+        }
+    };
+    let number = digits.parse::<u64>().ok().filter(|&number| number > 0)?;
+    Some((project, number))
+}
+
+fn address(account: &Account) -> &str {
+    let url = account.url.trim();
+    url.split_once("://")
+        .map_or(url, |(_, rest)| rest)
+        .trim_end_matches('/')
+}
+
+fn below<'a>(text: &'a str, address: &str) -> Option<&'a str> {
+    if !text.get(..address.len())?.eq_ignore_ascii_case(address) {
+        return None;
+    }
+    text[address.len()..].strip_prefix('/')
+}
+
+pub(crate) fn host_of(address: &str) -> &str {
+    address.split('/').next().unwrap_or_default()
+}
+
+fn after_user(authority: &str) -> &str {
+    authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host)
+}
+
+fn without_port(host: &str) -> &str {
+    match host.rsplit_once(':') {
+        Some((name, port)) if port.bytes().all(|byte| byte.is_ascii_digit()) => name,
+        _ => host,
+    }
+}
+
+fn remote_url(url: &str) -> Option<RemoteUrl<'_>> {
+    let (host, path) = match url.split_once("://") {
+        Some(("http" | "https", rest)) => return Some(RemoteUrl::Web(rest)),
+        Some(("ssh", rest)) => {
+            let (authority, path) = rest.split_once('/')?;
+            (without_port(after_user(authority)), path)
+        }
+        Some(_) => return None,
+        None => {
+            let (authority, path) = url.split_once(':')?;
+            let host = after_user(authority);
+            // one letter before the colon is a Windows drive
+            if authority.contains('/') || host.len() < 2 {
+                return None;
+            }
+            (host, path)
+        }
+    };
+    let path = path.strip_prefix('/').unwrap_or(path);
+    Some(RemoteUrl::Ssh { host, path })
+}
+
+// the project goes into an API path and a fetch URL, so nothing else gets through
+fn project_path(path: &str) -> Option<&str> {
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let is_name = |part: &str| {
+        !matches!(part, "" | "." | "..")
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
+    };
+    (path.contains('/') && path.split('/').all(is_name)).then_some(path)
+}
+
+fn forge_project(remote: &Remote, account: &Account) -> Option<ForgeProject> {
+    let address = address(account);
+    let (path, ssh) = match remote_url(&remote.url)? {
+        RemoteUrl::Web(rest) => (below(rest, address)?, None),
+        RemoteUrl::Ssh { host, path } => {
+            if !host.eq_ignore_ascii_case(without_port(host_of(address))) {
+                return None;
+            }
+            (path, Some(remote.url.clone()))
+        }
+    };
+    Some(ForgeProject {
+        account: account.clone(),
+        project: project_path(path)?.into(),
+        ssh,
+    })
+}
+
+fn ordered_remotes(repo: &Repo) -> Vec<&Remote> {
+    let first = ["upstream", "origin"];
+    let mut remotes: Vec<&Remote> = repo.remotes.iter().collect();
+    remotes.sort_by_key(|remote| {
+        first
+            .iter()
+            .position(|&name| name == &*remote.name)
+            .unwrap_or(first.len())
+    });
+    remotes
+}
+
+fn forge_projects(repo: &Repo, accounts: &[Account]) -> Vec<ForgeProject> {
+    ordered_remotes(repo)
+        .into_iter()
+        .filter_map(|remote| {
+            accounts
+                .iter()
+                .find_map(|account| forge_project(remote, account))
+        })
+        .collect()
+}
+
+pub(crate) fn no_account(host: &str, ssh: bool) -> String {
+    let text = format!("No GitLab account for {host}. Add it in Settings, Accounts");
+    if ssh {
+        format!(
+            "{text}. For an ssh alias, add an https remote with the server's real name, then reopen the project"
+        )
+    } else {
+        text
+    }
+}
+
+fn no_match(repo: &Repo) -> String {
+    let hosted = ordered_remotes(repo)
+        .into_iter()
+        .find_map(|remote| remote_url(&remote.url));
+    match hosted {
+        Some(RemoteUrl::Web(rest)) => no_account(host_of(rest), false),
+        Some(RemoteUrl::Ssh { host, .. }) => no_account(host, true),
+        None => {
+            "This repository has no remote to find merge requests in. Add one, then reopen the project"
+                .into()
+        }
+    }
+}
+
+fn mr_project(repo: &Repo, accounts: &[Account], typed: Option<&str>) -> Result<String, String> {
+    let mut found = forge_projects(repo, accounts)
+        .into_iter()
+        .map(|from| from.web_address());
+    match typed {
+        None => found.next().ok_or_else(|| no_match(repo)),
+        Some(typed) => found
+            .find(|project| project.eq_ignore_ascii_case(typed))
+            .ok_or_else(|| {
+                if accounts
+                    .iter()
+                    .any(|account| below(typed, address(account)).is_some())
+                {
+                    format!("This repository has no remote with the address {typed}")
+                } else {
+                    no_account(host_of(typed), false)
+                }
+            }),
+    }
+}
+
+pub(crate) fn open_call(
+    repo: &Repo,
+    accounts: &[Account],
+    project: &str,
+    number: u64,
+) -> Option<ForgeCall> {
+    let from = forge_projects(repo, accounts)
+        .into_iter()
+        .find(|from| from.web_address().eq_ignore_ascii_case(project))?;
+    Some(ForgeCall::OpenMr {
+        repo: repo.path.clone(),
+        from,
+        number,
+    })
+}
+
+pub(crate) fn open_mr(state: &mut State, project_id: ProjectId, text: &str) -> Vec<Effect> {
+    retain_notices(state, |notice| notice.source != NoticeSource::Action);
+    let Some((typed, number)) = read_mr(text) else {
+        return Vec::new();
+    };
+    let Some(repo) = ready_repo(state, project_id) else {
+        return Vec::new();
+    };
+
+    match mr_project(repo, &state.settings.accounts, typed) {
+        Ok(project) => {
+            let target = Target::Mr {
+                project: project.into(),
+                number,
+            };
+            // typed means ask again, so no refs are carried over from a narrowed review
+            for review in Arc::make_mut(&mut state.reviews).values_mut() {
+                Arc::make_mut(review).diff_refs = None;
+            }
+            open_review(state, project_id, target)
+        }
+        Err(text) => {
+            show_notice(state, NoticeSource::Action, text);
+            Vec::new()
+        }
+    }
+}
+
+pub(crate) fn forge_done(
+    state: &mut State,
+    job_id: JobId,
+    result: Result<ForgeReply, String>,
+) -> Vec<Effect> {
+    let Some(review) = state
+        .reviews
+        .values()
+        .find(|review| review.load == Load::Loading { job_id })
+    else {
+        return Vec::new();
+    };
+    let review_id = review.review_id;
+    let Some(repo) = repo_path(state, review.project_id) else {
+        return Vec::new();
+    };
+    let hide_whitespace = state.hide_whitespace;
+    let collapse_generated = active_settings(state).collapse_generated;
+    let Some(review) = review_mut(state, review_id) else {
+        return Vec::new();
+    };
+
+    match result {
+        Ok(ForgeReply::Refs(diff_refs)) => {
+            review.diff_refs = Some(diff_refs);
+            match load_job(review, repo, hide_whitespace, collapse_generated) {
+                Some(job) => vec![Effect::Git(job_id, job)],
+                None => Vec::new(),
+            }
+        }
+        Err(text) => {
+            review.load = Load::Failed(text.into());
+            Vec::new()
+        }
+    }
+}

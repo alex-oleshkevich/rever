@@ -17,7 +17,7 @@ pub struct Request {
 pub struct Answer {
     pub status: u16,
     pub headers: Vec<(String, String)>,
-    pub body: String,
+    pub body: Vec<u8>,
 }
 
 type Answerer = dyn Fn(&Request) -> Answer + Send + Sync;
@@ -67,6 +67,10 @@ pub fn good(request: &Request) -> Answer {
     } else {
         (404, "")
     };
+    json(status, body)
+}
+
+pub(crate) fn json(status: u16, body: &str) -> Answer {
     Answer {
         status,
         headers: vec![("Content-Type".into(), "application/json".into())],
@@ -116,7 +120,7 @@ fn respond(mut stream: impl Read + Write, log: &Mutex<Vec<Request>>, answer: &An
     };
     log.lock().expect("request log").push(request.clone());
     let reply = answer(&request);
-    let _ = stream.write_all(render(&reply).as_bytes());
+    let _ = stream.write_all(&render(&reply));
     let _ = stream.flush();
 }
 
@@ -145,16 +149,16 @@ fn read_request(stream: impl Read) -> Option<Request> {
     }
 }
 
-fn render(reply: &Answer) -> String {
+fn render(reply: &Answer) -> Vec<u8> {
     let headers: String = reply
         .headers
         .iter()
         .map(|(name, value)| format!("{name}: {value}\r\n"))
         .collect();
-    format!(
-        "HTTP/1.1 {}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+    let head = format!(
+        "HTTP/1.1 {}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
         reply.status,
-        reply.body.len(),
-        reply.body
-    )
+        reply.body.len()
+    );
+    [head.as_bytes(), &reply.body].concat()
 }

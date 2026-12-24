@@ -262,6 +262,7 @@ fn target_key(target: &Target) -> String {
         Target::Branch { base, head } => format!("branch {base}...{head}"),
         Target::Commit { sha } => format!("commit {sha}"),
         Target::Range { from, to } => format!("range {from}..{to}"),
+        Target::Mr { project, number } => format!("mr {project}!{number}"),
     }
 }
 

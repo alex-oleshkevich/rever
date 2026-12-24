@@ -14,6 +14,7 @@ fn sample_repo(dirty: bool, head: Option<&str>, base: Option<&str>) -> Repo {
         head: head.map(Into::into),
         dirty,
         base: base.map(Into::into),
+        remotes: Default::default(),
         branches: [
             Branch {
                 refname: "refs/heads/main".into(),

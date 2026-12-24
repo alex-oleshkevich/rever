@@ -621,6 +621,7 @@ fn project(work: Work) -> Project {
             head: Some("main".into()),
             dirty: true,
             base: None,
+            remotes: Default::default(),
             branches: Arc::from([]),
         })),
         work,
@@ -666,6 +667,7 @@ fn review(staging: Staging, message: &str) -> Review {
         open_file: None,
         staging: Arc::new(staging),
         part: Part::All,
+        diff_refs: None,
         load_id: JobId(1),
         message: SavedMessage {
             text: message.into(),

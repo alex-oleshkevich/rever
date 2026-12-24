@@ -27,7 +27,7 @@ use rever_core::{
     Anchor as DraftAnchor, Appearance, Change, Core, DiffView, DraftId, Files, GitCheck, JobId,
     Layout, Listing, Load, PanelLayout, Part, Project, ProjectLoad, Repo, Review, Setting,
     Settings, Source, State, Target, Theme, UiMsg, WindowLayout, Work, active_settings, blocked,
-    is_shown, target_choices,
+    is_shown, reads_as_mr, target_choices,
 };
 use rever_ui::{
     EMPTY_MAX_WIDTH, KIT_REM_SCALE, Metrics, Palette, Panel, Panels, PanelsChanged, PickerPicked,
@@ -56,8 +56,8 @@ use crate::{
     settings::{OpenSettings, SettingsView, settings_window_options},
     sidebar::{SidebarEvent, select_first, selected_file},
     targets::{
-        active_project, active_review, display_text, project_sections, split_name, target_items,
-        target_label, text_tooltip, title_target,
+        active_project, active_review, display_text, open_item, project_sections, split_name,
+        target_items, target_label, text_tooltip, title_target,
     },
 };
 
@@ -389,7 +389,10 @@ impl Workspace {
                     let Some(project_id) = this.state.active_project_id else {
                         return;
                     };
-                    if let Some(target) = this.target_choices.get(event.row) {
+                    if event.section == 1 {
+                        let query = this.target_picker.read(cx).query(cx);
+                        this.send(UiMsg::OpenMr(project_id, query.to_string()), cx);
+                    } else if let Some(target) = this.target_choices.get(event.row) {
                         let message = UiMsg::OpenReview(project_id, target.clone());
                         this.send(message, cx);
                     }
@@ -947,7 +950,10 @@ impl Workspace {
     fn send(&mut self, message: UiMsg, cx: &mut Context<Self>) {
         let closes_review = matches!(
             message,
-            UiMsg::OpenProject(_) | UiMsg::OpenReview(..) | UiMsg::CheckCommit(..)
+            UiMsg::OpenProject(_)
+                | UiMsg::OpenReview(..)
+                | UiMsg::CheckCommit(..)
+                | UiMsg::OpenMr(..)
         );
         // sent first: once the core has dropped the review, the comment has nowhere to go
         if closes_review
@@ -977,6 +983,9 @@ impl Workspace {
         let Some(review) = active_review(&self.state) else {
             return;
         };
+        if matches!(review.target, Target::Mr { .. }) && review.diff_refs.is_none() {
+            return;
+        }
         let list = match review.listing {
             Listing::Idle => true,
             Listing::Failed(_) => retry_failed,
@@ -1866,7 +1875,13 @@ impl Render for Workspace {
                         .tooltip(label),
                     &self.target_picker,
                     if self.target_picker.read(cx).is_open() {
-                        vec![target_items(&self.target_choices, title_target(review))]
+                        let query = self.target_picker.read(cx).query(cx);
+                        let mut sections =
+                            vec![target_items(&self.target_choices, title_target(review))];
+                        if reads_as_mr(&query) {
+                            sections.push(vec![open_item(&query)]);
+                        }
+                        sections
                     } else {
                         Vec::new()
                     },

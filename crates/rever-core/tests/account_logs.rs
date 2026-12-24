@@ -124,7 +124,7 @@ fn reply(status: u16, body: &str) -> Answer {
     Answer {
         status,
         headers: Vec::new(),
-        body: body.to_string(),
+        body: body.into(),
     }
 }
 
@@ -290,7 +290,7 @@ async fn the_log_never_holds_a_token() {
             "Location".to_string(),
             format!("{second_url}/api/v4/metadata"),
         )],
-        body: String::new(),
+        body: Vec::new(),
     });
     let root = TempDir::new().unwrap();
     let core = start(root.path(), Some(&store));

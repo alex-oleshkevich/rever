@@ -76,21 +76,24 @@ async fn connect(input: AccountInput, tokens: Tokens) -> Result<AccountReply, Ac
 
 async fn test(account: Account, tokens: Tokens) -> Result<AccountReply, AccountError> {
     let url = address(&account.url)?;
-    let key = account_url(&url);
-    let token = tokens.find(&key).await?.ok_or_else(|| {
-        failed(format!(
-            "No token for {}: connect again with one",
-            host(&url)
-        ))
-    })?;
+    let token = find_token(&url, &tokens).await?;
 
     let version = check(&url, token, account.ca.clone()).await?;
 
     let account = Account {
-        url: key,
+        url: account_url(&url),
         ca: account.ca,
     };
     Ok(AccountReply::Connected(account, version))
+}
+
+pub(crate) async fn find_token(url: &Url, tokens: &Tokens) -> Result<Secret, AccountError> {
+    tokens.find(&account_url(url)).await?.ok_or_else(|| {
+        failed(format!(
+            "No token for {}: connect again with one",
+            host(url)
+        ))
+    })
 }
 
 async fn remove(url: &str, tokens: Tokens) -> Result<AccountReply, AccountError> {
@@ -149,7 +152,7 @@ fn is_loopback(url: &Url) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-fn host(url: &Url) -> String {
+pub(crate) fn host(url: &Url) -> String {
     let name = url.host_str().unwrap_or_default();
     match url.port() {
         Some(port) => format!("{name}:{port}"),
@@ -158,12 +161,11 @@ fn host(url: &Url) -> String {
 }
 
 async fn check(url: &Url, token: Secret, ca: Option<PathBuf>) -> Result<[u16; 3], AccountError> {
-    let target = url.clone();
-    let http = spawn_blocking(move || Http::new(&target, token, ca.as_deref()))
-        .await
-        .map_err(|_| failed(format!("Couldn't reach {}: internal error", host(url))))??;
+    let http = Http::open(url, token, ca).await?;
+    let server = host(url);
 
-    if let Some(own) = http.get("/personal_access_tokens/self").await? {
+    let own = http.get("/personal_access_tokens/self").await?;
+    if let Some(own) = own.known(&server)? {
         let has = |scope: &str| {
             own["scopes"]
                 .as_array()
@@ -179,11 +181,12 @@ async fn check(url: &Url, token: Secret, ca: Option<PathBuf>) -> Result<[u16; 3]
     let metadata = http
         .get("/metadata")
         .await?
+        .known(&server)?
         .ok_or_else(|| failed("The token lacks a permission: rever needs Metadata: Read"))?;
     metadata["version"]
         .as_str()
         .and_then(parse_version)
-        .ok_or_else(|| not_gitlab(&host(url)))
+        .ok_or_else(|| not_gitlab(&server))
 }
 
 fn parse_version(text: &str) -> Option<[u16; 3]> {
@@ -191,13 +194,42 @@ fn parse_version(text: &str) -> Option<[u16; 3]> {
     Some([parts.next()??, parts.next()??, parts.next()??])
 }
 
-struct Http {
+pub(crate) enum Answer {
+    Found(Value),
+    NoPermission,
+    NotFound,
+    Moved,
+}
+
+impl Answer {
+    // None: a fine-grained token may not read this path
+    pub(crate) fn known(self, server: &str) -> Result<Option<Value>, AccountError> {
+        match self {
+            Answer::Found(value) => Ok(Some(value)),
+            Answer::NoPermission => Ok(None),
+            Answer::NotFound | Answer::Moved => Err(not_gitlab(server)),
+        }
+    }
+}
+
+pub(crate) struct Http {
     client: Client,
     url: Url,
     token: Secret,
 }
 
 impl Http {
+    pub(crate) async fn open(
+        url: &Url,
+        token: Secret,
+        ca: Option<PathBuf>,
+    ) -> Result<Http, AccountError> {
+        let target = url.clone();
+        spawn_blocking(move || Http::new(&target, token, ca.as_deref()))
+            .await
+            .map_err(|_| failed(format!("Couldn't reach {}: internal error", host(url))))?
+    }
+
     fn new(url: &Url, token: Secret, ca: Option<&Path>) -> Result<Http, AccountError> {
         let mut builder = Client::builder()
             .user_agent("rever")
@@ -223,8 +255,7 @@ impl Http {
         })
     }
 
-    // None: a fine-grained token may not read this path
-    async fn get(&self, path: &str) -> Result<Option<Value>, AccountError> {
+    pub(crate) async fn get(&self, path: &str) -> Result<Answer, AccountError> {
         let server = host(&self.url);
         let mut authorization = HeaderValue::from_str(&format!("Bearer {}", self.token.expose()))
             .map_err(|_| rejected(&server))?;
@@ -246,7 +277,7 @@ impl Http {
             StatusCode::UNAUTHORIZED => Err(rejected(&server)),
             StatusCode::FORBIDDEN => {
                 if self.json(response).await?["error"] == "insufficient_granular_scope" {
-                    Ok(None)
+                    Ok(Answer::NoPermission)
                 } else {
                     Err(failed(format!(
                         "{server} refused access (403): sign in there with a browser to see why"
@@ -268,13 +299,14 @@ impl Http {
                 "{server} answered with error {}",
                 status.as_u16()
             ))),
-            status if status.is_redirection() => Err(self.redirected(&response)),
+            StatusCode::NOT_FOUND => Ok(Answer::NotFound),
+            status if status.is_redirection() => self.redirected(&response),
             status if status.is_success() => {
                 let answer = self.json(response).await?;
                 if answer.is_null() {
                     return Err(not_gitlab(&server));
                 }
-                Ok(Some(answer))
+                Ok(Answer::Found(answer))
             }
             _ => Err(not_gitlab(&server)),
         }
@@ -293,21 +325,21 @@ impl Http {
     }
 
     // of Location only host and port are shown: the rest is the server's text
-    fn redirected(&self, response: &Response) -> AccountError {
+    fn redirected(&self, response: &Response) -> Result<Answer, AccountError> {
         let server = host(&self.url);
-        let other = response
+        let target = response
             .headers()
             .get(LOCATION)
             .and_then(|location| self.url.join(location.to_str().ok()?).ok())
             .filter(Url::has_host)
-            .map(|url| host(&url))
-            .filter(|other| *other != server);
-        match other {
-            Some(other) => failed(format!(
+            .map(|url| host(&url));
+        match target {
+            Some(other) if other != server => Err(failed(format!(
                 "{server} redirects to {}: use that address",
                 cut(&other)
-            )),
-            None => not_gitlab(&server),
+            ))),
+            Some(_) if response.status() == StatusCode::MOVED_PERMANENTLY => Ok(Answer::Moved),
+            _ => Err(not_gitlab(&server)),
         }
     }
 
@@ -346,11 +378,11 @@ fn cause(error: reqwest::Error) -> (bool, String) {
     }
 }
 
-fn cut(text: &str) -> String {
+pub(crate) fn cut(text: &str) -> String {
     text.chars().take(TEXT_LIMIT).collect()
 }
 
-fn failed(text: impl Into<String>) -> AccountError {
+pub(crate) fn failed(text: impl Into<String>) -> AccountError {
     AccountError::Failed(text.into())
 }
 
@@ -360,7 +392,7 @@ fn rejected(server: &str) -> AccountError {
     ))
 }
 
-fn not_gitlab(server: &str) -> AccountError {
+pub(crate) fn not_gitlab(server: &str) -> AccountError {
     failed(format!("{server} doesn't answer like GitLab"))
 }
 

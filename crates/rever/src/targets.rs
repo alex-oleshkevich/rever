@@ -63,10 +63,18 @@ fn item(label: &'static str) -> PickerItem {
     }
 }
 
-// a branch stays the title while History narrows it; any other review is named by what it shows
+pub fn open_item(query: &str) -> PickerItem {
+    PickerItem {
+        label: display_text(&format!("Open {}", query.trim())),
+        detail: None,
+        current: false,
+    }
+}
+
+// a branch or MR stays the title while History narrows it; any other review shows its target
 pub fn title_target(review: &Review) -> &Target {
     match review.history {
-        Target::Branch { .. } => &review.history,
+        Target::Branch { .. } | Target::Mr { .. } => &review.history,
         _ => &review.target,
     }
 }
@@ -82,6 +90,7 @@ pub fn target_label(target: &Target) -> String {
         .to_string(),
         Target::Commit { sha } => short(sha),
         Target::Range { from, to } => format!("{}..{}", short(from), short(to)),
+        Target::Mr { number, .. } => format!("!{number}"),
     }
 }
 

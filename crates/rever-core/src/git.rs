@@ -14,7 +14,8 @@ use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
 use rever_model::{
     Branch, Commit, FileDiff, FileKind, FileStatus, FileText, GitCheck, GitJob, GitOutput,
-    GitWrite, Part, Repo, Staging, Target, WriteError, read_status, starts_collapsed, tree_order,
+    GitWrite, Part, Remote, Repo, Staging, Target, WriteError, read_status, starts_collapsed,
+    tree_order,
 };
 use tokio::{
     io::{self, AsyncRead, AsyncReadExt, AsyncWriteExt},
@@ -185,6 +186,10 @@ impl Git {
     fn program(&self) -> Option<PathBuf> {
         self.program.lock().ok().and_then(|program| program.clone())
     }
+
+    pub(crate) fn cli(&self) -> Option<Cli> {
+        self.program().map(|program| Cli { program })
+    }
 }
 
 fn git_command(program: &Path) -> Command {
@@ -354,12 +359,28 @@ impl Cli {
 
     pub(crate) async fn run_command(
         &self,
-        mut command: Command,
+        command: Command,
         cwd: &Path,
         args: Vec<OsString>,
         ok_codes: &[i32],
         input: Option<&[u8]>,
     ) -> Result<Vec<u8>, String> {
+        let (status, stdout, stderr) = self.output(command, cwd, args, input).await?;
+        let code = status.code();
+        if code == Some(0) || code.is_some_and(|code| ok_codes.contains(&code)) {
+            Ok(stdout)
+        } else {
+            Err(failure(&stderr, status))
+        }
+    }
+
+    pub(crate) async fn output(
+        &self,
+        mut command: Command,
+        cwd: &Path,
+        args: Vec<OsString>,
+        input: Option<&[u8]>,
+    ) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), String> {
         let started = Instant::now();
         command.args(&args);
         if input.is_some() {
@@ -399,12 +420,7 @@ impl Cli {
             elapsed_ms = started.elapsed().as_millis() as u64,
             "git"
         );
-        let code = status.code();
-        if code == Some(0) || code.is_some_and(|code| ok_codes.contains(&code)) {
-            Ok(stdout)
-        } else {
-            Err(failure(&stderr, status))
-        }
+        Ok((status, stdout, stderr))
     }
 
     async fn open_repo(&self, path: &Path, home_dir: Option<&Path>) -> Result<GitOutput, String> {
@@ -414,9 +430,14 @@ impl Cli {
         let toplevel = toplevel.strip_suffix(b"\n").unwrap_or(&toplevel);
         let toplevel: PathBuf = bytes_path(toplevel).components().collect();
 
-        let (status, refs) = tokio::join!(self.status(&toplevel), self.refs(&toplevel));
+        let (status, refs, remotes) = tokio::join!(
+            self.status(&toplevel),
+            self.refs(&toplevel),
+            self.remotes(&toplevel)
+        );
         let status = status?;
         let (branches, base) = refs?;
+        let remotes = remotes.unwrap_or_default();
 
         Ok(GitOutput::Repo(Arc::new(Repo {
             name: short_name(&toplevel, home_dir).into(),
@@ -424,6 +445,7 @@ impl Cli {
             head: status.head.map(|name| format!("refs/heads/{name}").into()),
             dirty: status.dirty,
             base,
+            remotes: remotes.into(),
             branches: branches.into(),
         })))
     }
@@ -548,6 +570,22 @@ impl Cli {
         Ok((local, base))
     }
 
+    async fn remotes(&self, cwd: &Path) -> Result<Vec<Remote>, String> {
+        let stdout = self.run(cwd, argv(&["remote", "-v"]), &[]).await?;
+        let text = String::from_utf8_lossy(&stdout);
+        Ok(text
+            .lines()
+            .filter_map(|line| {
+                let (name, rest) = line.split_once('\t')?;
+                let (url, _) = rest.split_once(" (fetch)")?;
+                Some(Remote {
+                    name: name.into(),
+                    url: without_user(url).into(),
+                })
+            })
+            .collect())
+    }
+
     async fn load_review(
         &self,
         repo: &Path,
@@ -572,6 +610,7 @@ impl Cli {
             }
             Target::Commit { sha } => (self.commit_diff(repo, sha, sha, options).await?, None),
             Target::Range { from, to } => (self.commit_diff(repo, from, to, options).await?, None),
+            Target::Mr { .. } => return Err("git: a merge request has no commits here".into()),
         };
 
         files.sort_by_cached_key(|file| tree_order(&file.new_path));
@@ -815,7 +854,7 @@ impl Cli {
                 "-z",
                 "--name-only",
                 "--full-tree",
-                tree_rev(target),
+                tree_rev(target)?,
             ]),
         };
         let stdout = self.run(repo, args, &[]).await?;
@@ -835,7 +874,7 @@ impl Cli {
         target: &Target,
         path: &str,
     ) -> Result<GitOutput, String> {
-        let object = format!("{}:{path}", tree_rev(target));
+        let object = format!("{}:{path}", tree_rev(target)?);
 
         let size = self
             .run(repo, argv(&["cat-file", "-s", &object]), &[])
@@ -910,13 +949,30 @@ fn unexpected() -> String {
     "git: unexpected diff output".into()
 }
 
-fn tree_rev(target: &Target) -> &str {
+fn tree_rev(target: &Target) -> Result<&str, String> {
     match target {
-        Target::WorkingTree => "HEAD",
-        Target::Branch { head, .. } => head,
-        Target::Commit { sha } => sha,
-        Target::Range { to, .. } => to,
+        Target::WorkingTree => Ok("HEAD"),
+        Target::Branch { head, .. } => Ok(head),
+        Target::Commit { sha } => Ok(sha),
+        Target::Range { to, .. } => Ok(to),
+        Target::Mr { .. } => Err("git: a merge request has no commits here".into()),
     }
+}
+
+fn without_user(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    if !matches!(scheme, "http" | "https") {
+        // an ssh user is no secret, and the ssh fetch needs it
+        return url.to_owned();
+    }
+    let end = rest.find('/').unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(end);
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    format!("{scheme}://{host}{path}")
 }
 
 fn blob(segment: &str) -> Option<&str> {
