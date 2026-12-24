@@ -38,7 +38,7 @@ Sources are short names; prefix them with `https://gitlab.com/gitlab-org/gitlab/
 | Me | `GET /user` → `id`, `username` | - | `doc/api/users.md` |
 | Project by path | `GET /projects/group%2Fsub%2Fname` | - | `doc/api/rest/_index.md` |
 
-Also `scope=reviews_for_me`, `draft=true|false`, `iids[]=`, `view=simple` (only iid, URL, title, description, basic state).
+Also `scope=reviews_for_me` (in 18.5, not in 18.2: use `reviewer_id=<your numeric id>`, known since 13.8), `draft=true|false`, `iids[]=`, `view=simple` (only iid, URL, title, description, basic state).
 
 - **Offset pagination:** `page`, `per_page` (default 20, max 100). Follow `Link` `rel="next"`; also `x-next-page`, `x-total`, `x-total-pages`. Over 10,000 records `x-total*` and `rel="last"` are omitted [doc].
 - **Keyset pagination:** not listed for merge requests; use offset [doc].

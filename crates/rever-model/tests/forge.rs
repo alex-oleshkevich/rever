@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use rever_model::{
     Account, Anchor, Commit, DiffRefs, Draft, DraftInput, Effect, ForgeCall, ForgeProject,
-    ForgeReply, GitJob, GitOutput, JobId, LineRef, LineSide, Listing, Load, Msg, NoticeSource,
-    Part, ProjectId, Remote, Repo, Review, SavedReview, Settings, Source, State, Target, UiMsg,
-    reads_as_mr, update,
+    ForgeReply, GitJob, GitOutput, JobId, LineRef, LineSide, Listing, Load, Mr, MrGroups, Msg,
+    NoticeSource, Part, ProjectId, Remote, Repo, Review, SavedReview, Settings, Source, State,
+    Target, UiMsg, reads_as_mr, update,
 };
 
 const GITLAB: &str = "https://gitlab.com";
@@ -674,4 +674,169 @@ fn the_whole_mr_needs_no_account() {
     assert!(notices(&state).is_empty());
     assert_eq!(review(&state).target, mr());
     assert_eq!(review(&state).drafts, drafts);
+}
+
+fn list_mrs(state: &mut State, project_id: ProjectId) -> Vec<Effect> {
+    ui(state, UiMsg::ListMrs(project_id))
+}
+
+fn list_call() -> ForgeCall {
+    ForgeCall::ListMrs {
+        from: ForgeProject {
+            account: account(GITLAB),
+            project: "acme/api".into(),
+            ssh: None,
+        },
+    }
+}
+
+fn groups(number: u64) -> MrGroups {
+    MrGroups {
+        review_requested: vec![Mr {
+            number,
+            title: "Fix token refresh race".into(),
+            author: "devbot".into(),
+        }],
+        mine: Vec::new(),
+        open: Vec::new(),
+        more: false,
+    }
+}
+
+fn answer_list(state: &mut State, job_id: JobId, reply: Result<MrGroups, String>) {
+    update(state, Msg::Forge(job_id, reply.map(ForgeReply::Mrs)));
+}
+
+// (state, project, the job of the first ListMrs)
+fn listing() -> (State, ProjectId, JobId) {
+    let mut state = ready(&[GITLAB], &[("origin", REMOTE)]);
+    let project_id = project_id(&state);
+    let effects = list_mrs(&mut state, project_id);
+    let calls = forge_calls(&effects);
+    assert_eq!(calls.len(), 1, "{effects:?}");
+    (state, project_id, calls[0].0)
+}
+
+// AC 37
+// GIVEN a ready project a with the remote https://gitlab.com/acme/api.git
+// WHEN ListMrs(a) is sent twice
+// THEN there is one effect, Forge(job, ListMrs) for acme/api
+// WHEN project b becomes active and the answer arrives
+// THEN the groups are in mr_lists[a], Ready
+// WHEN ListMrs(a) is sent again
+// THEN there is one new effect
+// AND the groups are still there while Loading
+#[test]
+fn the_list_loads_once() {
+    let mut state = ready(&[GITLAB], &[("origin", REMOTE)]);
+    let a = project_id(&state);
+
+    let first = list_mrs(&mut state, a);
+    let second = list_mrs(&mut state, a);
+
+    let calls = forge_calls(&first);
+    assert_eq!(calls.len(), 1, "{first:?}");
+    assert_eq!(first.len(), 1, "{first:?}");
+    let (job_id, call) = calls[0].clone();
+    assert_eq!(call, list_call());
+    assert!(second.is_empty(), "{second:?}");
+
+    ui(
+        &mut state,
+        UiMsg::OpenProject(Source::Local {
+            path: PathBuf::from("/s"),
+        }),
+    );
+    assert_ne!(state.active_project_id, Some(a));
+    answer_list(&mut state, job_id, Ok(groups(482)));
+
+    assert_eq!(state.mr_lists[&a].load, Load::Ready);
+    assert_eq!(state.mr_lists[&a].groups.as_deref(), Some(&groups(482)));
+
+    let again = list_mrs(&mut state, a);
+
+    assert_eq!(again.len(), 1, "{again:?}");
+    assert_eq!(forge_calls(&again).len(), 1, "{again:?}");
+    assert!(matches!(state.mr_lists[&a].load, Load::Loading { .. }));
+    assert_eq!(state.mr_lists[&a].groups.as_deref(), Some(&groups(482)));
+}
+
+// AC 38
+// GIVEN a list of !482
+// WHEN a refresh fails with "x"
+// THEN the list is Failed("x") with the old groups
+// WHEN the next refresh answers with !475
+// THEN it is Ready with !475
+#[test]
+fn a_failed_refresh_keeps_the_list() {
+    let (mut state, a, job_id) = listing();
+    answer_list(&mut state, job_id, Ok(groups(482)));
+
+    let job_id = forge_calls(&list_mrs(&mut state, a))[0].0;
+    answer_list(&mut state, job_id, Err("x".into()));
+
+    assert_eq!(state.mr_lists[&a].load, Load::Failed("x".into()));
+    assert_eq!(state.mr_lists[&a].groups.as_deref(), Some(&groups(482)));
+
+    let job_id = forge_calls(&list_mrs(&mut state, a))[0].0;
+    answer_list(&mut state, job_id, Ok(groups(475)));
+
+    assert_eq!(state.mr_lists[&a].load, Load::Ready);
+    assert_eq!(state.mr_lists[&a].groups.as_deref(), Some(&groups(475)));
+}
+
+// AC 39
+// GIVEN a ready project and no account
+// WHEN ListMrs is sent
+// THEN there is no effect and mr_lists is empty
+// GIVEN a list, then settings without accounts
+// WHEN ListMrs is sent
+// THEN there is no effect and mr_lists is empty
+#[test]
+fn without_an_account_nothing_is_listed() {
+    let mut state = ready(&[], &[("origin", REMOTE)]);
+    let a = project_id(&state);
+
+    let effects = list_mrs(&mut state, a);
+
+    assert!(effects.is_empty(), "{effects:?}");
+    assert!(state.mr_lists.is_empty());
+
+    let (mut state, a, job_id) = listing();
+    answer_list(&mut state, job_id, Ok(groups(482)));
+    settings(&mut state, &[]);
+
+    let effects = list_mrs(&mut state, a);
+
+    assert!(effects.is_empty(), "{effects:?}");
+    assert!(state.mr_lists.is_empty());
+}
+
+// AC 60
+// GIVEN a list of acme/api, and the project opened again with the remote https://gitlab.com/acme/web.git
+// WHEN ListMrs is sent
+// THEN there is one effect, for acme/web, and the old groups are gone
+// GIVEN acme/web still loads, and the project is opened again with the first remote
+// WHEN ListMrs is sent and the answer for acme/web arrives
+// THEN there is one effect, for acme/api, and it is still Loading without groups
+#[test]
+fn a_changed_remote_starts_a_new_list() {
+    let (mut state, a, job_id) = listing();
+    answer_list(&mut state, job_id, Ok(groups(482)));
+    let listed_project = |effects: &[Effect]| match forge_calls(effects).as_slice() {
+        [(job_id, ForgeCall::ListMrs { from })] => (*job_id, from.project.to_string()),
+        calls => panic!("{calls:?}"),
+    };
+
+    open_repo(&mut state, &[("origin", "https://gitlab.com/acme/web.git")]);
+    let (web_job, project) = listed_project(&list_mrs(&mut state, a));
+    assert_eq!(project, "acme/web");
+    assert_eq!(state.mr_lists[&a].groups, None);
+
+    open_repo(&mut state, &[("origin", REMOTE)]);
+    let (_, project) = listed_project(&list_mrs(&mut state, a));
+    assert_eq!(project, "acme/api");
+    answer_list(&mut state, web_job, Ok(groups(7)));
+    assert!(matches!(state.mr_lists[&a].load, Load::Loading { .. }));
+    assert_eq!(state.mr_lists[&a].groups, None);
 }

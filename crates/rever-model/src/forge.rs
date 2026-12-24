@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::review::{
     JobId, Load, ProjectId, Remote, Repo, Target, active_settings, load_job, open_review,
-    ready_repo, repo_path, review_mut,
+    ready_repo, repo_path, review_mut, take_id,
 };
 use crate::{Account, Effect, NoticeSource, State, retain_notices, show_notice};
 
@@ -22,17 +22,43 @@ pub struct ForgeProject {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mr {
+    pub number: u64,
+    pub title: Arc<str>,
+    pub author: Arc<str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MrGroups {
+    pub review_requested: Vec<Mr>,
+    pub mine: Vec<Mr>,
+    pub open: Vec<Mr>,
+    pub more: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MrList {
+    pub project: Arc<str>,
+    pub load: Load,
+    pub groups: Option<Arc<MrGroups>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ForgeCall {
     OpenMr {
         repo: Arc<Path>,
         from: ForgeProject,
         number: u64,
     },
+    ListMrs {
+        from: ForgeProject,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ForgeReply {
     Refs(DiffRefs),
+    Mrs(MrGroups),
 }
 
 enum RemoteUrl<'a> {
@@ -266,11 +292,61 @@ pub(crate) fn open_mr(state: &mut State, project_id: ProjectId, text: &str) -> V
     }
 }
 
+pub(crate) fn list_mrs(state: &mut State, project_id: ProjectId) -> Vec<Effect> {
+    let Some(repo) = ready_repo(state, project_id) else {
+        return Vec::new();
+    };
+    let Some(from) = forge_projects(repo, &state.settings.accounts)
+        .into_iter()
+        .next()
+    else {
+        Arc::make_mut(&mut state.mr_lists).remove(&project_id);
+        return Vec::new();
+    };
+
+    let project = from.web_address();
+    let mut groups = None;
+    if let Some(list) = state.mr_lists.get(&project_id)
+        && *list.project == *project
+    {
+        if matches!(list.load, Load::Loading { .. }) {
+            return Vec::new();
+        }
+        groups = list.groups.clone();
+    }
+
+    let job_id = JobId(take_id(state));
+    let list = MrList {
+        project: project.into(),
+        load: Load::Loading { job_id },
+        groups,
+    };
+    Arc::make_mut(&mut state.mr_lists).insert(project_id, list);
+    vec![Effect::Forge(job_id, ForgeCall::ListMrs { from })]
+}
+
 pub(crate) fn forge_done(
     state: &mut State,
     job_id: JobId,
     result: Result<ForgeReply, String>,
 ) -> Vec<Effect> {
+    if let Some(list) = Arc::make_mut(&mut state.mr_lists)
+        .values_mut()
+        .find(|list| list.load == Load::Loading { job_id })
+    {
+        match result {
+            Ok(ForgeReply::Mrs(groups)) => {
+                list.load = Load::Ready;
+                list.groups = Some(Arc::new(groups));
+            }
+            Ok(ForgeReply::Refs(_)) => {}
+            Err(text) => {
+                list.load = Load::Failed(text.into());
+            }
+        }
+        return Vec::new();
+    }
+
     let Some(review) = state
         .reviews
         .values()
@@ -296,6 +372,7 @@ pub(crate) fn forge_done(
                 None => Vec::new(),
             }
         }
+        Ok(ForgeReply::Mrs(_)) => Vec::new(),
         Err(text) => {
             review.load = Load::Failed(text.into());
             Vec::new()

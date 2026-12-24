@@ -121,15 +121,48 @@ impl MrOrigin {
                 self.base, self.start
             )
         };
+        let listed = |iid: u64, title: &str, author_id: u64, username: &str, name: &str| {
+            format!(
+                r#"{{"iid":{iid},"title":"{title}","state":"opened","author":{{"id":{author_id},"username":"{username}","name":"{name}"}},"description":"","updated_at":"2026-01-06T00:00:00Z"}}"#
+            )
+        };
+        let first = listed(482, "Fix token refresh race", 9, "devbot", "devbot");
+        let second = listed(475, "Cache the tenant lookup", 7, "dan", "Dan Hale");
+        let third = listed(
+            468,
+            "Document the retry limits",
+            11,
+            "priya",
+            "Priya\u{202e} Raman",
+        );
+        let review_requested = format!("[{first}]");
+        let mine = format!("[{second}]");
+        let all = format!("[{first},{second},{third}]");
         let opened = mr(482, "opened", &self.head);
         let merged = mr(471, "merged", &self.merged_head);
 
         move |request: &Request| {
-            let path = request.path.split('?').next().unwrap_or_default();
+            let (path, query) = request
+                .path
+                .split_once('?')
+                .unwrap_or((request.path.as_str(), ""));
             let sent = request.authorization.as_deref();
             if path.starts_with("/api/v4/") {
                 if sent != Some(bearer.as_str()) {
                     return json(401, r#"{"message":"401 Unauthorized"}"#);
+                }
+                let asks = |wanted: &str| query.split('&').any(|part| part == wanted);
+                if path == "/api/v4/user" {
+                    return json(200, r#"{"id":7,"username":"dan"}"#);
+                }
+                if path == "/api/v4/projects/acme%2Fapi/merge_requests" {
+                    return if asks("reviewer_id=7") {
+                        json(200, &review_requested)
+                    } else if asks("scope=created_by_me") {
+                        json(200, &mine)
+                    } else {
+                        json(200, &all)
+                    };
                 }
                 return match path.strip_prefix("/api/v4/projects/acme%2Fapi/merge_requests/") {
                     Some("482") => json(200, &opened),

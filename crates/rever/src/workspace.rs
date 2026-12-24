@@ -30,12 +30,12 @@ use rever_core::{
     is_shown, reads_as_mr, target_choices,
 };
 use rever_ui::{
-    EMPTY_MAX_WIDTH, KIT_REM_SCALE, Metrics, Palette, Panel, Panels, PanelsChanged, PickerPicked,
-    PickerState, Side, WorkbenchState, apply_theme, empty_state, failed_state, hint, icon_button,
-    key_text, kit_rem, menu, menu_entry, muted_picker, notice_button, outline_button,
-    palette_layer, panel_head, panel_title, picker, picker_popover, popover_frame, primary_button,
-    rem_scope, set_fonts, start_row, status_bar, status_note, tab_button, text_button, title_bar,
-    window_controls, workbench,
+    EMPTY_MAX_WIDTH, KIT_REM_SCALE, Metrics, Palette, Panel, Panels, PanelsChanged, PickerOpened,
+    PickerPicked, PickerRows, PickerSection, PickerState, Side, WorkbenchState, apply_theme,
+    empty_state, failed_state, hint, icon_button, key_text, kit_rem, menu, menu_entry,
+    muted_picker, notice_button, outline_button, palette_layer, panel_head, panel_title, picker,
+    picker_popover, popover_frame, primary_button, rem_scope, set_fonts, start_row, status_bar,
+    status_note, tab_button, text_button, title_bar, window_controls, workbench,
 };
 use tracing::{debug, info, warn};
 
@@ -56,8 +56,8 @@ use crate::{
     settings::{OpenSettings, SettingsView, settings_window_options},
     sidebar::{SidebarEvent, select_first, selected_file},
     targets::{
-        active_project, active_review, display_text, open_item, project_sections, split_name,
-        target_items, target_label, text_tooltip, title_target,
+        active_project, active_review, display_text, listed_mr, mr_note, mr_sections, open_item,
+        project_sections, split_name, target_items, target_label, text_tooltip, title_target,
     },
 };
 
@@ -65,6 +65,9 @@ const MESSAGE_SECONDS: u64 = 4;
 const LOADING_DELAY_MS: u64 = 150;
 const PORTAL_WAIT_MS: u64 = 1000;
 const OPEN_FOLDER_ROW: usize = 0;
+// the target picker's sections: uncommitted, three of MRs, branches, the typed MR
+const BRANCH_SECTION: usize = 4;
+const TYPED_SECTION: usize = 5;
 const EXPLORER_TAB: usize = 0;
 const CHANGES_TAB: usize = 1;
 const TOGGLE_WIDTH: f32 = 26.;
@@ -389,15 +392,33 @@ impl Workspace {
                     let Some(project_id) = this.state.active_project_id else {
                         return;
                     };
-                    if event.section == 1 {
-                        let query = this.target_picker.read(cx).query(cx);
-                        this.send(UiMsg::OpenMr(project_id, query.to_string()), cx);
-                    } else if let Some(target) = this.target_choices.get(event.row) {
-                        let message = UiMsg::OpenReview(project_id, target.clone());
+                    let list = this.state.mr_lists.get(&project_id);
+                    let choice = |row: usize| {
+                        let target = this.target_choices.get(row)?.clone();
+                        Some(UiMsg::OpenReview(project_id, target))
+                    };
+                    let message = match event.section {
+                        0 => choice(event.row),
+                        BRANCH_SECTION => choice(event.row + 1),
+                        TYPED_SECTION => {
+                            let query = this.target_picker.read(cx).query(cx);
+                            Some(UiMsg::OpenMr(project_id, query.to_string()))
+                        }
+                        // as if typed: the open review can be older than the list
+                        section => list
+                            .and_then(|list| listed_mr(list, section - 1, event.row))
+                            .map(|number| UiMsg::OpenMr(project_id, format!("!{number}"))),
+                    };
+                    if let Some(message) = message {
                         this.send(message, cx);
                     }
                 },
             ),
+            cx.subscribe(&target_picker, |this, _, _: &PickerOpened, _| {
+                if let Some(project_id) = this.state.active_project_id {
+                    this.core.send(UiMsg::ListMrs(project_id));
+                }
+            }),
         ];
 
         let main_window = window.window_handle();
@@ -1175,6 +1196,37 @@ impl Workspace {
         self.has_diff() && !file_shown(&self.state)
     }
 
+    fn target_rows(&self, review: &Review, cx: &App) -> PickerRows {
+        let query = self.target_picker.read(cx).query(cx);
+        let current = title_target(review);
+        let list = self.state.mr_lists.get(&review.project_id);
+        let plain = |items| PickerSection {
+            heading: None,
+            items,
+        };
+
+        let mut choices = target_items(&self.target_choices, current);
+        // without a list the picker is as before: every choice in the first section
+        let branches = list.map_or_else(PickerSection::default, |_| PickerSection {
+            heading: Some("Local".into()),
+            items: choices.split_off(1),
+        });
+        let [requested, mine, open] = mr_sections(list, current);
+        let typed = reads_as_mr(&query).then(|| open_item(&query));
+
+        PickerRows {
+            sections: vec![
+                plain(choices),
+                requested,
+                mine,
+                open,
+                branches,
+                plain(typed.into_iter().collect()),
+            ],
+            note: mr_note(list),
+        }
+    }
+
     fn open_in_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(review) = drawn_review(&self.state) else {
             return;
@@ -1875,15 +1927,9 @@ impl Render for Workspace {
                         .tooltip(label),
                     &self.target_picker,
                     if self.target_picker.read(cx).is_open() {
-                        let query = self.target_picker.read(cx).query(cx);
-                        let mut sections =
-                            vec![target_items(&self.target_choices, title_target(review))];
-                        if reads_as_mr(&query) {
-                            sections.push(vec![open_item(&query)]);
-                        }
-                        sections
+                        self.target_rows(review, cx)
                     } else {
-                        Vec::new()
+                        PickerRows::default()
                     },
                     cx,
                 )

@@ -219,9 +219,9 @@ Review the MRs of an open repository. Needs: E8, E13.
 - ✅ The project's account comes from its remotes' addresses
 - ✅ Open by `!123`, `#123` or a pasted URL, merged and closed too; every failure says what to do
 - ✅ The head is fetched by its commit into `refs/rever/mr/<N>/`, over https or ssh, hooks off; nothing else in the repository changes
-- ✅ git gets the token from a credential helper set for that one command; never in argv or git config
+- ✅ git gets the token from a credential helper set for that one command; never in argv or git config; certificates are always checked, with the account's CA
 - ✅ Base commit exactly as GitLab computes it; rename threshold `-M50%`; generated files through `check-attr`
-- 📋 The list in the target picker: review requested from you, yours, then all open, refreshed each time it opens
+- ✅ The list in the target picker: review requested from you, yours, then all open, refreshed each time it opens
 
 ## E15. Threads and comment now (L)
 

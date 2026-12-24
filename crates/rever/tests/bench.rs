@@ -8,11 +8,13 @@ use std::{
 };
 
 use gpui_kit::{
-    AppContext, Bounds, Context, Entity, Modifiers, PlatformInput, Point, ScrollDelta, ScrollEvent,
-    ScrollSource, TestAppContext, TouchPhase, WindowBounds, WindowHandle, WindowOptions,
+    AppContext, Bounds, Context, Entity, IntoElement, Modifiers, ParentElement, PlatformInput,
+    Point, Render, Role, ScrollDelta, ScrollEvent, ScrollSource, Styled, Subscription,
+    TestAppContext, TouchPhase, Window, WindowBounds, WindowHandle, WindowOptions,
+    component::button::Button,
     component::diff::{DiffMode, DiffSide},
-    px, size,
-    test::TestWindowExt,
+    div, px, size,
+    test::{TestQueryExt, TestWindowExt},
 };
 use mimalloc::MiMalloc;
 use rever::{
@@ -26,7 +28,7 @@ use rever_core::{
     Listing, Load, ProjectId, Review, ReviewId, Settings, Stored, Target,
 };
 use rever_testkit::{FILE_COUNT, FixtureFile};
-use rever_ui::Metrics;
+use rever_ui::{Metrics, PickerItem, PickerRows, PickerSection, PickerState, picker_popover};
 
 const WINDOW_WIDTH: f32 = 1400.;
 const WINDOW_HEIGHT: f32 = 900.;
@@ -46,6 +48,10 @@ const TYPICAL_FIRST: usize = 2;
 const TYPICAL_FILES: usize = 20;
 const FIRST_FILE_MS: f64 = 100.;
 const MOTIONS: usize = 200;
+const PICKER_SECTION_ROWS: usize = 100;
+const PICKER_REFILTERS: usize = 20;
+const PICKER_AUTHOR_EVERY: usize = 10;
+const PICKER_MOVES: usize = 100;
 const LOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const METRICS: Metrics = Metrics {
     title_bar: px(34.),
@@ -790,4 +796,136 @@ async fn bench_scroll_jump_toggle(cx: &mut TestAppContext) {
 
     suite(cx, "highlights on, word diff on", true, true).await;
     suite(cx, "highlights off, word diff off", false, false).await;
+}
+
+struct PickerHost {
+    picker: Entity<PickerState>,
+    rows: PickerRows,
+    _subscription: Subscription,
+}
+
+impl Render for PickerHost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(picker_popover(
+            "bench-picker",
+            Button::new("trigger").label("pick"),
+            &self.picker,
+            self.rows.clone(),
+            cx,
+        ))
+    }
+}
+
+fn mr_rows() -> PickerRows {
+    let sections = ["Review requested", "Mine", "Open"]
+        .into_iter()
+        .enumerate()
+        .map(|(section, heading)| PickerSection {
+            heading: Some(heading.into()),
+            items: (section * PICKER_SECTION_ROWS..(section + 1) * PICKER_SECTION_ROWS)
+                .map(|number| {
+                    let author = if number % PICKER_AUTHOR_EVERY == 0 {
+                        "Priya Raman"
+                    } else {
+                        "Dan Hale"
+                    };
+                    PickerItem {
+                        label: format!("!{number} Change number {number}").into(),
+                        detail: Some(author.into()),
+                        current: false,
+                    }
+                })
+                .collect(),
+        })
+        .collect();
+    PickerRows {
+        sections,
+        note: None,
+    }
+}
+
+// E14, step 2
+// GIVEN picker_popover with 300 rows with details under three headings
+// WHEN Down is pressed 100 times, then "priya" is typed letter by letter
+// THEN the p99 frame takes at most 8.3 ms
+// WHEN "a", which is in every row, is typed and deleted 20 times
+// THEN the median frame takes at most 8.3 ms
+#[gpui_kit::test]
+#[ignore]
+async fn bench_picker(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        rever_ui::init(METRICS, cx);
+        apply_settings(&Settings::default(), cx);
+    });
+    let (handle, host): (_, Entity<PickerHost>) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| {
+                        let picker = cx.new(|cx| PickerState::new(window, cx));
+                        let _subscription = cx.observe(&picker, |_, _, cx| cx.notify());
+                        PickerHost {
+                            picker,
+                            rows: mr_rows(),
+                            _subscription,
+                        }
+                    })
+                },
+            )
+        })
+        .await
+        .unwrap();
+    let handle: WindowHandle<gpui_kit::component::Root> = handle.downcast().unwrap();
+    let picker = cx.read_entity(&host, |host, _| host.picker.clone());
+    cx.update_window(handle.into(), |_, window, cx| {
+        picker.update(cx, |picker, cx| picker.set_open(true, window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    timed(cx, handle, |_, _| {});
+    cx.update_window(handle.into(), |_, window, _| {
+        assert!(!window.find_all_by_role(Role::ListBoxOption).is_empty());
+    })
+    .unwrap();
+
+    let mut frames = Vec::new();
+    for _ in 0..PICKER_MOVES {
+        frames.push(timed(cx, handle, |window, cx| window.press("down", cx)));
+        cx.run_until_parked();
+    }
+    for letter in ["p", "r", "i", "y", "a"] {
+        frames.push(timed(cx, handle, |window, cx| window.input(letter, cx)));
+        cx.run_until_parked();
+    }
+
+    for _ in 0..5 {
+        cx.update_window(handle.into(), |_, window, cx| window.press("backspace", cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+    let mut refilters = Vec::new();
+    for _ in 0..PICKER_REFILTERS {
+        refilters.push(timed(cx, handle, |window, cx| window.input("a", cx)));
+        cx.run_until_parked();
+        refilters.push(timed(cx, handle, |window, cx| {
+            window.press("backspace", cx)
+        }));
+        cx.run_until_parked();
+    }
+
+    let frames = Stats(frames);
+    let refilters = Stats(refilters);
+    println!("[picker] {}", frames.line("down and filter, 300 rows"));
+    println!("[picker] {}", refilters.line("a letter in every row"));
+    assert!(frames.at(0.99) <= FRAME_FLOOR_MS);
+    assert!(refilters.at(0.5) <= FRAME_FLOOR_MS);
 }

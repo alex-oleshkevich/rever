@@ -80,7 +80,7 @@ pub enum Msg {
 }
 
 pub enum UiMsg {
-    OpenProject(Source), OpenReview(ProjectId, Target), OpenMr(ProjectId, String), CloseReview(ReviewId), Refresh(ReviewId),
+    OpenProject(Source), OpenReview(ProjectId, Target), OpenMr(ProjectId, String), ListMrs(ProjectId), CloseReview(ReviewId), Refresh(ReviewId),
     SaveDraft(ReviewId, DraftInput), DeleteDraft(ReviewId, DraftId), PostNow(ReviewId, DraftInput), DismissPost(ReviewId, PostId),
     Reply(ReviewId, ThreadId, String, Publish), Resolve(ReviewId, ThreadId, bool),
     MarkViewed(ReviewId, Arc<str>, bool), Submit(ReviewId, Verdict, String), Export(PathBuf, Arc<str>),
@@ -103,6 +103,7 @@ pub struct State {
     pub account_check: AccountCheck,                   // the running account call, or how the last one ended
     pub projects: Arc<[Project]>,                      // with `work`: the one stage, commit or push that runs, or how the last one ended
     pub reviews: Arc<BTreeMap<ReviewId, Arc<Review>>>,
+    pub mr_lists: Arc<BTreeMap<ProjectId, MrList>>,    // the open MRs per project, loaded when the target picker opens
     pub chats: Arc<BTreeMap<ChatId, Arc<Chat>>>,       // one per (review, agent)
     pub agent_options: Arc<BTreeMap<AgentId, Arc<AgentOptions>>>, // cached, or the agent's start error
     pub terminals: Arc<[Terminal]>,                    // terminal_id, project_id, title, running or exited(code), grid handle

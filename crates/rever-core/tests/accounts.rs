@@ -997,11 +997,12 @@ async fn rate_limits() {
 // WHEN each is connected with the token glpat-e13-secret
 // THEN each form says "HOST doesn't answer like GitLab"
 // AND nothing is saved
+// Superseded 2026-12-24 (E14, step 2): the right answer is 17 MiB, above the new limit of 16
 #[tokio::test]
 async fn not_gitlab() {
     let big = format!(
         r#"{{"scopes":["api"],"version":"19.6.2","pad":"{}"}}"#,
-        "x".repeat(2 * 1024 * 1024)
+        "x".repeat(17 * 1024 * 1024)
     );
     let servers = [
         FakeGitLab::start(|_| reply(404, "not found")),

@@ -7,8 +7,8 @@ use gpui_kit::{
     AnyView, App, AppContext as _, Empty, ParentElement as _, SharedString, Styled as _, Window,
     base::TestTextExt as _, component::tooltip::Tooltip, div, px,
 };
-use rever_core::{Project, Review, Source, State, Target};
-use rever_ui::PickerItem;
+use rever_core::{Load, Mr, MrList, Project, Review, Source, State, Target};
+use rever_ui::{PickerItem, PickerSection};
 
 const SHORT_SHA: usize = 7;
 const TOOLTIP_MAX_WIDTH: f32 = 480.;
@@ -149,6 +149,65 @@ pub fn target_items(choices: &[Target], current: &Target) -> Vec<PickerItem> {
             current: target == current,
         })
         .collect()
+}
+
+// review requested, mine, open; a group without MRs has no heading
+pub fn mr_sections(list: Option<&MrList>, current: &Target) -> [PickerSection; 3] {
+    let Some((list, groups)) = list.and_then(|list| Some((list, list.groups.as_deref()?))) else {
+        return Default::default();
+    };
+    let section = |heading: &'static str, mrs: &[Mr], authored: bool| {
+        let items = mrs
+            .iter()
+            .map(|mr| PickerItem {
+                label: display_text(&format!("!{} {}", mr.number, mr.title)),
+                detail: authored.then(|| display_text(&mr.author)),
+                current: *current
+                    == Target::Mr {
+                        project: list.project.clone(),
+                        number: mr.number,
+                    },
+            })
+            .collect();
+
+        PickerSection {
+            heading: (!mrs.is_empty()).then(|| heading.into()),
+            items,
+        }
+    };
+
+    [
+        section("Review requested", &groups.review_requested, true),
+        section("Mine", &groups.mine, false),
+        section("Open", &groups.open, true),
+    ]
+}
+
+pub fn mr_note(list: Option<&MrList>) -> Option<SharedString> {
+    let list = list?;
+    let text: &str = match (&list.load, &list.groups) {
+        (Load::Failed(error), _) => error,
+        (_, None) => "Loading merge requests…",
+        (_, Some(groups))
+            if groups.review_requested.is_empty()
+                && groups.mine.is_empty()
+                && groups.open.is_empty() =>
+        {
+            "No open merge requests"
+        }
+        (_, Some(groups)) if groups.more => "Only the latest 100 are listed",
+        _ => return None,
+    };
+
+    Some(display_text(text))
+}
+
+// `group` is the index in `mr_sections`
+pub fn listed_mr(list: &MrList, group: usize, row: usize) -> Option<u64> {
+    let groups = list.groups.as_deref()?;
+    let mrs = [&groups.review_requested, &groups.mine, &groups.open];
+
+    Some(mrs.get(group)?.get(row)?.number)
 }
 
 pub fn option_answer(argument: Option<&OsStr>) -> Option<(u8, String)> {

@@ -26,7 +26,10 @@ pub use palette::{
     command_row, disabled_option_row, file_row, option_row, palette, palette_footer, palette_layer,
     shortcut_row,
 };
-pub use picker::{PickerItem, PickerPicked, PickerState, picker_popover, popover_frame};
+pub use picker::{
+    PickerItem, PickerOpened, PickerPicked, PickerRows, PickerSection, PickerState, picker_popover,
+    popover_frame,
+};
 pub use rem_scope::{KIT_REM_SCALE, kit_rem, rem_scope};
 pub use theme::{Palette, apply_theme, first_installed, set_fonts};
 pub use tree::path_tree;

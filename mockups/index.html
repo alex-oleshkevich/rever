@@ -317,6 +317,7 @@ footer .tb { height: 20px; }
 .opt.current .title { color: var(--accent); }
 .pop:has(> .filter) { min-width: 220px; max-width: 640px; }
 .pop:has(> .filter) .opt { height: 31px; }
+.pop .note { position: sticky; bottom: -4px; margin-top: 4px; padding: 8px 10px; background: var(--raised); border-top: 1px solid var(--line); color: var(--faint); font-size: 12px; }
 .pop .filter { width: 100%; height: 32px; border: 0; border-bottom: 1px solid var(--line); background: transparent; padding: 0 8px; margin-bottom: 4px; }
 .pop.form { padding: 16px; width: 380px; display: flex; flex-direction: column; gap: 12px; }
 .pop.export { width: 520px; }
@@ -535,10 +536,12 @@ const PROJECTS = [
   { id: "rever", name: "~/projects/rever", host: "local", kind: "local" },
 ];
 const MRS = [
-  { id: "482", mr: true, label: "!482 Fix token refresh race", group: "Review requested" },
-  { id: "479", mr: true, label: "!479 Add rate limiter metrics", group: "Review requested" },
+  { id: "482", mr: true, label: "!482 Fix token refresh race", author: "devbot", group: "Review requested" },
+  { id: "479", mr: true, label: "!479 Add rate limiter metrics", author: "devbot", group: "Review requested" },
   { id: "471", mr: true, label: "!471 Drop legacy session store", group: "Mine" },
+  { id: "468", mr: true, label: "!468 Document the retry limits", author: "Priya Raman", group: "Open" },
 ];
+const MR_NOTES = { loading: "Loading merge requests…", failed: "gitlab.com answered with error 502", none: "No open merge requests", cut: "Only the latest 100 are listed" };
 const BRANCHES = [
   { id: "wt", label: "Uncommitted changes" },
   { id: "b1", label: "agent/refresh-race" },
@@ -817,7 +820,7 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&l
 const icon = (n) => `<svg class="icon"><use href="#i-${n}"/></svg>`;
 const guides = (depth) => Array.from({ length: depth }, (_, i) => `<span class="guide" style="left:${12 + i * 14}px"></span>`).join("");
 const isMr = () => !!S.target.mr;
-const targets = () => S.project.forge ? [...MRS, ...BRANCHES.map((b) => ({ ...b, group: "Local" }))] : BRANCHES;
+const targets = () => S.project.forge ? [BRANCHES[0], ...(S.mrNote && S.mrNote !== MR_NOTES.cut ? [] : MRS), ...BRANCHES.slice(1).map((b) => ({ ...b, group: "Local" }))] : BRANCHES;
 const FRESH = COMMITS.filter((c) => c.fresh).map((c) => c.sha);
 const sinceOnly = () => S.commits.size === FRESH.length && FRESH.every((s) => S.commits.has(s));
 const inPart = (has) => S.target.id !== "wt" || (S.git.part !== "unstaged" && has(S.git.staged)) || (S.git.part !== "staged" && has(S.git.unstaged));
@@ -1797,7 +1800,7 @@ function filterList(p) {
   f.oninput = () => {
     p.querySelectorAll(".opt").forEach((o) => o.hidden = !(o.dataset.find ?? o.textContent).toLowerCase().includes(f.value.toLowerCase()));
     p.querySelector(".left-empty").hidden = !!p.querySelector(".opt:not([hidden])");
-    p.querySelectorAll(".group").forEach((g) => { let n = g.nextElementSibling, any = false; for (; n && !n.matches(".group"); n = n.nextElementSibling) any ||= !n.hidden; g.hidden = !any; });
+    p.querySelectorAll(".group").forEach((g) => { let n = g.nextElementSibling, any = false; for (; n && !n.matches(".group"); n = n.nextElementSibling) any ||= n.matches(".opt") && !n.hidden; g.hidden = !any; });
   };
   f.onkeydown = (e) => { if (e.key === "Enter") [...p.querySelectorAll(".opt")].find((o) => !o.hidden)?.click(); };
 }
@@ -1818,12 +1821,13 @@ $("projectPicker").onclick = (e) => popup(e.currentTarget,
   });
 
 $("targetPicker").onclick = (e) => popup(e.currentTarget,
-  `<input class="filter" aria-label="Find">` + targets().map((t, i, a) => `${t.group && t.group !== a[i - 1]?.group ? `<div class="group">${t.group}</div>` : ""}<button class="opt ${t.id === S.target.id ? "current" : ""}" data-t="${t.id}"><span class="title">${esc(t.label)}</span></button>`).join(""),
+  `<input class="filter" aria-label="Find">` + targets().map((t, i, a) => `${t.group && t.group !== a[i - 1]?.group ? `<div class="group">${t.group}</div>` : ""}<button class="opt ${t.id === S.target.id ? "current" : ""}" data-t="${t.id}"><span class="title">${esc(t.label)}</span>${t.author ? `<span class="folder">${esc(t.author)}</span>` : ""}</button>`).join(""),
   (p) => {
     const pick = (t) => { S.target = t; S.empty = null; if (keepComposer()) say("Comment kept as a draft"); S.undo = null; S.active = isMr() ? -1 : 0; resetCommits(); closePop(); renderAll(); };
     filterList(p);
     p.querySelectorAll("[data-t]").forEach((b) => b.onclick = () => pick(targets().find((t) => t.id === b.dataset.t)));
     p.querySelector(".left-empty").insertAdjacentHTML("beforebegin", `<hr hidden><button class="opt" id="openTyped" hidden><span class="title"></span></button>`);
+    if (S.project.forge && S.mrNote) p.insertAdjacentHTML("beforeend", `<div class="note">${esc(S.mrNote)}</div>`);
     const f = p.querySelector("input.filter"), row = $("openTyped"), filter = f.oninput;
     f.oninput = () => {
       filter();
@@ -1980,6 +1984,7 @@ const ACTIONS = () => [
   [S.offline ? "Mockup: go online" : "Mockup: go offline", "", toggleOffline],
   ["Mockup: token rejected", "", () => notify({ key: "auth", err: true, text: `${host()} rejected the token`, tip: "Open Accounts", act: () => { clearNotice("auth"); openSettings({ scope: "user", page: "accounts" }); } })],
   ["Mockup: no account for this remote", "", () => notify({ key: "account", err: true, text: "No GitLab account for github.com. Add it in Settings, Accounts", tip: "No GitLab account for github.com. Add it in Settings, Accounts", act: () => clearNotice("account") })],
+  ...[["loading", "loading"], ["failed to load", "failed"], ["none open", "none"], ["more than 100", "cut"], ["listed", ""]].map(([name, key]) => [`Mockup: merge requests ${name}`, "", () => { S.mrNote = MR_NOTES[key]; setTimeout(() => $("targetPicker").click()); }]),
   ["Mockup: rate limited", "", rateLimited],
   ["Mockup: GitHub pending review", "", () => notify({ key: "pending", text: "A pending review on GitHub has 2 comments", act: (e) => menu(e, [["Include its comments", "", () => { clearNotice("pending"); S.drafts.push({ id: S.nextDraft++, file: REFRESH, hunk: 0, start: 4, end: 4, body: "Is tokio already a direct dependency?", sugg: null }, { id: S.nextDraft++, file: null, general: true, body: "Looks good once the timeout is configurable.", sugg: null }); renderDiff(); renderTitle(); }], ["Discard it", "", () => clearNotice("pending")]]) })],
   ["Mockup: ssh host key unknown", "", () => notify({ key: "hostkey", err: true, text: "devbox: unknown host key", tip: "Connect once with ssh devbox in a terminal to trust the host key", act: () => { clearNotice("hostkey"); newTerm(); curTerm().input = "ssh devbox"; renderTerm(); } })],

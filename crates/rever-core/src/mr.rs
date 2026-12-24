@@ -1,10 +1,16 @@
-use std::{path::Path, process::ExitStatus, time::Instant};
+use std::{
+    collections::HashSet,
+    path::{Path, absolute},
+    process::ExitStatus,
+    time::Instant,
+};
 
-use rever_model::{AccountError, DiffRefs, ForgeCall, ForgeProject, ForgeReply};
+use rever_model::{AccountError, DiffRefs, ForgeCall, ForgeProject, ForgeReply, Mr, MrGroups};
+use serde_json::Value;
 use tracing::{info, warn};
 
 use crate::{
-    forge::{Answer, Http, account_url, address, find_token, host, not_gitlab},
+    forge::{Answer, Http, account_url, address, cut, find_token, host, not_gitlab},
     git::{Git, argv, failure},
     staging::host_key_failure,
     tokens::Tokens,
@@ -12,15 +18,25 @@ use crate::{
 
 const SHA1_LENGTH: usize = 40;
 const SHA256_LENGTH: usize = 64;
+const LIST_LIMIT: usize = 100;
 
 pub(crate) async fn run(call: ForgeCall, git: Git, tokens: Tokens) -> Result<ForgeReply, String> {
-    let ForgeCall::OpenMr { repo, from, number } = call;
+    let (from, number) = match &call {
+        ForgeCall::OpenMr { from, number, .. } => (from, Some(*number)),
+        ForgeCall::ListMrs { from } => (from, None),
+    };
     // a refused address is never logged, it can be a token
     let server = address(&from.account.url).map_or_else(|_| "-".to_owned(), |url| host(&url));
-    let project = &*from.project;
+    let project = from.project.clone();
+    let project = &*project;
     let started = Instant::now();
 
-    let result = open(&repo, &from, number, git, tokens).await;
+    let result = match call {
+        ForgeCall::OpenMr { repo, from, number } => open(&repo, &from, number, git, tokens)
+            .await
+            .map(ForgeReply::Refs),
+        ForgeCall::ListMrs { from } => list(&from, tokens).await.map(ForgeReply::Mrs),
+    };
 
     let elapsed_ms = started.elapsed().as_millis() as u64;
     match &result {
@@ -37,7 +53,7 @@ pub(crate) async fn run(call: ForgeCall, git: Git, tokens: Tokens) -> Result<For
             "forge call failed"
         ),
     }
-    result.map(ForgeReply::Refs)
+    result
 }
 
 async fn open(
@@ -47,7 +63,6 @@ async fn open(
     git: Git,
     tokens: Tokens,
 ) -> Result<DiffRefs, String> {
-    let text = |error: AccountError| error.text().to_owned();
     let url = address(&from.account.url).map_err(text)?;
     let token = find_token(&url, &tokens).await.map_err(text)?;
     let http = Http::open(&url, token.clone(), from.account.ca.clone())
@@ -61,19 +76,13 @@ async fn open(
     );
     let mr = match http.get(&path).await.map_err(text)? {
         Answer::Found(mr) => mr,
-        Answer::NoPermission => {
-            return Err("The token lacks a permission: rever needs Merge Request: Read".into());
-        }
+        Answer::NoPermission => return Err(lacks("Merge Request: Read")),
         Answer::NotFound => {
             return Err(format!(
                 "!{number} isn't in {project}, or your account can't see it"
             ));
         }
-        Answer::Moved => {
-            return Err(format!(
-                "{project} has moved: change the address of your git remote, then reopen the project"
-            ));
-        }
+        Answer::Moved => return Err(moved(project)),
     };
 
     let refs = &mr["diff_refs"];
@@ -103,22 +112,33 @@ async fn open(
     let remote = match &from.ssh {
         Some(ssh) => ssh.to_string(),
         None => {
+            let remote = format!("{}/{project}.git", account_url(&url));
             let server = format!("{}://{}", url.scheme(), host(&url));
             let helper = format!(
                 r#"credential.{server}.helper=!f() {{ test "$1" = get && echo username=oauth2 && echo "password=$REVER_TOKEN"; }}; f"#
             );
             // the empty helper drops the user's own, which would store this token
             args.extend(argv(&["-c", "credential.helper=", "-c", &helper]));
-            args.extend(argv(&["-c", "http.followRedirects=false"]));
+            // scoped to the remote: the user's setting for one server beats an unscoped `-c`
+            args.extend(argv(&["-c", &format!("http.{remote}.sslVerify=true")]));
+            args.extend(argv(&[
+                "-c",
+                &format!("http.{remote}.followRedirects=false"),
+            ]));
             // only loopback accounts are http, and a proxy would read the token
             if url.scheme() == "http" {
-                args.extend(argv(&["-c", "http.proxy="]));
+                args.extend(argv(&["-c", &format!("http.{remote}.proxy=")]));
             }
             // set and empty: unset, git opens the desktop's SSH_ASKPASS dialog
             command
                 .env("REVER_TOKEN", token.expose())
                 .env("GIT_ASKPASS", "");
-            format!("{}/{project}.git", account_url(&url))
+            command.env_remove("GIT_SSL_NO_VERIFY");
+            // git would look for a relative path in the repository
+            if let Some(ca) = from.account.ca.as_deref().and_then(|ca| absolute(ca).ok()) {
+                command.env("GIT_SSL_CAINFO", ca);
+            }
+            remote
         }
     };
     let refspec = format!("+{head_sha}:refs/rever/mr/{number}/head");
@@ -142,6 +162,94 @@ async fn open(
         base_sha: base_sha.into(),
         head_sha: head_sha.into(),
     })
+}
+
+async fn list(from: &ForgeProject, tokens: Tokens) -> Result<MrGroups, String> {
+    let url = address(&from.account.url).map_err(text)?;
+    let token = find_token(&url, &tokens).await.map_err(text)?;
+    let http = Http::open(&url, token, from.account.ca.clone())
+        .await
+        .map_err(text)?;
+    let server = host(&url);
+    let project = &*from.project;
+    let get =
+        |path: String, permission: &'static str| answer(&http, path, permission, project, &server);
+    let entries = |value: Value| merge_requests(&value).ok_or_else(|| text(not_gitlab(&server)));
+
+    let user = get("/user".into(), "User: Read").await?;
+    let user_id = user["id"]
+        .as_u64()
+        .ok_or_else(|| text(not_gitlab(&server)))?;
+    let all_path = format!(
+        "/projects/{}/merge_requests?state=opened&order_by=updated_at&per_page={LIST_LIMIT}",
+        project.replace('/', "%2F")
+    );
+    let permission = "Merge Request: Read";
+    let (review_requested, mine, all) = tokio::try_join!(
+        get(format!("{all_path}&reviewer_id={user_id}"), permission),
+        get(format!("{all_path}&scope=created_by_me"), permission),
+        get(all_path, permission),
+    )?;
+    let all = entries(all)?;
+    let more = all.len() == LIST_LIMIT;
+
+    let mut seen = HashSet::new();
+    let mut unseen = |group: Vec<Mr>| -> Vec<Mr> {
+        group
+            .into_iter()
+            .filter(|mr| seen.insert(mr.number))
+            .collect()
+    };
+    Ok(MrGroups {
+        review_requested: unseen(entries(review_requested)?),
+        mine: unseen(entries(mine)?),
+        open: unseen(all),
+        more,
+    })
+}
+
+async fn answer(
+    http: &Http,
+    path: String,
+    permission: &str,
+    project: &str,
+    server: &str,
+) -> Result<Value, String> {
+    match http.get(&path).await.map_err(text)? {
+        Answer::Found(value) => Ok(value),
+        Answer::NoPermission => Err(lacks(permission)),
+        Answer::NotFound => Err(format!(
+            "{project} isn't on {server}, or your account can't see it"
+        )),
+        Answer::Moved => Err(moved(project)),
+    }
+}
+
+// None: not GitLab's list
+fn merge_requests(answer: &Value) -> Option<Vec<Mr>> {
+    answer
+        .as_array()?
+        .iter()
+        .map(|entry| {
+            Some(Mr {
+                number: entry["iid"].as_u64()?,
+                title: cut(entry["title"].as_str().unwrap_or_default()).into(),
+                author: cut(entry["author"]["name"].as_str().unwrap_or_default()).into(),
+            })
+        })
+        .collect()
+}
+
+fn text(error: AccountError) -> String {
+    error.text().to_owned()
+}
+
+fn lacks(permission: &str) -> String {
+    format!("The token lacks a permission: rever needs {permission}")
+}
+
+fn moved(project: &str) -> String {
+    format!("{project} has moved: change the address of your git remote, then reopen the project")
 }
 
 fn is_sha(text: &str) -> bool {

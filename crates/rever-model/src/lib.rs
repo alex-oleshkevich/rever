@@ -14,7 +14,7 @@ pub use account::{
     Account, AccountCall, AccountCheck, AccountError, AccountInput, AccountReply, Secret,
 };
 pub use draft::{Anchor, Draft, DraftId, DraftInput, LineRef, LineSide, SavedReview, Stored};
-pub use forge::{DiffRefs, ForgeCall, ForgeProject, ForgeReply, reads_as_mr};
+pub use forge::{DiffRefs, ForgeCall, ForgeProject, ForgeReply, Mr, MrGroups, MrList, reads_as_mr};
 pub use review::{
     Branch, Commit, FileDiff, FileKind, FileLoad, FileStatus, FileText, GitCheck, GitJob,
     GitOutput, JobId, Listing, Load, OpenFile, Project, ProjectId, ProjectLoad, Remote, Repo,
@@ -461,6 +461,7 @@ pub struct State {
     pub hide_whitespace: bool,
     pub hide_viewed: bool,
     pub account_check: AccountCheck,
+    pub mr_lists: Arc<BTreeMap<ProjectId, MrList>>,
     next_id: u64,
 }
 
@@ -492,6 +493,7 @@ pub enum UiMsg {
     OpenProject(Source),
     OpenReview(ProjectId, Target),
     OpenMr(ProjectId, String),
+    ListMrs(ProjectId),
     CheckGit,
     SetProjectSetting(String, Setting),
     ResetProjectSetting(String, SettingKey),
@@ -648,6 +650,7 @@ fn step(state: &mut State, msg: Msg) -> Vec<Effect> {
             review::open_review(state, project_id, target)
         }
         Msg::Ui(UiMsg::OpenMr(project_id, text)) => forge::open_mr(state, project_id, &text),
+        Msg::Ui(UiMsg::ListMrs(project_id)) => forge::list_mrs(state, project_id),
         Msg::Ui(UiMsg::HideWhitespace(on)) => review::hide_whitespace(state, on),
         Msg::Ui(UiMsg::ExpandFile(review_id, path)) => review::expand_file(state, review_id, path),
         Msg::Ui(UiMsg::CheckGit) => vec![Effect::CheckGit],

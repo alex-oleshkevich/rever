@@ -157,7 +157,7 @@ The app looks and behaves like a native desktop app, Zed-style. Design rules are
 
 | Region | Contents |
 |---|---|
-| Title bar | The app menu (Open folder…, Command palette, Settings, Keyboard shortcuts, Quit; in the menu bar on macOS), project picker (the button shows the folder's name, its tooltip the path; rows show the name, then the folder it is in; ssh remotes and local repos, the latest opened first, then Open folder… and Add ssh remote…), target picker (the repository's MRs when its remote is on a forge with an account, then a "Local" group with "Uncommitted changes" and branches), Submit review (Export review for non-MR targets), window controls (round buttons on Linux) |
+| Title bar | The app menu (Open folder…, Command palette, Settings, Keyboard shortcuts, Quit; in the menu bar on macOS), project picker (the button shows the folder's name, its tooltip the path; rows show the name, then the folder it is in; ssh remotes and local repos, the latest opened first, then Open folder… and Add ssh remote…), target picker ("Uncommitted changes", then the repository's MRs when its remote is on a forge with an account, then its branches, under "Local" when there are MRs; loading, an error and "Only the latest 100 are listed" stand in one line under the list), Submit review (Export review for non-MR targets), window controls (round buttons on Linux) |
 | Sidebar | Three views: **Explorer** (the whole repository; changed files are colored, and an unchanged file opens read-only in a plain file view), **Changes** (the changed files as a tree, with the MR Overview at the top; in uncommitted changes with something staged, the groups Staged and Unstaged, and under the list the commit box with the message, Commit and Push), **History** (pushes, then commits; checking two pushes compares them, checking commits sets the range, and commits new since your last review carry a dot) |
 | Diff header | +/− totals and the Unified / Split switch |
 | Diff view | Overview, then the files. File headers are sticky and collapsible, with a viewed toggle. Hovering a line inside a hunk shows a + in the gutter that opens the composer for that line, or for the selection if the line is in it. Threads, drafts and the composer are inline blocks under their lines |
@@ -265,7 +265,7 @@ The full design is in [docs/architecture.md](docs/architecture.md), including th
 | `diff` | `FileDiff` and hunks from git's patches, which lines take comments, per-file patch text for the GUI's `Diff`. Re-anchors drafts across heads with `similar` |
 | `forge` | `enum Forge { GitHub, GitLab, Forgejo }` with a `Capabilities` struct per instance. HTTP calls go through `reqwest` with pagination, conditional requests and rate-limit backoff. GitHub uses REST plus GraphQL |
 | `review` | `State`, `Msg`, `Effect` and the pure `update`: target, pushes, SHAs, files, threads, drafts, pending posts, submit state, viewed marks |
-| `store` | JSON files in the state directory, one per review, project and agent, each replaced atomically: drafts, remote draft ids, viewed marks, last reviewed head, seen pushes, cached MR lists, agent options. Plus `layout.json` (panels and window bounds), `projects.json` (the projects' paths, the latest opened first, at most 50) and `project-settings.json` (project setting overrides, keyed by project path). No database (D28) |
+| `store` | JSON files in the state directory, one per review, project and agent, each replaced atomically: drafts, remote draft ids, viewed marks, last reviewed head, seen pushes, agent options. Plus `layout.json` (panels and window bounds), `projects.json` (the projects' paths, the latest opened first, at most 50) and `project-settings.json` (project setting overrides, keyed by project path). No database (D28) |
 | `settings` | Loads and saves `settings.toml` with comments kept; re-reads it when a window regains focus |
 | `highlight` | tree-sitter with a curated set of permissively licensed grammars. `Highlights`, one per shown review, colors a text within 5 s or leaves it plain, and caches the result; the diff view calls it on its background executor, once per hunk side |
 | `agent` | Spawns ACP agents, enforces the permission policy, and runs the MCP tool server on `127.0.0.1` |
@@ -313,7 +313,7 @@ flowchart LR
 | Forge | Calls |
 |---|---|
 | GitHub | GraphQL `search(type: ISSUE)` with `is:pr is:open repo:o/r review-requested:@me`, then `author:@me`, then `repository.pullRequests(states: OPEN, orderBy: UPDATED_AT)` |
-| GitLab | `GET /projects/:id/merge_requests?state=opened&order_by=updated_at` with `reviewer_username=<you>`, then `author_username=<you>`, then unfiltered |
+| GitLab | `GET /projects/:id/merge_requests?state=opened&order_by=updated_at` with `reviewer_id=<you>`, then `scope=created_by_me`, then unfiltered; the latest 100 of each. MRs you already reviewed stay under "Review requested": the answer can't tell them apart |
 | Forgejo / Gitea | One `GET /repos/{o}/{r}/pulls?state=open&sort=recentupdate`, sorted into sections client-side from `requested_reviewers` and the author |
 
 **Branch picker** (local and ssh projects). One batch of git calls in the checkout, local or on the server:
@@ -409,7 +409,7 @@ Rever's drafts are local until Submit, so "Comment now" never collides with a re
 
 ### HTTP behavior
 
-- Every list call follows pagination.
+- Every list call follows pagination, except the list of MRs in the target picker: the latest 100 of each group.
 - A 429 or a secondary rate limit backs off according to `Retry-After`. The status bar shows the wait, and drafts stay safe.
 - GraphQL answers HTTP 200 with an `errors` list for rate limits and missing scopes; rever reads that list like an error status.
 - Permissions and the MR's state shape the UI: you can't approve your own MR, and a merged or closed MR offers only Comment.
@@ -418,11 +418,11 @@ Rever's drafts are local until Submit, so "Comment now" never collides with a re
 
 - Tokens live in the OS keyring: Secret Service on Linux, Keychain on macOS, Credential Manager on Windows.
 - When the keyring can't store a token (there is none, it is locked, or it fails), rever says so and offers a file that only your user can read: `tokens.json` in the state directory, mode `0600`. `REVER_TOKEN_<HOST>`, `gh` and `glab` as token sources come with GitHub (E29).
-- GitLab: a personal access token with the scope `api`, or a fine-grained one with at least Metadata: Read; opening a merge request also needs Merge Request: Read and Code: Download.
+- GitLab: a personal access token with the scope `api`, or a fine-grained one with at least Metadata: Read; opening a merge request also needs Merge Request: Read and Code: Download, and listing them User: Read.
 - One account per URL; connecting it again replaces token and CA. `http://` only to this computer and never through a proxy; redirects aren't followed.
 - Tokens never go in `settings.toml`.
 - A token that lacks a scope fails with an error naming the scopes rever needs.
-- TLS uses reqwest's rustls with the platform verifier, which trusts the OS store. Each account can add a custom CA for self-managed instances.
+- TLS uses reqwest's rustls with the platform verifier, which trusts the OS store. Each account can add a custom CA for self-managed instances. The fetch of a merge request over https checks certificates too, with the account's CA, even when the user's git config turns that off.
 
 ## 7. Assistant (ACP)
 

@@ -9,7 +9,8 @@ use gpui_kit::{
     Subscription, TestAppContext, Window, WindowHandle, div, px, size,
 };
 use rever_ui::{
-    Metrics, Palette, PickerItem, PickerPicked, PickerState, apply_theme, picker_popover,
+    Metrics, Palette, PickerItem, PickerPicked, PickerRows, PickerSection, PickerState,
+    apply_theme, picker_popover,
 };
 
 const METRICS: Metrics = Metrics {
@@ -35,6 +36,7 @@ const LABELS: [&str; 4] = ["alpha", "beta", "gamma", "delta"];
 struct Host {
     picker: Entity<PickerState>,
     sections: Vec<Vec<PickerItem>>,
+    rows: Option<PickerRows>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -44,7 +46,9 @@ impl Render for Host {
             "p",
             Button::new("trigger").label("pick"),
             &self.picker,
-            self.sections.clone(),
+            self.rows
+                .clone()
+                .unwrap_or_else(|| self.sections.clone().into()),
             cx,
         ))
     }
@@ -89,6 +93,7 @@ fn open(cx: &mut TestAppContext) -> (WindowHandle<Host>, Entity<PickerState>, Pi
                     vec![item("alpha"), item("beta"), item("gamma")],
                     vec![item("delta")],
                 ],
+                rows: None,
                 _subscriptions,
             }
         }
@@ -453,4 +458,145 @@ fn popover_width_follows_the_longest_label(cx: &mut TestAppContext) {
         (capped - POPOVER_MAX_WIDTH).abs() <= TOLERANCE,
         "{capped} px"
     );
+}
+
+fn reopen_rows(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Host>,
+    picker: &Entity<PickerState>,
+    rows: PickerRows,
+) {
+    set_open(cx, window, picker, false);
+    window
+        .update(cx, |host, _, _| host.rows = Some(rows))
+        .unwrap();
+    set_open(cx, window, picker, true);
+}
+
+fn row_height(cx: &mut TestAppContext, window: WindowHandle<Host>, label: &str) -> f32 {
+    cx.update_window(window.into(), |_, window, _| {
+        f32::from(window.find_by_label(label).bounds().size.height)
+    })
+    .unwrap()
+}
+
+fn text_height(cx: &mut TestAppContext, window: WindowHandle<Host>, text: &str) -> Option<f32> {
+    cx.update_window(window.into(), |_, window, _| {
+        test_support::texts(window)
+            .iter()
+            .find(|snapshot| snapshot.visible() && snapshot.text() == text)
+            .map(|snapshot| f32::from(snapshot.bounds().size.height))
+    })
+    .unwrap()
+}
+
+// AC 48
+// GIVEN a picker with the rows alpha and beta, then the same rows under the heading "Local"
+// WHEN each is opened
+// THEN each row has the same height in both, within 1 px
+#[gpui_kit::test]
+fn rows_keep_their_height_under_a_heading(cx: &mut TestAppContext) {
+    let (window, picker, _) = open(cx);
+    // as in the app; at the default 16 px both lists would have the same rem
+    cx.update_window(window.into(), |_, window, _| {
+        window.set_rem_size(px(UI_FONT_SIZE))
+    })
+    .unwrap();
+    let [plain, headed] = [None, Some("Local")].map(|heading| {
+        let rows = PickerRows {
+            sections: vec![PickerSection {
+                heading: heading.map(Into::into),
+                items: vec![item("alpha"), item("beta")],
+            }],
+            note: None,
+        };
+        reopen_rows(cx, window, &picker, rows);
+        ["alpha", "beta"].map(|label| row_height(cx, window, label))
+    });
+
+    for (plain, headed) in plain.into_iter().zip(headed) {
+        assert!(
+            (plain - headed).abs() <= TOLERANCE,
+            "{plain} px without a heading, {headed} px under one"
+        );
+    }
+}
+
+// AC 51
+// GIVEN a picker with one row alpha and a note of 200 characters
+// WHEN it is opened
+// THEN the note shows, on more than one line
+// WHEN "zz" is typed
+// THEN the note still shows and "No matches" shows
+// WHEN enter is pressed
+// THEN nothing was picked
+#[gpui_kit::test]
+fn the_note_stays_while_typing(cx: &mut TestAppContext) {
+    let (window, picker, picked) = open(cx);
+    let noted = |note: &str| PickerRows {
+        sections: vec![PickerSection {
+            heading: None,
+            items: vec![item("alpha")],
+        }],
+        note: Some(note.to_string().into()),
+    };
+    reopen_rows(cx, window, &picker, noted("short"));
+    let line = text_height(cx, window, "short").expect("the short note shows");
+
+    let note = "word ".repeat(40);
+    reopen_rows(cx, window, &picker, noted(&note));
+    let height = text_height(cx, window, &note).expect("the note shows");
+    assert!(height > 1.5 * line, "{height} px, one line is {line} px");
+
+    input(cx, window, "zz");
+
+    assert!(text_height(cx, window, &note).is_some());
+    assert!(text_height(cx, window, "No matches").is_some());
+
+    press(cx, window, "enter");
+
+    assert!(picked.borrow().is_empty());
+}
+
+// AC 52
+// GIVEN a picker with one section a, b, and the highlight moved down to b
+// WHEN the section becomes x, a, b and enter is pressed
+// THEN PickerPicked { section: 0, row: 2 } was emitted
+#[gpui_kit::test]
+fn the_highlight_follows_its_row(cx: &mut TestAppContext) {
+    let (window, picker, picked) = open(cx);
+    reopen_with(cx, window, &picker, vec![vec![item("a"), item("b")]]);
+    press(cx, window, "down");
+
+    window
+        .update(cx, |host, _, cx| {
+            host.sections = vec![vec![item("x"), item("a"), item("b")]];
+            cx.notify();
+        })
+        .unwrap();
+    settle(cx, window);
+    settle(cx, window);
+    press(cx, window, "enter");
+
+    assert_eq!(*picked.borrow(), [PickerPicked { section: 0, row: 2 }]);
+}
+
+// AC 58
+// GIVEN a picker with the rows a, b, c, the highlight on c, closed without picking
+// WHEN it is opened again and enter is pressed
+// THEN PickerPicked { section: 0, row: 0 } was emitted
+#[gpui_kit::test]
+fn reopening_starts_at_the_first_row(cx: &mut TestAppContext) {
+    let (window, picker, picked) = open(cx);
+    let rows = || vec![vec![item("a"), item("b"), item("c")]];
+    reopen_with(cx, window, &picker, rows());
+    press(cx, window, "down");
+    press(cx, window, "down");
+    press(cx, window, "escape");
+    assert!(!is_open(cx, &picker));
+
+    reopen_with(cx, window, &picker, rows());
+    press(cx, window, "enter");
+
+    assert_eq!(*picked.borrow(), [PickerPicked { section: 0, row: 0 }]);
 }

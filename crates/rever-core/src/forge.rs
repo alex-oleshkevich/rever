@@ -20,7 +20,8 @@ use tracing::{info, warn};
 use crate::tokens::Tokens;
 
 const REQUEST_SECS: u64 = 20;
-const BODY_LIMIT: usize = 1024 * 1024;
+// a page of 100 merge requests with their descriptions
+const BODY_LIMIT: usize = 16 * 1024 * 1024;
 const TEXT_LIMIT: usize = 200;
 const WAIT_SECS: u64 = 60;
 const MAX_WAIT_SECS: u64 = 3600;

@@ -13,7 +13,7 @@ use rever_core::{
     Anchor, Core, CoreConfig, DiffRefs, DraftInput, Load, ProjectId, ProjectLoad, Repo, Review,
     Source, State, Stored, Target, UiMsg,
 };
-use rever_testkit::{Answer, FakeGitLab, MrOrigin, build_mr_origin, own_git, remote_pair};
+use rever_testkit::{Answer, FakeGitLab, MrOrigin, build_mr_origin, own_git, remote_pair, tls_ca};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::time::{sleep, timeout};
@@ -45,13 +45,28 @@ struct Session {
 
 impl Session {
     async fn start(origin: &MrOrigin, server: FakeGitLab, ssh: bool, token: bool) -> Session {
+        Session::start_in(sandbox(), origin, server, ssh, token, None).await
+    }
+
+    async fn start_in(
+        sandbox: TempDir,
+        origin: &MrOrigin,
+        server: FakeGitLab,
+        ssh: bool,
+        token: bool,
+        ca: Option<&Path>,
+    ) -> Session {
         if ssh {
             origin.use_ssh();
         } else {
             origin.set_origin(&format!("{}/acme/api.git", server.url));
         }
-        let sandbox = sandbox();
         account(sandbox.path(), &server.url, token);
+        if let Some(ca) = ca {
+            let settings = sandbox.path().join("config/settings.toml");
+            let text = fs::read_to_string(&settings).unwrap();
+            fs::write(&settings, format!("{text}ca = \"{}\"\n", ca.display())).unwrap();
+        }
         let core = Core::start(config(sandbox.path())).unwrap();
         let state = open(&core, &origin.repo).await;
         Session {
@@ -85,6 +100,17 @@ impl Session {
                 matches!(&review.target, Target::Mr { number: found, .. } if *found == number)
                     && !matches!(review.load, Load::Loading { .. })
             })
+        })
+        .await
+    }
+
+    async fn list(&self) -> Arc<State> {
+        self.core.send(UiMsg::ListMrs(self.project));
+        wait_for(&self.core, |state| {
+            state
+                .mr_lists
+                .get(&self.project)
+                .is_some_and(|list| !matches!(list.load, Load::Loading { .. }))
         })
         .await
     }
@@ -1079,4 +1105,252 @@ async fn drafts_belong_to_one_mr() {
     let drafts = &current_review(&state).unwrap().drafts;
     assert_eq!(drafts.len(), 1);
     assert_eq!(&*drafts[0].body, "Keep the log");
+}
+
+// AC 40
+// GIVEN the fixture's lists, with the user's id 7
+// WHEN the list is asked for
+// THEN review_requested is 482, mine 475, open 468 and more is false
+// AND the server saw exactly /api/v4/user and the three lists, one with reviewer_id=7
+#[tokio::test]
+async fn the_three_groups_are_asked_for() {
+    let (_dir, origin) = fixture();
+    let s = Session::start(
+        &origin,
+        FakeGitLab::start(origin.answer("glpat-e14-secret")),
+        false,
+        true,
+    )
+    .await;
+
+    let state = s.list().await;
+
+    let list = &state.mr_lists[&s.project];
+    assert_eq!(list.load, Load::Ready);
+    let groups = list.groups.as_ref().unwrap();
+    let numbers = [&groups.review_requested, &groups.mine, &groups.open]
+        .map(|group| group.iter().map(|mr| mr.number).collect::<Vec<_>>());
+    assert_eq!(numbers, [vec![482], vec![475], vec![468]]);
+    assert!(!groups.more);
+
+    let all =
+        "/api/v4/projects/acme%2Fapi/merge_requests?state=opened&order_by=updated_at&per_page=100";
+    let mut expected = vec![
+        "/api/v4/user".to_string(),
+        format!("{all}&reviewer_id=7"),
+        format!("{all}&scope=created_by_me"),
+        all.to_string(),
+    ];
+    expected.sort();
+    let mut seen: Vec<String> = s
+        .server
+        .requests()
+        .into_iter()
+        .map(|request| request.path)
+        .collect();
+    seen.sort();
+    assert_eq!(seen, expected);
+}
+
+// AC 41
+// GIVEN the list of all is 100 MRs, each with a 100 KB description and a title of 300 x
+// WHEN the list is asked for
+// THEN it is Ready and more is true
+// AND the server saw four requests
+// AND the titles have 200 characters
+#[tokio::test]
+async fn the_list_is_bounded() {
+    let (_dir, origin) = fixture();
+    let description = "d".repeat(100 * 1024);
+    let title = "x".repeat(300);
+    let mrs: Vec<Value> = (1000..1100)
+        .map(|iid| {
+            json!({
+                "iid": iid,
+                "title": title,
+                "state": "opened",
+                "author": {"id": 9, "username": "devbot", "name": "devbot"},
+                "description": description,
+                "updated_at": "2026-01-06T00:00:00Z",
+            })
+        })
+        .collect();
+    let big = Value::Array(mrs).to_string();
+    let answer = origin.answer("glpat-e14-secret");
+    let server = FakeGitLab::start(move |request| {
+        let all = "/api/v4/projects/acme%2Fapi/merge_requests?state=opened&order_by=updated_at&per_page=100";
+        if request.path == all {
+            reply(200, &[("Content-Type", "application/json")], &big)
+        } else {
+            answer(request)
+        }
+    });
+    let s = Session::start(&origin, server, false, true).await;
+
+    let state = s.list().await;
+
+    let list = &state.mr_lists[&s.project];
+    assert_eq!(list.load, Load::Ready);
+    let groups = list.groups.as_ref().unwrap();
+    assert!(groups.more);
+    assert_eq!(s.server.requests().len(), 4);
+    assert_eq!(groups.open.len(), 100);
+    assert!(groups.open.iter().all(|mr| mr.title.chars().count() == 200));
+}
+
+// AC 42
+// GIVEN the lists give 404; /user gives 403 insufficient_granular_scope; the lists give that 403; the lists give 503
+// WHEN the list is asked for, in each case
+// THEN it fails with "acme/api isn't on HOST, or your account can't see it"
+// AND with "The token lacks a permission: rever needs User: Read"
+// AND with "The token lacks a permission: rever needs Merge Request: Read"
+// AND with "HOST answered with error 503"
+#[tokio::test]
+async fn list_failures_are_explained() {
+    let (_dir, origin) = fixture();
+    let scope = r#"{"error":"insufficient_granular_scope"}"#;
+    let cases = [
+        (
+            "/merge_requests?",
+            404,
+            "",
+            "acme/api isn't on HOST, or your account can't see it",
+        ),
+        (
+            "/api/v4/user",
+            403,
+            scope,
+            "The token lacks a permission: rever needs User: Read",
+        ),
+        (
+            "/merge_requests?",
+            403,
+            scope,
+            "The token lacks a permission: rever needs Merge Request: Read",
+        ),
+        ("/merge_requests?", 503, "", "HOST answered with error 503"),
+    ];
+
+    for (broken, status, body, text) in cases {
+        let answer = origin.answer("glpat-e14-secret");
+        let server = FakeGitLab::start(move |request| {
+            if request.path.contains(broken) {
+                reply(status, &[], body)
+            } else {
+                answer(request)
+            }
+        });
+        let s = Session::start(&origin, server, false, true).await;
+
+        let state = s.list().await;
+
+        let expected = text.replace("HOST", s.host());
+        assert_eq!(
+            state.mr_lists[&s.project].load,
+            Load::Failed(expected.as_str().into())
+        );
+    }
+}
+
+// Certificates are checked, whatever the repository's config says.
+// AC 55
+// GIVEN a server over TLS and the account's ca, a copy of the server's CA
+// AND http.sslVerify=false and http.<S>/.sslVerify=false in .git/config
+// AND the server empties the copy when it answers the MR
+// WHEN !482 is opened
+// THEN the review is Failed
+// AND the server saw no request below /acme/api.git/
+#[tokio::test]
+async fn certificates_are_always_checked() {
+    let (_dir, origin) = fixture();
+    let sandbox = sandbox();
+    let ca = sandbox.path().join("ca.pem");
+    fs::copy(tls_ca(), &ca).unwrap();
+    let answer = origin.answer("glpat-e14-secret");
+    let copy = ca.clone();
+    let server = FakeGitLab::start_on(0, true, move |request| {
+        if request.path == "/api/v4/projects/acme%2Fapi/merge_requests/482" {
+            fs::write(&copy, "").unwrap();
+        }
+        answer(request)
+    });
+    let s = Session::start_in(sandbox, &origin, server, false, true, Some(&ca)).await;
+    let server_key = format!("http.{}/.sslVerify", s.server.url);
+    for key in ["http.sslVerify", server_key.as_str()] {
+        git(s.sandbox.path(), &origin.repo, &["config", key, "false"]);
+    }
+
+    let state = s.open_mr(482).await;
+
+    let load = &current_review(&state).unwrap().load;
+    assert!(matches!(load, Load::Failed(_)), "{load:?}");
+    assert!(s.fetched());
+    assert!(
+        s.server
+            .requests()
+            .iter()
+            .all(|request| !request.path.starts_with("/acme/api.git/"))
+    );
+}
+
+// Git checks the server against the account's CA.
+// AC 56
+// GIVEN a server over TLS and the account's ca, the server's CA
+// WHEN !482 is opened
+// THEN the review is Ready
+// AND it is with the ca as a path relative to rever's working directory
+#[tokio::test]
+async fn git_trusts_the_accounts_ca() {
+    let relative = Path::new("../rever-testkit/fixtures/tls/ca.pem");
+    assert!(relative.exists());
+    for ca in [tls_ca().as_path(), relative] {
+        let (_dir, origin) = fixture();
+        let server = FakeGitLab::start_on(0, true, origin.answer("glpat-e14-secret"));
+        let s = Session::start_in(sandbox(), &origin, server, false, true, Some(ca)).await;
+
+        let state = s.open_mr(482).await;
+
+        assert_eq!(current_review(&state).unwrap().load, Load::Ready, "{ca:?}");
+    }
+}
+
+// The repository's settings for the server change neither redirects nor the proxy.
+// AC 57
+// GIVEN http.<S>/.followRedirects=true and http.<S>/.proxy=<S2> in .git/config
+// AND the server answers git with a 302 to S2
+// WHEN !482 is opened
+// THEN the review is Failed
+// AND the server saw a git request
+// AND S2 saw none
+#[tokio::test]
+async fn settings_for_one_server_change_nothing() {
+    let (_dir, origin) = fixture();
+    let second = FakeGitLab::start(|_| reply(200, &[], ""));
+    let elsewhere = second.url.clone();
+    let answer = origin.answer("glpat-e14-secret");
+    let server = FakeGitLab::start(move |request| {
+        if request.path.starts_with("/acme/api.git/") {
+            let location = format!("{elsewhere}{}", request.path);
+            reply(302, &[("Location", location.as_str())], "")
+        } else {
+            answer(request)
+        }
+    });
+    let s = Session::start(&origin, server, false, true).await;
+    for (name, value) in [("followRedirects", "true"), ("proxy", second.url.as_str())] {
+        let key = format!("http.{}/.{name}", s.server.url);
+        git(s.sandbox.path(), &origin.repo, &["config", &key, value]);
+    }
+
+    let state = s.open_mr(482).await;
+
+    let load = &current_review(&state).unwrap().load;
+    assert!(matches!(load, Load::Failed(_)), "{load:?}");
+    assert!(
+        s.server
+            .requests()
+            .iter()
+            .any(|request| request.path.starts_with("/acme/api.git/"))
+    );
+    assert!(second.requests().is_empty());
 }
