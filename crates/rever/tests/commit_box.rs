@@ -425,6 +425,34 @@ impl Shell {
         .unwrap()
     }
 
+    fn focus_diff(&self, cx: &mut TestAppContext) {
+        let pane = self.pane(cx);
+        cx.update_window(self.window, |_, window, cx| {
+            let diff = pane.read(cx).diff().clone();
+            diff.focus_handle(cx).focus(window, cx);
+        })
+        .unwrap();
+        settle(cx, self.window);
+    }
+
+    fn sheet_row_texts(&self, cx: &mut TestAppContext, label: &str) -> Vec<String> {
+        keys(cx, self.window, "?");
+        input(cx, self.window, label);
+        settle(cx, self.window);
+        let shown = cx
+            .update_window(self.window, |_, window, _| {
+                let row = window.within("palette").find_by_label(label).bounds();
+                texts(window)
+                    .iter()
+                    .filter(|shown| shown.visible() && row.contains(&shown.bounds().center()))
+                    .map(|shown| shown.text().to_string())
+                    .collect()
+            })
+            .unwrap();
+        keys(cx, self.window, "escape");
+        shown
+    }
+
     fn message_and_part(&self) -> (Arc<str>, Part) {
         let state = (self.state)();
         let review = active_review(&state).unwrap();
@@ -1401,4 +1429,87 @@ async fn the_buttons_stay_on_screen_in_the_smallest_window(cx: &mut TestAppConte
         assert!(output.bottom() <= window.find("commit").bounds().top());
         assert!(output.size.height < px(OUTPUT_AT_800), "{output:?}");
     });
+}
+
+// AC 71
+// GIVEN S with the focus in the diff
+// WHEN ctrl-k c is pressed
+// THEN the commit message has the focus
+// WHEN escape and then ? are pressed
+// THEN the sheet's row "Write commit message" has "Ctrl+K C"
+#[gpui_kit::test]
+async fn ctrl_k_c_reaches_the_message(cx: &mut TestAppContext) {
+    let sandbox = sandbox();
+    let fixture = staging_repo();
+    let shell = Shell::open(cx, &sandbox, fixture.path()).await;
+    shell.until_field(cx);
+    shell.focus_diff(cx);
+    assert!(!shell.field_focused(cx));
+
+    keys(cx, shell.window, "secondary-k c");
+    settle(cx, shell.window);
+
+    assert!(shell.field_focused(cx));
+    keys(cx, shell.window, "escape");
+    if cfg!(target_os = "linux") {
+        let row = shell.sheet_row_texts(cx, "Write commit message");
+        assert!(row.iter().any(|text| text == "Ctrl+K C"), "{row:?}");
+    }
+}
+
+// AC 71a
+// GIVEN a clean repository with a.txt edited, nothing staged, the Explorer shown
+// WHEN ctrl-k c is pressed
+// THEN the status bar says "Nothing is staged"
+// AND the Explorer is still shown
+#[gpui_kit::test]
+async fn ctrl_k_c_with_nothing_staged_says_so(cx: &mut TestAppContext) {
+    let sandbox = sandbox();
+    let fixture = clean_repo();
+    fs::write(fixture.path().join("a.txt"), "edited\n").unwrap();
+    let shell = Shell::open(cx, &sandbox, fixture.path()).await;
+    click(cx, shell.window, "sidebar-tab-explorer");
+    shell.focus_diff(cx);
+
+    keys(cx, shell.window, "secondary-k c");
+
+    shell.until_status(cx, "Nothing is staged");
+    assert!(shell.read(cx, |window| window.try_find("entry-a.txt").is_some()));
+}
+
+// AC 72
+// GIVEN a repository with a.txt edited and staged
+// WHEN ? is pressed
+// THEN the sheet's row "Commit" has "Ctrl+Enter"
+// WHEN "Fix" is typed in the commit box
+// THEN Commit's tooltip ends "(Ctrl+Enter)"
+// WHEN ctrl-enter is pressed
+// THEN the commit "Fix" exists
+#[gpui_kit::test]
+async fn ctrl_enter_in_the_box_commits(cx: &mut TestAppContext) {
+    let sandbox = sandbox();
+    let fixture = clean_repo();
+    let repo = fixture.path();
+    stage_a_change(&sandbox, repo);
+    let shell = Shell::open(cx, &sandbox, repo).await;
+    shell.until_field(cx);
+    shell.focus_diff(cx);
+    if cfg!(target_os = "linux") {
+        let row = shell.sheet_row_texts(cx, "Commit");
+        assert!(row.iter().any(|text| text == "Ctrl+Enter"), "{row:?}");
+    }
+
+    shell.write_message(cx, "Fix");
+    let tip = shell.read(cx, |window| {
+        window.find("commit").description().map(str::to_string)
+    });
+    if cfg!(target_os = "linux") {
+        let tip = tip.unwrap_or_default();
+        assert!(tip.ends_with("(Ctrl+Enter)"), "{tip:?}");
+    }
+
+    keys(cx, shell.window, "secondary-enter");
+    shell.until_status(cx, "Committed to main");
+
+    assert_eq!(git(&sandbox, repo, &["log", "-1", "--format=%B"]), "Fix");
 }

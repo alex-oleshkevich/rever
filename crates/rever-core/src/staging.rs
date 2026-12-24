@@ -12,8 +12,9 @@ use std::{
 use std::{fs::Permissions, os::unix::fs::PermissionsExt};
 
 use rever_model::{
-    Entry, FileStatus, Files, GitAction, GitWrite, PushTo, SeenFile, Staging, WriteError,
-    batch_ssh, file_name, moved_on_text, plain_output, unfinished_text,
+    Entry, FileStatus, Files, GitAction, GitWrite, HunkAction, LineRef, PushTo, SeenFile, Staging,
+    WriteError, batch_ssh, file_name, index_line, moved_on_text, pick_hunk, plain_output,
+    unfinished_text,
 };
 use tempfile::{Builder, tempfile_in};
 use tokio::{process::Command, sync::oneshot};
@@ -79,6 +80,12 @@ impl Cli {
             GitAction::Unstage(asked, entries) => self.unstage(&mut job, asked, entries).await,
             GitAction::Commit(message) => self.commit(&mut job, message).await,
             GitAction::Push(to) => self.push(&mut job, to).await,
+            GitAction::Hunk {
+                action,
+                path,
+                line,
+                seen,
+            } => self.hunk(&mut job, *action, path, *line, seen).await,
         };
 
         let (kind, entries): (&str, Vec<&Entry>) = match &action {
@@ -86,9 +93,19 @@ impl Cli {
             GitAction::Unstage(_, entries) => ("unstage", entries.iter().collect()),
             GitAction::Commit(_) => ("commit", job.seen.staged.iter().collect()),
             GitAction::Push(_) => ("push", Vec::new()),
+            GitAction::Hunk { action, path, .. } => {
+                let kind = match action {
+                    HunkAction::Stage => "stage hunk",
+                    HunkAction::Unstage => "unstage hunk",
+                };
+                // a path in both lists carries the same index blob in each
+                let mut listed = job.seen.staged.iter().chain(job.seen.unstaged.iter());
+                let entry = listed.find(|entry| entry.path == *path);
+                (kind, entry.into_iter().collect())
+            }
         };
         // the old index blob is how a version that was only staged is found again
-        let paths = matches!(action, GitAction::Stage(..) | GitAction::Unstage(..)).then(|| {
+        let paths = (!matches!(action, GitAction::Commit(_) | GitAction::Push(_))).then(|| {
             let blobs = entries.iter().map(|entry| (&entry.path, &entry.blob));
             tracing::field::debug(blobs.collect::<Vec<_>>())
         });
@@ -116,10 +133,18 @@ impl Cli {
             let own_lock = job.code.is_none()
                 || job.code == Some(128) && output.starts_with("fatal: Unable to create '");
             let text = match &action {
-                GitAction::Stage(..) => lock
+                GitAction::Stage(..)
+                | GitAction::Hunk {
+                    action: HunkAction::Stage,
+                    ..
+                } => lock
                     .clone()
                     .unwrap_or_else(|| format!("Couldn't stage: {reason}")),
-                GitAction::Unstage(..) => lock
+                GitAction::Unstage(..)
+                | GitAction::Hunk {
+                    action: HunkAction::Unstage,
+                    ..
+                } => lock
                     .clone()
                     .unwrap_or_else(|| format!("Couldn't unstage: {reason}")),
                 GitAction::Commit(_) => "Commit failed".into(),
@@ -301,6 +326,67 @@ impl Cli {
             Files::All => "Unstaged all files".into(),
             Files::One(path) => format!("Unstaged {}", file_name(path)),
         })
+    }
+
+    async fn hunk(
+        &self,
+        job: &mut Job<'_>,
+        action: HunkAction,
+        path: &str,
+        line: LineRef,
+        seen: &str,
+    ) -> Result<String, Stop> {
+        let repo = job.repo.clone();
+        let repo = &*repo;
+
+        let mut args = argv(&["--literal-pathspecs", "diff"]);
+        if action == HunkAction::Unstage {
+            args.push("--cached".into());
+        }
+        args.extend(argv(&[
+            "-p",
+            "-U3",
+            "--inter-hunk-context=0",
+            "--full-index",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--no-relative",
+            "--submodule=short",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--end-of-options",
+            "--",
+            path,
+        ]));
+        let patch = self.run(repo, args, &[]).await?;
+        if index_line(&patch) != Some(seen.as_bytes()) {
+            return Err(match action {
+                HunkAction::Stage => changed(path),
+                HunkAction::Unstage => moved_on(),
+            });
+        }
+        let Some(patch) = pick_hunk(&patch, line, action) else {
+            return Err(Stop::Refused("No hunk here".into()));
+        };
+
+        // the diff runs clean filters, which take a while and can stage files themselves
+        self.check(job).await?;
+        let mut command = self.command(repo);
+        command.args(["apply", "--cached", "--whitespace=nowarn"]);
+        if action == HunkAction::Unstage {
+            command.arg("-R");
+        }
+        command.arg("-");
+        let started = job.started.take();
+        job.finish(command, &patch, started).await?;
+
+        let did = match action {
+            HunkAction::Stage => "Staged",
+            HunkAction::Unstage => "Unstaged",
+        };
+        Ok(format!("{did} a hunk of {}", file_name(path)))
     }
 
     async fn commit(&self, job: &mut Job<'_>, message: &str) -> Result<String, Stop> {

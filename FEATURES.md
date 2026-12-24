@@ -181,7 +181,7 @@ Finish local work without leaving the review. Needs: E11, E26.
 - ✅ Only text that was on screen is staged; what changed since is refused and shown again
 - ✅ Commit box: the message survives a restart and a failed commit; hooks and signing as in a terminal, with the end of a hook's output
 - ✅ Push the current branch to its remote, never forced; a rejected push says what to do
-- 📋 Stage and unstage a hunk
+- ✅ Stage and unstage a hunk; `Alt+Y` goes on to the next, `Alt+Shift+Y` back, `Shift+A` stages the file and goes on
 
 ## E28. Settings window like rest-client's (S)
 

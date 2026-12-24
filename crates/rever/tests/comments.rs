@@ -105,7 +105,7 @@ async fn new_window(cx: &mut TestAppContext) -> Harness {
             let note = match event {
                 PaneEvent::Say(text) => Note::Said(text),
                 PaneEvent::Discarded(label, message) => Note::Discarded(label, message.clone()),
-                PaneEvent::Active(_) | PaneEvent::Change(_) => return,
+                PaneEvent::Active(_) | PaneEvent::Change { .. } => return,
             };
             notes.borrow_mut().push(note)
         })

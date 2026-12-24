@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::draft::Stored;
+use crate::draft::{LineRef, LineSide, Stored};
 use crate::review::{
-    FileDiff, FileStatus, JobId, Load, Project, ProjectId, Review, ReviewId, Target, reload,
-    repo_path, review_mut, take_id, tree_order,
+    FileDiff, FileKind, FileStatus, JobId, Load, Project, ProjectId, Review, ReviewId, Target,
+    reload, repo_path, review_mut, take_id, tree_order,
 };
 use crate::{Effect, NoticeSource, State, retain_notices, show_notice};
 
@@ -55,12 +55,19 @@ pub enum Files {
     One(Arc<str>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HunkAction {
+    Stage,
+    Unstage,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
     Stage(Files),
     Unstage(Files),
     Commit(Arc<str>),
     Push,
+    Hunk(HunkAction, Arc<str>, LineRef),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,6 +83,12 @@ pub enum GitAction {
     Unstage(Files, Arc<[Entry]>),
     Commit(Arc<str>),
     Push(PushTo),
+    Hunk {
+        action: HunkAction,
+        path: Arc<str>,
+        line: LineRef,
+        seen: Arc<str>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -249,7 +262,49 @@ pub fn blocked(
             .push
             .is_none()
             .then(|| "There is nothing rever can push here".into()),
+        Change::Hunk(action, path, _) => hunk_blocked(review, hide_whitespace, *action, path),
     }
+}
+
+fn hunk_blocked(
+    review: &Review,
+    hide_whitespace: bool,
+    action: HunkAction,
+    path: &str,
+) -> Option<String> {
+    if hide_whitespace {
+        let text = match action {
+            HunkAction::Stage => "Show whitespace changes to stage",
+            HunkAction::Unstage => "Show whitespace changes to unstage a hunk",
+        };
+        return Some(text.into());
+    }
+    let Some(file) = review.files.iter().find(|file| &*file.new_path == path) else {
+        return Some("This file has no changes".into());
+    };
+    if file.status != FileStatus::Modified || file.kind != FileKind::Text {
+        return Some("Only the whole file can be staged or unstaged".into());
+    }
+
+    let staged = review.staging.staged.iter().find(|e| &*e.path == path);
+    let unstaged = review.staging.unstaged.iter().find(|e| &*e.path == path);
+    let entry = match action {
+        HunkAction::Stage => unstaged,
+        HunkAction::Unstage => staged,
+    };
+    if let Some(text) = entry.and_then(|entry| entry.blocked) {
+        return Some(text.into());
+    }
+    if action == HunkAction::Stage && staged.is_some() {
+        if unstaged.is_none() {
+            return Some(format!("{} is already staged", file_name(path)));
+        }
+        // the old side on screen is then HEAD, not the index
+        if review.part == Part::All {
+            return Some(click(path));
+        }
+    }
+    None
 }
 
 fn stage_blocked(review: &Review, files: &Files) -> Option<String> {
@@ -399,6 +454,18 @@ fn git_action(review: &Review, change: &Change) -> Option<GitAction> {
         ),
         Change::Commit(text) => GitAction::Commit(text.clone()),
         Change::Push => GitAction::Push(review.staging.push.clone()?),
+        Change::Hunk(action, path, line) => GitAction::Hunk {
+            action: *action,
+            path: path.clone(),
+            line: *line,
+            seen: review
+                .files
+                .iter()
+                .find(|file| file.new_path == *path)
+                .and_then(|file| index_line(file.patch.as_bytes()))
+                .map(|pair| String::from_utf8_lossy(pair).into())
+                .unwrap_or_default(),
+        },
     })
 }
 
@@ -491,7 +558,12 @@ pub(crate) fn written(
     let worked = result.is_ok();
     let work = match result {
         Ok(text) => Work::Done { job_id, text },
-        Err(error) if matches!(change, Change::Stage(_) | Change::Unstage(_)) => {
+        Err(error)
+            if matches!(
+                change,
+                Change::Stage(_) | Change::Unstage(_) | Change::Hunk(..)
+            ) =>
+        {
             show_notice(state, NoticeSource::Action, error.text.to_string());
             Work::Idle
         }
@@ -513,6 +585,14 @@ pub(crate) fn written(
         .find(|review| review.project_id == project_id && review.target == Target::WorkingTree)
         .map(|review| review.review_id);
     if let Some(review_id) = working_tree {
+        // the rest of the file can only be staged against the index
+        if worked
+            && matches!(change, Change::Hunk(HunkAction::Stage, ..))
+            && let Some(review) = review_mut(state, review_id)
+            && review.part == Part::All
+        {
+            review.part = Part::Unstaged;
+        }
         effects.extend(reload(state, review_id));
     }
     effects
@@ -651,4 +731,63 @@ pub fn batch_ssh(
         None => command.split_whitespace().next()?,
     };
     (Path::new(program).file_stem()? == "ssh").then(|| format!("{command} -o BatchMode=yes"))
+}
+
+pub fn index_line(patch: &[u8]) -> Option<&[u8]> {
+    patch
+        .split(|&byte| byte == b'\n')
+        .take_while(|line| !line.starts_with(b"@@ "))
+        .find_map(|line| line.strip_prefix(b"index "))?
+        .split(|&byte| byte == b' ')
+        .next()
+}
+
+pub fn pick_hunk(patch: &[u8], line: LineRef, action: HunkAction) -> Option<Vec<u8>> {
+    let mut lines = patch.split_inclusive(|&byte| byte == b'\n').peekable();
+    let mut picked = Vec::new();
+    while let Some(text) = lines.next_if(|text| !text.starts_with(b"@@ ")) {
+        let dropped: [&[u8]; 3] = [b"index ", b"old mode ", b"new mode "];
+        if !dropped.iter().any(|prefix| text.starts_with(prefix)) {
+            picked.extend_from_slice(text);
+        }
+    }
+
+    let mut first = true;
+    while let Some(head) = lines.next() {
+        let mut fields = head.split(|&byte| byte == b' ').skip(1);
+        let old = hunk_range(fields.next()?)?;
+        let new = hunk_range(fields.next()?)?;
+        let (start, count) = match line.side {
+            LineSide::Old => old,
+            LineSide::New => new,
+        };
+        let found = (start..start + count).contains(&line.line);
+        if found && first {
+            picked.extend_from_slice(head);
+        } else if found {
+            // git apply looks at the new start, which counts the hunks left behind
+            let at = match action {
+                HunkAction::Stage => old.0,
+                HunkAction::Unstage => new.0,
+            };
+            let head = format!("@@ -{at},{} +{at},{} @@\n", old.1, new.1);
+            picked.extend_from_slice(head.as_bytes());
+        }
+        while let Some(text) = lines.next_if(|text| !text.starts_with(b"@@ ")) {
+            if found {
+                picked.extend_from_slice(text);
+            }
+        }
+        if found {
+            return Some(picked);
+        }
+        first = false;
+    }
+    None
+}
+
+fn hunk_range(field: &[u8]) -> Option<(u32, u32)> {
+    let range = str::from_utf8(field.get(1..)?).ok()?;
+    let (start, count) = range.split_once(',').unwrap_or((range, "1"));
+    Some((start.parse().ok()?, count.parse().ok()?))
 }

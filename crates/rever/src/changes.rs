@@ -337,11 +337,12 @@ pub(crate) fn open_in_editor_item<V: EventEmitter<SidebarEvent>>(
 fn change_item<V: EventEmitter<SidebarEvent>, A: Action + 'static>(
     view: WeakEntity<V>,
     label: &'static str,
-    key: A,
+    key: Option<A>,
     change: Change,
 ) -> PopupMenuItem {
     PopupMenuItem::element(move |_, cx| {
-        option_row(label, key_text(&key, cx), cx).h(px(MENU_ROW_HEIGHT))
+        let key = key.as_ref().and_then(|key| key_text(key, cx));
+        option_row(label, key, cx).h(px(MENU_ROW_HEIGHT))
     })
     .accessibility_label(label)
     .on_click(move |_, _, cx| {
@@ -511,14 +512,14 @@ impl Render for ChangesView {
                     change_item(
                         view.clone(),
                         "Unstage all",
-                        UnstageAll,
+                        Some(UnstageAll),
                         Change::Unstage(Files::All),
                     )
                 } else if id == row_id(Part::Unstaged, "") {
                     change_item(
                         view.clone(),
                         "Stage all",
-                        StageAll,
+                        Some(StageAll),
                         Change::Stage(Files::All),
                     )
                 } else {
@@ -572,13 +573,13 @@ impl Render for ChangesView {
                     Some((Part::Staged, _)) => change_item(
                         view.clone(),
                         "Unstage file",
-                        StageFile,
+                        (review.part == Part::Staged).then_some(StageFile),
                         Change::Unstage(Files::One(path.clone())),
                     ),
                     _ => change_item(
                         view.clone(),
                         "Stage file",
-                        StageFile,
+                        (review.part != Part::Staged).then_some(StageFile),
                         Change::Stage(Files::One(path.clone())),
                     ),
                 };
@@ -587,7 +588,7 @@ impl Render for ChangesView {
                     items = items.item(change_item(
                         view.clone(),
                         "Stage all",
-                        StageAll,
+                        Some(StageAll),
                         Change::Stage(Files::All),
                     ));
                 }

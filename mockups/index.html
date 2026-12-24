@@ -555,7 +555,7 @@ const PUSHES = [
 ];
 const KEYS = [
   ["Navigate", [["Next or previous line", "J / K"], ["Next or previous change", "N / P"], ["Next or previous thread", "Shift+N / Shift+P"], ["Next or previous file", "] / ["], ["Go to file", "Ctrl+P"], ["Open in editor", "Ctrl+O"]]],
-  ["Review", [["Comment", "C"], ["Suggest change", "S"], ["Ask the assistant about the selection", "Ctrl+Enter"], ["Mark viewed and go to next", "V"], ["Unified or split", "U"]]],
+  ["Review", [["Comment", "C"], ["Suggest change", "S"], ["Ask the assistant about the selection", "Ctrl+Enter"], ["Mark viewed and go to next", "V"], ["Unified or split", "U"], ["Stage file and go to next", "Shift+A"], ["Stage hunk and go to next", "Alt+Y"], ["Stage hunk and go back", "Alt+Shift+Y"], ["Write commit message", "Ctrl+K C"], ["Commit", "Ctrl+Enter"]]],
   ["Comment box", [["Add to review", "Ctrl+Enter"], ["Comment now", "Ctrl+Shift+Enter"], ["Cancel", "Esc"]]],
   ["Reply field", [["Reply now", "Enter"], ["Add the reply to your review", "Ctrl+Enter"]]],
   ["Terminal", [["Copy", "Ctrl+Shift+C"], ["Paste", "Ctrl+Shift+V"], ["Clear", "Ctrl+L"], ["Every other key goes to the shell", ""]]],
@@ -984,7 +984,7 @@ function renderLeft() {
     el.onclick = () => { if (wt && fi >= 0) { g.part = group || "all"; renderToolbar(); renderFlags(); } jump(fi); };
     if (fi >= 0) el.oncontextmenu = (e) => menu(e, [
       [S.viewed.has(fi) ? "Mark as not viewed" : "Mark as viewed", "V", () => setViewed(fi, !S.viewed.has(fi))],
-      ...(!wt ? [] : group === "staged" ? [["Unstage file", "", () => unstage(fi)]] : [["Stage file", "", () => stage(fi)], ...(group ? [] : [["Stage all", "", () => stage()]])]),
+      ...(!wt ? [] : group === "staged" ? [["Unstage file", S.git.part === "staged" ? "Shift+A" : "", () => unstage(fi)]] : [["Stage file", S.git.part === "staged" ? "" : "Shift+A", () => stage(fi)], ...(group ? [] : [["Stage all", "", () => stage()]])]),
       ["Open in editor", "Ctrl+O", () => say(`Opening ${FILES[fi].path}`)],
       ["Copy path", "", () => { navigator.clipboard?.writeText(FILES[fi].path).catch(() => {}); say("Path copied"); }],
       null,
@@ -1171,7 +1171,7 @@ function wireDiff() {
     h.oncontextmenu = (e) => { const fi = +h.dataset.toggle; menu(e, [
       ["Comment on file", "", () => openComposer(fi, null, null, null)],
       [S.viewed.has(fi) ? "Mark as not viewed" : "Mark as viewed", "V", () => setViewed(fi, !S.viewed.has(fi))],
-      ...(S.target.id === "wt" ? [[S.git.part === "staged" ? "Unstage file" : "Stage file", "", () => fileChange(fi)]] : []),
+      ...(S.target.id === "wt" ? [[S.git.part === "staged" ? "Unstage file" : "Stage file", "Shift+A", () => fileChange(fi)]] : []),
       null,
       ["Open in editor", "Ctrl+O", () => say(`Opening ${FILES[fi].path}`)],
       ["Copy path", "", () => { navigator.clipboard?.writeText(FILES[fi].path).catch(() => {}); say("Path copied"); }],
@@ -1203,6 +1203,7 @@ function wireDiff() {
       menu(e, [
         ["Comment", "C", () => openComposer(fi, hi, r.a, r.b)],
         ["Suggest change", "S", () => { openComposer(fi, hi, r.a, r.b); suggest(); }, onlyDeleted(r)],
+        ...(S.target.id === "wt" ? [[S.git.part === "staged" ? "Unstage hunk" : "Stage hunk", "Alt+Y", () => hunkChange(fi, hi)]] : []),
         ["Ask assistant", "Ctrl+Enter", () => askAbout(fi, hi, r.a, r.b)],
         null,
         ["Copy", "Ctrl+C", () => say("Copied")],
@@ -1416,7 +1417,8 @@ function renderBox() {
   const g = S.git, staged = g.staged.size > 0, push = canPush();
   $("commitBox").hidden = !(S.target.id === "wt" && S.tab === "changes" && !S.empty && S.load !== "failed" && !g.conflicts && (staged || push));
   $("commitMsg").hidden = $("commitBtn").hidden = !staged;
-  $("commitMsg").placeholder = $("commitBtn").title = g.detached ? "Commit without a branch" : `Commit to ${g.branch}`;
+  $("commitMsg").placeholder = g.detached ? "Commit without a branch" : `Commit to ${g.branch}`;
+  $("commitBtn").title = `${$("commitMsg").placeholder} (Ctrl+Enter)`;
   $("commitFail").hidden = $("commitOut").hidden = !g.failed;
   $("commitFail").textContent = g.failed?.text ?? "";
   $("commitOut").textContent = g.failed?.output ?? "";
@@ -1449,6 +1451,37 @@ function unstage(fi) {
   g.failed = null; say(fi != null ? `Unstaged ${baseName(fi)}` : "Unstaged all files"); refreshRange();
 }
 const fileChange = (fi) => S.git.part === "staged" ? unstage(fi) : stage(fi);
+function fileAndNext() {
+  const g = S.git, fi = S.active >= 0 ? S.active : visible()[0], stays = g.part === "all" && g.unstaged.has(fi);
+  if (S.target.id !== "wt" || S.preview || fi == null) return;
+  fileChange(fi);
+  if (stays && !g.unstaged.has(fi)) { S.active = fi; moveFile(1); }
+}
+function hunkAt(prev) {
+  if (S.target.id !== "wt" || S.preview) return;
+  S.cursor ? hunkChange(S.cursor.file, S.cursor.hunk, prev) : say("No hunk here");
+}
+function hunkChange(fi, hi, prev) {
+  const g = S.git, back = g.part === "staged", [from, to] = back ? [g.staged, g.unstaged] : [g.unstaged, g.staged];
+  if (refused()) return;
+  if (S.ws) return say(back ? "Show whitespace changes to unstage a hunk" : "Show whitespace changes to stage");
+  if (!from.has(fi)) return say(`${baseName(fi)} is already staged`);
+  if (g.part === "all" && g.staged.has(fi)) return say(`Click ${baseName(fi)} under Unstaged first, to see what you stage`);
+  const left = from.get(fi).filter((h) => h !== hi);
+  left.length ? from.set(fi, left) : from.delete(fi);
+  to.set(fi, [...(to.get(fi) || []), hi].sort());
+  g.failed = null; if (!back) g.part = "unstaged";
+  const rest = [...from.keys()].filter((i) => from.get(i).length).sort((a, b) => a - b), next = rest.find((i) => i > fi);
+  refreshRange();
+  const before = left.findLast((h) => h < hi), up = rest.findLast((i) => i < fi);
+  const at = left.find((h) => h > hi) ?? (next == null ? left.at(-1) : null);
+  const lastLine = (f, h) => goLine(f, h, FILES[f].hunks[h].lines.findLastIndex(([k]) => k !== " "));
+  if (prev && before != null) lastLine(fi, before);
+  else if (prev && up != null) { jump(up); lastLine(up, from.get(up).at(-1)); }
+  else if (at != null) goLine(fi, at, Math.max(0, FILES[fi].hunks[at].lines.findIndex(([k]) => k !== " ")));
+  else if (next != null) jump(next);
+  say(`${back ? "Unstaged" : "Staged"} a hunk of ${baseName(fi)}`);
+}
 function gitRun(kind, slow, done) {
   const g = S.git;
   g.work = kind; g.failed = null; renderBox();
@@ -1485,9 +1518,10 @@ function changeRows() {
   const g = S.git, fi = S.active >= 0 ? S.active : visible()[0];
   if (S.target.id !== "wt" || g.conflicts || S.empty || S.load === "failed") return [];
   return [
-    ...(fi != null && !S.preview ? [[g.part === "staged" ? "Unstage file" : "Stage file", "", () => fileChange(fi)]] : []),
+    ...(fi != null && !S.preview ? [[g.part === "staged" ? "Unstage file" : "Stage file", "Shift+A", fileAndNext]] : []),
+    ...(S.cursor && !S.preview ? [[g.part === "staged" ? "Unstage hunk" : "Stage hunk", "Alt+Y", () => hunkChange(S.cursor.file, S.cursor.hunk)]] : []),
     ...(g.unstaged.size ? [["Stage all", "", () => stage()]] : []),
-    ...(g.staged.size ? [["Unstage all", "", () => unstage()], ["Commit", "", () => commit()], ["Write commit message", "", () => setTimeout(writeCommit)]] : []),
+    ...(g.staged.size ? [["Unstage all", "", () => unstage()], ["Commit", "Ctrl+Enter", () => commit()], ["Write commit message", "Ctrl+K C", () => setTimeout(writeCommit)]] : []),
     ...(canPush() ? [["Push", "", () => push()]] : []),
   ];
 }
@@ -2192,6 +2226,9 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (chord && k.toLowerCase() === "z") { chord = null; e.preventDefault(); return toggleZen(); }
+  if (chord && k.toLowerCase() === "c") { chord = null; e.preventDefault(); return S.target.id === "wt" && S.git.staged.size ? writeCommit() : say("Nothing is staged"); }
+  if (mod && k === "Enter" && e.target.id === "commitMsg") { e.preventDefault(); return commit(); }
+  if (e.altKey && e.code === "KeyY" && !typing) { e.preventDefault(); return hunkAt(e.shiftKey); }
   chord = null;
   if (mod && k.toLowerCase() === "k") { chord = 1; e.preventDefault(); return; }
   if (mod && e.shiftKey && k.toLowerCase() === "p") { e.preventDefault(); return openPalette("actions"); }
@@ -2216,6 +2253,7 @@ document.addEventListener("keydown", (e) => {
   else if (k === "]") moveFile(1); else if (k === "[") moveFile(-1);
   else if (k === "u") setMode(effMode() === "split" ? "unified" : "split", true);
   else if (k === "v") viewAndNext();
+  else if (k === "A") fileAndNext();
   else if (k === "c" || k === "s") startComment(k === "s");
   else return;
   e.preventDefault();

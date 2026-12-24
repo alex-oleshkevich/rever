@@ -51,7 +51,7 @@ use crate::{
     review_pane::{
         AddComment, CancelComment, Comment, NextChange, NextFile, NextLine, NextThread,
         OpenInEditor, PaneEvent, PreviousChange, PreviousFile, PreviousLine, PreviousThread,
-        ReviewPane, SPLIT_MIN_WIDTH, SuggestChange,
+        ReviewPane, SPLIT_MIN_WIDTH, StageHunk, StageHunkAndPrevious, SuggestChange,
     },
     settings::{OpenSettings, SettingsView, settings_window_options},
     sidebar::{SidebarEvent, select_first, selected_file},
@@ -470,7 +470,9 @@ impl Workspace {
             &review_pane,
             |this, _, event: &PaneEvent, cx| match event {
                 PaneEvent::Say(text) => this.say(*text, cx),
-                PaneEvent::Change(change) => this.change(change.clone(), cx),
+                PaneEvent::Change { change, seen, back } => {
+                    this.change_seen(change.clone(), *seen, *back, cx);
+                }
                 PaneEvent::Discarded(label, message) => {
                     this.undo = Some((label, message.clone()));
                     cx.notify();
@@ -727,7 +729,13 @@ impl Workspace {
         }
         if let Some(review) = shown {
             let settings = active_settings(&state);
+            // staging that failed leaves `Idle`: this load didn't take a hunk out of the view
+            let hunk_failed =
+                active_project(&state).is_some_and(|project| project.work == Work::Idle);
             self.review_pane.update(cx, |pane, cx| {
+                if hunk_failed {
+                    pane.hunk_failed(review.load_id);
+                }
                 pane.show(
                     review,
                     &settings,
@@ -822,21 +830,37 @@ impl Workspace {
     }
 
     fn change(&mut self, change: Change, cx: &mut Context<Self>) {
+        let seen = self.review_pane.read(cx).shown();
+        self.change_seen(change, seen, false, cx);
+    }
+
+    // a menu's line numbers belong to the load it was built on, which may no longer be on screen
+    fn change_seen(
+        &mut self,
+        change: Change,
+        seen: Option<JobId>,
+        back: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some((project, review)) = active_project(&self.state).zip(active_review(&self.state))
         else {
-            return;
+            return false;
         };
         let why_not = blocked(project, review, self.state.hide_whitespace, &change);
         let review_id = review.review_id;
         if let Some(text) = why_not {
             self.say(display_text(&text), cx);
-            return;
+            return false;
         }
-        let Some(seen) = self.review_pane.read(cx).shown() else {
+        let Some(seen) = seen else {
             self.say("Wait for git to finish", cx);
-            return;
+            return false;
         };
-        self.core.send(UiMsg::Write(review_id, seen, change));
+        self.core
+            .send(UiMsg::Write(review_id, seen, change.clone()));
+        self.review_pane
+            .update(cx, |pane, cx| pane.sent(&change, back, cx));
+        true
     }
 
     // the view decides, never the state of the file, so pressing twice never undoes
@@ -849,11 +873,17 @@ impl Workspace {
             return;
         };
         let files = Files::One(Arc::from(&*path));
-        let change = match active_review(&self.state).map(|review| review.part) {
+        let part = active_review(&self.state).map(|review| review.part);
+        let change = match part {
             Some(Part::Staged) => Change::Unstage(files),
             _ => Change::Stage(files),
         };
-        self.change(change, cx);
+        let seen = self.review_pane.read(cx).shown();
+        // the file stays in `All`, so no reload would move on
+        if self.change_seen(change, seen, false, cx) && part == Some(Part::All) {
+            self.review_pane
+                .update(cx, |pane, cx| pane.move_file_from(Some(&path), true, cx));
+        }
     }
 
     fn highlighted_file(&self, window: &Window, cx: &App) -> Option<Arc<str>> {
@@ -886,8 +916,14 @@ impl Workspace {
         } else {
             "Stage file"
         };
-        let rows: [(bool, &'static str, Box<dyn Action>); 6] = [
+        let hunk_label = if review.part == Part::Staged {
+            "Unstage hunk"
+        } else {
+            "Stage hunk"
+        };
+        let rows: [(bool, &'static str, Box<dyn Action>); 7] = [
             (self.diff_on_screen(), file_label, Box::new(StageFile)),
+            (self.diff_on_screen(), hunk_label, Box::new(StageHunk)),
             (
                 !staging.unstaged.is_empty(),
                 "Stage all",
@@ -1073,6 +1109,13 @@ impl Workspace {
     }
 
     fn write_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let staged =
+            active_review(&self.state).is_some_and(|review| !review.staging.staged.is_empty());
+        if !staged {
+            self.say("Nothing is staged", cx);
+            return;
+        }
+
         self.reveal_sidebar(window, cx);
         self.sidebar_tab = CHANGES_TAB;
         self.message_focus(cx).focus(window, cx);
@@ -2086,6 +2129,12 @@ impl Render for Workspace {
                     .send(UiMsg::HideWhitespace(!this.state.hide_whitespace));
             }))
             .on_action(cx.listener(|this, _: &StageFile, window, cx| this.stage_file(window, cx)))
+            .on_action(cx.listener(|this, _: &StageHunk, _, cx| {
+                this.drive_pane(cx, |pane, cx| pane.stage_hunk(false, cx));
+            }))
+            .on_action(cx.listener(|this, _: &StageHunkAndPrevious, _, cx| {
+                this.drive_pane(cx, |pane, cx| pane.stage_hunk(true, cx));
+            }))
             .on_action(cx.listener(|this, _: &StageAll, _, cx| {
                 this.change(Change::Stage(Files::All), cx);
             }))

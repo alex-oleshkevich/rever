@@ -3,13 +3,14 @@ use gpui_kit::{Action, App, TestAppContext};
 use rever::keymap::bind;
 use rever::review_pane::{
     AddComment, CancelComment, Comment, NextChange, NextFile, NextLine, NextThread, OpenInEditor,
-    PreviousChange, PreviousFile, PreviousLine, PreviousThread, SuggestChange,
+    PreviousChange, PreviousFile, PreviousLine, PreviousThread, StageHunk, StageHunkAndPrevious,
+    SuggestChange,
 };
 use rever::settings::{CloseSettings, OpenSettings};
 use rever::workspace::{
-    CloseFile, ClosePalette, FocusSidebar, GoToFile, MarkViewedAndNext, OpenCommandPalette,
-    ShowKeyboardShortcuts, ToggleAssistant, ToggleCommit, ToggleDiffMode, ToggleSidebar,
-    ToggleTerminal, ToggleZen, bind_keys,
+    CloseFile, ClosePalette, Commit, FocusSidebar, GoToFile, MarkViewedAndNext, OpenCommandPalette,
+    ShowKeyboardShortcuts, StageFile, ToggleAssistant, ToggleCommit, ToggleDiffMode, ToggleSidebar,
+    ToggleTerminal, ToggleZen, WriteCommit, bind_keys,
 };
 use rever_core::Binding;
 use rever_ui::key_text;
@@ -45,11 +46,12 @@ fn start(cx: &mut TestAppContext) {
 // THEN each of ToggleSidebar, ToggleAssistant, ToggleTerminal, ToggleZen, OpenCommandPalette,
 // ShowKeyboardShortcuts and ClosePalette has a key binding
 // Superseded 2026-12-23 (E11): THEN each of the 28 default rows has a key binding
+// Superseded 2026-12-24 (E25b): THEN each of the 33 default rows has a key binding
 #[gpui_kit::test]
 fn defaults_bind_cleanly(cx: &mut TestAppContext) {
     start(cx);
 
-    let defaults: [&dyn Action; 28] = [
+    let defaults: [&dyn Action; 33] = [
         &ToggleSidebar,
         &ToggleAssistant,
         &ToggleTerminal,
@@ -78,6 +80,11 @@ fn defaults_bind_cleanly(cx: &mut TestAppContext) {
         &PreviousThread,
         &AddComment,
         &CancelComment,
+        &StageFile,
+        &StageHunk,
+        &StageHunkAndPrevious,
+        &WriteCommit,
+        &Commit,
     ];
 
     cx.update(|cx| {

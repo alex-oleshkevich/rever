@@ -16,9 +16,9 @@ pub use review::{
     starts_collapsed, target_choices, tree_order,
 };
 pub use staging::{
-    Change, Entry, Files, GitAction, GitWrite, Part, PushTo, SavedMessage, SeenFile, Staging, Work,
-    WriteError, batch_ssh, blocked, file_name, moved_on_text, plain_output, read_status,
-    unfinished_text,
+    Change, Entry, Files, GitAction, GitWrite, HunkAction, Part, PushTo, SavedMessage, SeenFile,
+    Staging, Work, WriteError, batch_ssh, blocked, file_name, index_line, moved_on_text, pick_hunk,
+    plain_output, read_status, unfinished_text,
 };
 
 const DEFAULT_UI_FONT_SIZE: u16 = 14;

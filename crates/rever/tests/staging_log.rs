@@ -13,8 +13,8 @@ use std::{
 
 use rever::logs;
 use rever_core::{
-    Change, Core, CoreConfig, Files, Load, ProjectLoad, Review, Source, State, Stored, Target,
-    UiMsg, Work,
+    Change, Core, CoreConfig, Files, HunkAction, LineRef, LineSide, Load, ProjectLoad, Review,
+    Source, State, Stored, Target, UiMsg, Work,
 };
 use rever_testkit::{own_git, staging_repo};
 use tempfile::TempDir;
@@ -78,6 +78,7 @@ fn script(path: &Path, body: &str) {
 // WHEN Unstage(back.txt) is sent, then Commit("#1 fix\n\nbody") with a failing hook, then without it
 // THEN the log has "back.txt" and its old index blob 11592585ded88bdf672e77d6b8b21929a7763625
 // AND it holds neither "#1 fix" nor a line of the hook
+// Added 2026-12-24 (E25b): AC 51a: GIVEN the state after the last step, WHEN Hunk(Stage, f.txt, New 22) is sent, THEN the log has "stage hunk" and b13cfac0e9b23a3222c773d0857aa2723045875e
 #[test]
 fn the_log_has_the_files_and_no_message() {
     let logs_dir = TempDir::new().unwrap();
@@ -118,6 +119,21 @@ fn the_log_has_the_files_and_no_message() {
     fs::remove_file(hook).unwrap();
     let committed = write(&core, Change::Commit("#1 fix\n\nbody".into()));
     assert!(matches!(committed, Work::Done { .. }), "{committed:?}");
+    let staged = write(
+        &core,
+        Change::Hunk(
+            HunkAction::Stage,
+            "f.txt".into(),
+            LineRef {
+                side: LineSide::New,
+                line: 22,
+            },
+        ),
+    );
+    assert!(
+        matches!(&staged, Work::Done { text, .. } if text.as_ref() == "Staged a hunk of f.txt"),
+        "{staged:?}"
+    );
     core.shutdown();
     drop(guard);
 
@@ -129,4 +145,6 @@ fn the_log_has_the_files_and_no_message() {
     assert!(log.contains("11592585ded88bdf672e77d6b8b21929a7763625"));
     assert!(!log.contains("#1 fix"));
     assert!(!log.contains("a line of hook output"));
+    assert!(log.contains("stage hunk"));
+    assert!(log.contains("b13cfac0e9b23a3222c773d0857aa2723045875e"));
 }

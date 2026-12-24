@@ -29,8 +29,8 @@ pub use highlight::{Highlights, Kind, Spans};
 pub use rever_model::{
     Anchor, Appearance, Binding, Branch, Change, Commit, Control, DiffView, Draft, DraftId,
     DraftInput, Entry, FileDiff, FileKind, FileLoad, FileStatus, FileText, Files, GitAction,
-    GitCheck, GitWrite, JobId, Layout, LineRef, LineSide, Listing, Load, Notice, NoticeId,
-    NoticeSource, OpenFile, Page, PanelLayout, Part, Project, ProjectId, ProjectLoad,
+    GitCheck, GitWrite, HunkAction, JobId, Layout, LineRef, LineSide, Listing, Load, Notice,
+    NoticeId, NoticeSource, OpenFile, Page, PanelLayout, Part, Project, ProjectId, ProjectLoad,
     ProjectSettings, PushTo, REGISTRY, Repo, Review, ReviewId, SavedMessage, Scope, SeenFile,
     Setting, SettingKey, SettingSpec, Settings, Source, Staging, State, Stored, Target, Theme,
     UiMsg, WindowLayout, Work, WriteError, active_settings, batch_ssh, blocked, commit_span,

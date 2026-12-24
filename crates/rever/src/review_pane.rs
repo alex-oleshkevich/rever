@@ -31,8 +31,9 @@ use gpui_kit::{
     px,
 };
 use rever_core::{
-    Anchor, Change, DiffView, Draft, DraftId, DraftInput, FileDiff, Files, Highlights, JobId, Load,
-    Part, Review, ReviewId, Settings, Stored, Target, UiMsg, is_viewed, starts_collapsed,
+    Anchor, Change, DiffView, Draft, DraftId, DraftInput, FileDiff, Files, Highlights, HunkAction,
+    JobId, LineRef, LineSide, Load, Part, Review, ReviewId, Settings, Stored, Target, UiMsg,
+    is_viewed, starts_collapsed,
 };
 use rever_ui::{
     MENU_ROW_HEIGHT, Palette, disabled_option_row, hint, icon_button, key_text, kit_rem, menu,
@@ -43,8 +44,8 @@ use tracing::{info, warn};
 use crate::{
     comment_view::{composer_block, draft_block},
     drafts::{
-        HUNK_CONTEXT, Place, PlacedDraft, can_comment, pick, pick_new, place_drafts, restore_input,
-        suggestion,
+        HUNK_CONTEXT, Picked, Place, PlacedDraft, can_comment, pick, pick_new, place_drafts,
+        restore_input, suggestion,
     },
     file_view::code_size,
     nav::{NavLine, is_stop, nav_lines},
@@ -89,7 +90,9 @@ gpui_kit::actions!(
         AddComment,
         CancelComment,
         NextThread,
-        PreviousThread
+        PreviousThread,
+        StageHunk,
+        StageHunkAndPrevious
     ]
 );
 
@@ -162,9 +165,18 @@ pub struct ReviewPane {
     _palette: Subscription,
 }
 
-struct Pending {
-    part: Part,
-    path: SharedString,
+enum Pending {
+    File {
+        part: Part,
+        path: SharedString,
+    },
+    // `ix` counts the file's changes: line numbers move when a hunk is staged
+    Change {
+        after: JobId,
+        path: SharedString,
+        ix: usize,
+        earlier: Vec<SharedString>,
+    },
 }
 
 struct Press {
@@ -213,7 +225,12 @@ pub enum PaneEvent {
     Active(Option<SharedString>),
     Say(&'static str),
     Discarded(&'static str, UiMsg),
-    Change(Change),
+    // with the load that was shown when the user chose it
+    Change {
+        change: Change,
+        seen: Option<JobId>,
+        back: bool,
+    },
 }
 
 impl EventEmitter<UiMsg> for ReviewPane {}
@@ -431,7 +448,132 @@ impl ReviewPane {
     }
 
     pub fn jump_when(&mut self, part: Part, path: SharedString, _: &mut Context<Self>) {
-        self.pending = Some(Pending { part, path });
+        self.pending = Some(Pending::File { part, path });
+    }
+
+    pub fn stage_hunk(&mut self, back: bool, cx: &mut Context<Self>) {
+        let change = self
+            .cursor_line(cx)
+            .and_then(|position| self.hunk_change(&position));
+        cx.emit(match change {
+            Some(change) => PaneEvent::Change {
+                change,
+                seen: self.shown,
+                back,
+            },
+            None => PaneEvent::Say("No hunk here"),
+        });
+    }
+
+    fn hunk_change(&mut self, position: &DiffLinePosition) -> Option<Change> {
+        let &file_ix = self.paths.get(position.path())?;
+        let lines = self.hunk_lines(position.path());
+        let patch = &self.files[file_ix].patch;
+        let Picked {
+            anchor: Anchor::Line { path, start, .. },
+            ..
+        } = pick(&lines, patch, &line_range(position))?
+        else {
+            return None;
+        };
+        let action = if self.part == Part::Staged {
+            HunkAction::Unstage
+        } else {
+            HunkAction::Stage
+        };
+        Some(Change::Hunk(action, path, start))
+    }
+
+    pub fn sent(&mut self, change: &Change, back: bool, cx: &App) {
+        self.pending = match change {
+            Change::Hunk(_, path, line) => self.change_of(path, *line, back, cx),
+            _ => None,
+        };
+    }
+
+    fn change_of(&mut self, path: &str, line: LineRef, back: bool, cx: &App) -> Option<Pending> {
+        let path = SharedString::from(path.to_string());
+        let side = match line.side {
+            LineSide::Old => DiffSide::Original,
+            LineSide::New => DiffSide::Modified,
+        };
+        let lines = self.hunk_lines(&path);
+        let position = DiffLinePosition::new(path.clone(), side, line.line as usize);
+        let at = line_of(&lines, &position)?;
+        let start = lines[..=at]
+            .iter()
+            .rposition(|line| line.gap_before)
+            .unwrap_or_default();
+        let mut ix = changes(&lines).take_while(|&ix| ix < start).count();
+
+        let mut earlier = Vec::new();
+
+        // listed before the write: the hunk's file can leave the view, and its order with it
+        if back && ix > 0 {
+            ix -= 1;
+        } else if back {
+            earlier = self.change_files(cx);
+            earlier.retain(|file| self.order(file) < self.order(&path));
+        }
+
+        Some(Pending::Change {
+            after: self.load_id,
+            path,
+            ix,
+            earlier,
+        })
+    }
+
+    pub fn hunk_failed(&mut self, load_id: JobId) {
+        self.pending.take_if(
+            |pending| matches!(pending, Pending::Change { after, .. } if *after != load_id),
+        );
+    }
+
+    // the staged hunk has left the view, so its number now names the next one
+    fn go_to_change(
+        &mut self,
+        path: &SharedString,
+        ix: usize,
+        mut earlier: Vec<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        earlier.retain(|file| self.paths.contains_key(file));
+        if let Some(position) = self.find(&earlier, None, false, is_stop, cx) {
+            self.move_to(position, true, cx);
+            return;
+        }
+        let Some(&file_ix) = self.paths.get(path) else {
+            return;
+        };
+        let lines = self.hunk_lines(path);
+        let target = changes(&lines)
+            .nth(ix)
+            .map(|at| lines[at].position.clone())
+            .or_else(|| {
+                let mut later = self.change_files(cx);
+                later.retain(|path| self.order(path) > file_ix);
+                self.find(&later, None, true, is_stop, cx)
+            })
+            .or_else(|| {
+                changes(&lines)
+                    .next_back()
+                    .map(|at| lines[at].position.clone())
+            });
+        if let Some(position) = target {
+            self.move_to(position, true, cx);
+        }
+    }
+
+    fn cursor_line(&self, cx: &App) -> Option<DiffLinePosition> {
+        match &self.cursor {
+            Some(Cursor::Line(position))
+                if !self.diff.read(cx).is_file_collapsed(position.path()) =>
+            {
+                Some(position.clone())
+            }
+            _ => None,
+        }
     }
 
     // an equal reload never reaches `replace`, so both ends of `show` come here
@@ -440,10 +582,20 @@ impl ReviewPane {
             return;
         }
         self.shown = Some(self.load_id);
-        if self.loaded
-            && let Some(pending) = self.pending.take_if(|pending| pending.part == self.part)
-        {
-            self.jump(&pending.path, cx);
+        if !self.loaded {
+            return;
+        }
+        let due = self.pending.take_if(|pending| match pending {
+            Pending::File { part, .. } => *part == self.part,
+            // the state that says git is running still has the hunk
+            Pending::Change { after, .. } => *after != self.load_id,
+        });
+        match due {
+            Some(Pending::File { path, .. }) => self.jump(&path, cx),
+            Some(Pending::Change {
+                path, ix, earlier, ..
+            }) => self.go_to_change(&path, ix, earlier, cx),
+            None => {}
         }
     }
 
@@ -475,7 +627,7 @@ impl ReviewPane {
     pub fn jump(&mut self, path: &str, cx: &mut Context<Self>) {
         if !self.ready {
             let path = SharedString::from(path.to_string());
-            self.pending = Some(Pending {
+            self.pending = Some(Pending::File {
                 part: self.part,
                 path,
             });
@@ -628,6 +780,17 @@ impl ReviewPane {
     }
 
     pub fn move_file(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let from = self.cursor.as_ref().map(Cursor::path);
+        let from = from.or(self.active.as_ref()).cloned();
+        self.move_file_from(from.as_ref(), forward, cx);
+    }
+
+    pub(crate) fn move_file_from(
+        &mut self,
+        from: Option<&SharedString>,
+        forward: bool,
+        cx: &mut Context<Self>,
+    ) {
         if !self.ready {
             return;
         }
@@ -641,10 +804,8 @@ impl ReviewPane {
         if files.is_empty() {
             return;
         }
-        let base = self.cursor.as_ref().map(Cursor::path);
-        let at = base
-            .or(self.active.as_ref())
-            .and_then(|base| files.iter().position(|path| path == base))
+        let at = from
+            .and_then(|from| files.iter().position(|path| path == from))
             .unwrap_or_default();
         let len = files.len();
         let Some(target) = (1..=len)
@@ -2166,14 +2327,7 @@ impl Render for ReviewPane {
                         if !window.last_input_was_keyboard() {
                             return pane.hovered.clone();
                         }
-                        match &pane.cursor {
-                            Some(Cursor::Line(position))
-                                if !pane.diff.read(cx).is_file_collapsed(position.path()) =>
-                            {
-                                Some(position.clone())
-                            }
-                            _ => None,
-                        }
+                        pane.cursor_line(cx)
                     })
                     .ok()
                     .flatten();
@@ -2200,6 +2354,16 @@ impl Render for ReviewPane {
                     .as_ref()
                     .and_then(|range| menu_pane.update(cx, |pane, _| pane.pickable(range)).ok())
                     .unwrap_or_default();
+                // the hunk of the line under the pointer, whatever else is selected
+                let hunk = menu_pane
+                    .update(cx, |pane, _| {
+                        pane.working_tree.then(|| {
+                            let change = line.as_ref().and_then(|line| pane.hunk_change(line));
+                            (pane.part, pane.shown(), change)
+                        })
+                    })
+                    .ok()
+                    .flatten();
                 let copied = state.update(cx, |diff, cx| {
                     if let Some(position) = line.as_ref()
                         && first.is_none()
@@ -2263,13 +2427,38 @@ impl Render for ReviewPane {
                             .ok();
                     }
                 });
-                let popup = popup
-                    .item(comment)
-                    .item(suggest)
-                    .separator()
-                    .item(copy)
-                    .item(open)
-                    .separator();
+                let stage_hunk = hunk.map(|(part, seen, change)| {
+                    let label = if part == Part::Staged {
+                        "Unstage hunk"
+                    } else {
+                        "Stage hunk"
+                    };
+                    let no_hunk = change.is_none();
+                    let hunk_pane = menu_pane.clone();
+                    PopupMenuItem::element(move |_, cx| {
+                        menu_row(label, key_text(&StageHunk, cx), no_hunk, cx)
+                    })
+                    .accessibility_label(label)
+                    .disabled(no_hunk)
+                    .on_click(move |_, _, cx| {
+                        if let Some(change) = &change {
+                            hunk_pane
+                                .update(cx, |_, cx| {
+                                    cx.emit(PaneEvent::Change {
+                                        change: change.clone(),
+                                        seen,
+                                        back: false,
+                                    })
+                                })
+                                .ok();
+                        }
+                    })
+                });
+                let mut popup = popup.item(comment).item(suggest);
+                if let Some(stage_hunk) = stage_hunk {
+                    popup = popup.item(stage_hunk);
+                }
+                let popup = popup.separator().item(copy).item(open).separator();
                 menu_entry(popup, whitespace_label, Box::new(ToggleWhitespace))
             });
 
@@ -2530,10 +2719,12 @@ fn header(
             });
 
             let part = pane
-                .read_with(cx, |pane, _| pane.working_tree.then_some(pane.part))
+                .read_with(cx, |pane, _| {
+                    pane.working_tree.then(|| (pane.part, pane.shown()))
+                })
                 .ok()
                 .flatten();
-            let stage = part.map(|part| {
+            let stage = part.map(|(part, seen)| {
                 let files = Files::One(Arc::from(&*file_path));
                 let (label, change) = if part == Part::Staged {
                     ("Unstage file", Change::Unstage(files))
@@ -2547,7 +2738,13 @@ fn header(
                 .accessibility_label(label)
                 .on_click(move |_, _, cx| {
                     stage_pane
-                        .update(cx, |_, cx| cx.emit(PaneEvent::Change(change.clone())))
+                        .update(cx, |_, cx| {
+                            cx.emit(PaneEvent::Change {
+                                change: change.clone(),
+                                seen,
+                                back: false,
+                            })
+                        })
                         .ok();
                 })
             });
@@ -2561,6 +2758,10 @@ fn header(
 
     // the UI font's rem, for the context menu built in here
     rem_scope(text_size, row).into_any_element()
+}
+
+fn changes(lines: &[NavLine]) -> impl DoubleEndedIterator<Item = usize> {
+    (0..lines.len()).filter(|&ix| is_stop(lines, ix))
 }
 
 // split view puts the nth added line of a changed run beside the nth removed one

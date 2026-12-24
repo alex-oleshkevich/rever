@@ -105,7 +105,7 @@ Status: design approved for planning. Reviewed by Gemini 4 Neon twice on 2026-12
     - Tabs live as long as the window; they are not restored after a restart.
     - Commands you type are yours: rever itself writes to your repositories only to check out an MR (D30) and when you stage, commit or push (D31), and the assistant can neither see nor type into the terminal.
 17. **Stage, commit and push**
-    - Uncommitted changes can be staged and unstaged by file or all at once. Once something is staged, Changes shows two groups, Staged and Unstaged, and a click on a row shows that group's diff.
+    - Uncommitted changes can be staged and unstaged by hunk, by file or all at once. Once something is staged, Changes shows two groups, Staged and Unstaged, and a click on a row shows that group's diff.
     - A commit box under the list takes the message. Commit runs your git with your hooks and signing; Push sends the current branch to its remote.
     - Rever stages only text it has shown: when the branch, the index or the file changed since, it refuses and shows the new diff (D31).
 
@@ -167,7 +167,7 @@ The app looks and behaves like a native desktop app, Zed-style. Design rules are
 
 - **File order:** Changes, the diff and Go to file list files in one order: folders before files, names compared without case.
 - All panels collapse and resize. Panel sizes and collapsed state, and the window's size, position and maximized state, are saved (`layout.json` in the state directory); zen mode is not.
-- **Right-click a line:** Comment, Suggest change, Ask assistant, Copy, Open in editor, Hide whitespace changes. On selected lines they act on the selection, and the editor opens at its first line. In an unchanged file opened from Explorer: Copy, Open in editor.
+- **Right-click a line:** Comment, Suggest change, Ask assistant, Copy, Open in editor, Hide whitespace changes; in uncommitted changes also Stage hunk or Unstage hunk, by the view. On selected lines they act on the selection, and the editor opens at its first line. In an unchanged file opened from Explorer: Copy, Open in editor.
 - **The cursor:** a motion always leaves it in view. On a file without lines, or a collapsed one, it is drawn in the file's header. The wheel leaves it where it is, and the next key goes on from there. While viewed files are hidden, every motion skips them.
 - **Right-click a file** (in the sidebar or its header): Comment on file, Mark viewed, Open in editor, Copy path; Tree/list in the sidebar. In uncommitted changes also Stage file or Unstage file, by the group or view it is in, and Stage all while there are no groups. **Right-click a group:** Stage all or Unstage all.
 - **Right-click a commit:** Select new since last review, Select all. **Right-click a push:** Show or hide rebase-only changes.
@@ -213,10 +213,14 @@ The Diff keys that are a single letter or bracket work while the sidebar has the
 | `Shift+N` `Shift+P` | Diff | Next / previous unresolved thread or draft |
 | Shift-click a line number | Diff | Select a range |
 | `v` | Diff | Mark the file viewed and jump to the next unviewed file |
+| `Shift+A` | Diff | Stage the file and jump to the next; where only staged changes are shown, unstage it |
+| `Alt+Y` / `Alt+Shift+Y` | Diff | Stage the hunk and jump to the next / previous change; where only staged changes are shown, unstage it |
 | `u` | Diff | Switch between unified and split |
 | `Ctrl+O` | Diff | Open in editor |
 | `Ctrl+Enter` | Diff | Ask the assistant about the selection |
 | `Space` | History | Check or uncheck the highlighted commit |
+| `Ctrl+K C` | Workspace | Write the commit message |
+| `Ctrl+Enter` | Commit message | Commit |
 | `Ctrl+Enter` / `Ctrl+Shift+Enter` | Composer | Add to review / comment now |
 | `Enter` / `Ctrl+Enter` | Reply | Reply now / add the reply to your review |
 | `Esc` | any | Close the topmost popover, palette, composer or preview, or leave the sidebar; in the settings window, close it |
@@ -293,7 +297,7 @@ flowchart LR
 | Target | Where git runs |
 |---|---|
 | Branch, commit, range | Your checkout (local or over ssh), with read-only commands only |
-| Uncommitted changes | Your checkout, with read-only commands, and `update-index`, `reset`, `commit` and `push`, each only when you ask (D31) |
+| Uncommitted changes | Your checkout, with read-only commands, and `update-index`, `apply --cached`, `reset`, `commit` and `push`, each only when you ask (D31) |
 | MR / PR | A detached worktree of the MR head, checked out from the project's repository (on this computer or over ssh) and diffed like a branch (D30) |
 
 - **Versions:** git on this computer must be 2.40 or newer, for `merge-tree --write-tree`. A remote host needs 2.30 or newer.

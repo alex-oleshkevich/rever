@@ -12,8 +12,8 @@ use gpui_kit::base::test_support::texts;
 use gpui_kit::component::{Theme, scroll::ScrollbarMode};
 use gpui_kit::test::{TestAppContextExt, TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Entity, Focusable as _, MouseButton, Pixels, Point, Role,
-    TestAppContext, Window, px, size,
+    AnyWindowHandle, AppContext as _, Bounds, Entity, Focusable as _, MouseButton, Pixels, Point,
+    Role, TestAppContext, Window, px, size,
 };
 use rever::review_pane::Cursor;
 use rever::targets::active_review;
@@ -479,6 +479,67 @@ fn palette_labels(cx: &mut TestAppContext, window: AnyWindowHandle, query: &str)
 
 fn offered(labels: &[String], label: &str) -> bool {
     labels.iter().any(|shown| shown == label)
+}
+
+fn focus_diff(cx: &mut TestAppContext, env: &Env) {
+    let diff = cx.read(|cx| env.workspace.read(cx).review_pane().read(cx).diff().clone());
+    cx.update_window(env.window, |_, window, cx| {
+        diff.focus_handle(cx).focus(window, cx)
+    })
+    .unwrap();
+    settle_frames(cx, env.window);
+}
+
+async fn show_in_all(cx: &mut TestAppContext, env: &Env, entry: &'static str, path: &str) {
+    click(cx, env.window, "sidebar-tab-explorer");
+    until(cx, env.window, |window| window.try_find(entry).is_some()).await;
+    click(cx, env.window, entry);
+    wait_active(cx, env, path).await;
+    focus_diff(cx, env);
+}
+
+// the write is done and the review is loaded again
+async fn until_staged(cx: &mut TestAppContext, env: &Env, path: &str) {
+    until(cx, env.window, |_| {
+        active_review(&(env.state)()).is_some_and(|review| {
+            review.load == Load::Ready
+                && review
+                    .staging
+                    .unstaged
+                    .iter()
+                    .all(|entry| &*entry.path != path)
+        })
+    })
+    .await;
+}
+
+fn texts_on(window: &Window, row: Bounds<Pixels>) -> Vec<String> {
+    texts(window)
+        .iter()
+        .filter(|shown| shown.visible() && row.contains(&shown.bounds().center()))
+        .map(|shown| shown.text().to_string())
+        .collect()
+}
+
+fn menu_item_texts(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) -> Vec<String> {
+    cx.update_window(window, |_, window, _| {
+        let row = window.find_by_label(label).bounds();
+        texts_on(window, row)
+    })
+    .unwrap()
+}
+
+fn sheet_row_texts(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) -> Vec<String> {
+    press(cx, window, "?");
+    input(cx, window, label);
+    let shown = cx
+        .update_window(window, |_, window, _| {
+            let row = window.within("palette").find_by_label(label).bounds();
+            texts_on(window, row)
+        })
+        .unwrap();
+    press(cx, window, "escape");
+    shown
 }
 
 fn rows(cx: &mut TestAppContext, window: AnyWindowHandle, prefix: &str) -> Vec<(String, String)> {
@@ -952,6 +1013,7 @@ async fn row_menus_offer_the_action_of_their_group(cx: &mut TestAppContext) {
 // THEN the status bar says "Staged f.txt", then "f.txt is already staged", and the index of f.txt is F1
 // WHEN g.txt is active in Staged and "Stage file" is run
 // THEN the index of g.txt is G0 and name.txt is active
+// Superseded 2026-12-24 (E25b): the first "Stage file" goes on to g.txt, so f.txt is made active again before the second
 #[gpui_kit::test]
 async fn stage_file_follows_the_view(cx: &mut TestAppContext) {
     let (_tools, tool) = tools();
@@ -968,6 +1030,10 @@ async fn stage_file_follows_the_view(cx: &mut TestAppContext) {
 
     stage_file(cx, env.window);
     until_status(cx, env.window, "Staged f.txt").await;
+    wait_active(cx, &env, "g.txt").await;
+    until_staged(cx, &env, "f.txt").await;
+    click(cx, env.window, "entry-f.txt");
+    wait_active(cx, &env, "f.txt").await;
     stage_file(cx, env.window);
     until_status(cx, env.window, "f.txt is already staged").await;
     assert_eq!(
@@ -1491,4 +1557,282 @@ async fn a_scrollbar_drag_after_a_jump_moves_the_active_file(cx: &mut TestAppCon
         current(cx, &env),
         (Some("back.txt".into()), Some("note[1].txt".into()))
     );
+}
+
+// AC 70
+// GIVEN staging_repo() in All with f.txt active and the diff focused
+// WHEN shift-a is pressed
+// THEN the status bar says "Staged f.txt"
+// AND g.txt, the file after f.txt, is active and has the cursor
+// WHEN the commit box is clicked and shift-a is pressed
+// THEN its text is "A", g.txt is still active and git's index is as it was
+// WHEN escape and then ? are pressed
+// THEN the sheet's row "Stage file and go to next" has "Shift+A"
+#[gpui_kit::test]
+async fn shift_a_stages_the_file_and_goes_to_the_next(cx: &mut TestAppContext) {
+    let (_tools, tool) = tools();
+    let repo = staging_repo();
+    let env = launch(cx, repo.path(), Setup::default()).await;
+    show_in_all(cx, &env, "entry-f.txt", "f.txt").await;
+    assert_eq!(
+        current(cx, &env),
+        (Some("f.txt".into()), Some("f.txt".into()))
+    );
+
+    press(cx, env.window, "shift-a");
+    until_status(cx, env.window, "Staged f.txt").await;
+    until_staged(cx, &env, "f.txt").await;
+    assert_eq!(
+        current(cx, &env),
+        (Some("g.txt".into()), Some("g.txt".into()))
+    );
+    assert_eq!(
+        git(&tool, repo.path(), &["rev-parse", ":f.txt"]).trim(),
+        "297e9d943c91ca46e6aa594b86df70f58566dcc7"
+    );
+
+    let index = git(&tool, repo.path(), &["ls-files", "-s"]);
+    click(cx, env.window, "sidebar-tab-changes");
+    click_label(cx, env.window, "Commit message");
+    press(cx, env.window, "shift-a");
+    let text = cx
+        .update_window(env.window, |_, window, _| {
+            window
+                .find_by_label("Commit message")
+                .value()
+                .map(ToString::to_string)
+        })
+        .unwrap();
+    assert_eq!(text.as_deref(), Some("A"));
+    assert_eq!(
+        current(cx, &env),
+        (Some("g.txt".into()), Some("g.txt".into()))
+    );
+    assert_eq!(git(&tool, repo.path(), &["ls-files", "-s"]), index);
+
+    press(cx, env.window, "escape");
+    if cfg!(target_os = "linux") {
+        let row = sheet_row_texts(cx, env.window, "Stage file and go to next");
+        assert!(row.iter().any(|text| text == "Shift+A"), "{row:?}");
+    }
+}
+
+// AC 70a
+// GIVEN staging_repo() in All with f.txt active
+// AND a line added at the end of f.txt on disk after the diff was shown
+// WHEN shift-a is pressed
+// THEN the write was sent, so g.txt is active and has the cursor
+// AND the notice says "f.txt changed since you read it, so nothing was staged"
+// AND the index of f.txt is as it was
+#[gpui_kit::test]
+async fn shift_a_goes_on_when_the_write_is_refused_by_git(cx: &mut TestAppContext) {
+    let (_tools, tool) = tools();
+    let repo = staging_repo();
+    let env = launch(cx, repo.path(), Setup::default()).await;
+    show_in_all(cx, &env, "entry-f.txt", "f.txt").await;
+    let index = git(&tool, repo.path(), &["rev-parse", ":f.txt"]);
+
+    let text = fs::read_to_string(repo.path().join("f.txt")).unwrap();
+    write(repo.path(), "f.txt", &format!("{text}extra\n"));
+    press(cx, env.window, "shift-a");
+    until_label(
+        cx,
+        env.window,
+        "f.txt changed since you read it, so nothing was staged",
+    )
+    .await;
+    until(cx, env.window, |_| {
+        patch_of(&env, "f.txt").contains("+extra")
+    })
+    .await;
+
+    assert_eq!(
+        current(cx, &env),
+        (Some("g.txt".into()), Some("g.txt".into()))
+    );
+    assert_eq!(git(&tool, repo.path(), &["rev-parse", ":f.txt"]), index);
+}
+
+// AC 70e
+// GIVEN staging_repo() in Unstaged with f.txt active
+// AND a line added at the end of f.txt on disk after the diff was shown
+// WHEN shift-a is pressed
+// THEN the notice says "f.txt changed since you read it, so nothing was staged"
+// AND f.txt, which is still in the view, is still active
+#[gpui_kit::test]
+async fn shift_a_refused_in_unstaged_stays_on_the_file(cx: &mut TestAppContext) {
+    let repo = staging_repo();
+    let env = launch(cx, repo.path(), Setup::default()).await;
+    click(cx, env.window, "change-unstaged:f.txt");
+    wait_active(cx, &env, "f.txt").await;
+    focus_diff(cx, &env);
+
+    let text = fs::read_to_string(repo.path().join("f.txt")).unwrap();
+    write(repo.path(), "f.txt", &format!("{text}extra\n"));
+    press(cx, env.window, "shift-a");
+    until_label(
+        cx,
+        env.window,
+        "f.txt changed since you read it, so nothing was staged",
+    )
+    .await;
+    until(cx, env.window, |_| {
+        patch_of(&env, "f.txt").contains("+extra")
+    })
+    .await;
+
+    assert_eq!(current(cx, &env).0.as_deref(), Some("f.txt"));
+}
+
+// AC 70b
+// GIVEN staging_repo() in All with f.txt staged by shift-a and made active again
+// WHEN shift-a is pressed
+// THEN the status bar says "f.txt is already staged"
+// AND f.txt stays active
+#[gpui_kit::test]
+async fn shift_a_on_a_staged_file_stays_on_it(cx: &mut TestAppContext) {
+    let repo = staging_repo();
+    let env = launch(cx, repo.path(), Setup::default()).await;
+    show_in_all(cx, &env, "entry-f.txt", "f.txt").await;
+    press(cx, env.window, "shift-a");
+    until_status(cx, env.window, "Staged f.txt").await;
+    until_staged(cx, &env, "f.txt").await;
+    click(cx, env.window, "entry-f.txt");
+    wait_active(cx, &env, "f.txt").await;
+    focus_diff(cx, &env);
+
+    press(cx, env.window, "shift-a");
+    until_status(cx, env.window, "f.txt is already staged").await;
+
+    assert_eq!(
+        current(cx, &env),
+        (Some("f.txt".into()), Some("f.txt".into()))
+    );
+}
+
+// AC 70d
+// GIVEN staging_repo() in All with f.txt active and collapsed
+// WHEN shift-a is pressed
+// THEN the status bar says "Staged f.txt" and g.txt is active
+// AND f.txt is still collapsed
+#[gpui_kit::test]
+async fn shift_a_leaves_a_collapsed_file_collapsed(cx: &mut TestAppContext) {
+    let repo = staging_repo();
+    let env = launch(cx, repo.path(), Setup::default()).await;
+    show_in_all(cx, &env, "entry-f.txt", "f.txt").await;
+    click_label(cx, env.window, "Collapse f.txt");
+    focus_diff(cx, &env);
+
+    press(cx, env.window, "shift-a");
+    until_status(cx, env.window, "Staged f.txt").await;
+    wait_active(cx, &env, "g.txt").await;
+
+    let diff = cx.read(|cx| env.workspace.read(cx).review_pane().read(cx).diff().clone());
+    assert!(cx.read(|cx| diff.read(cx).is_file_collapsed("f.txt")));
+}
+
+// AC 70f
+// GIVEN staging_repo() in All with both.txt active, clicked in the Explorer
+// AND f.txt highlighted there with ctrl-shift-e and the down key
+// WHEN shift-a is pressed
+// THEN the status bar says "Staged f.txt"
+// AND g.txt, the file after f.txt, is active
+#[gpui_kit::test]
+async fn shift_a_in_the_tree_takes_the_highlighted_file(cx: &mut TestAppContext) {
+    let repo = staging_repo();
+    let env = launch(cx, repo.path(), Setup::default()).await;
+    click(cx, env.window, "sidebar-tab-explorer");
+    until(cx, env.window, |window| {
+        window.try_find("entry-both.txt").is_some()
+    })
+    .await;
+    click(cx, env.window, "entry-both.txt");
+    wait_active(cx, &env, "both.txt").await;
+
+    press(cx, env.window, "secondary-shift-e");
+    press(cx, env.window, "down");
+    press(cx, env.window, "shift-a");
+    until_status(cx, env.window, "Staged f.txt").await;
+
+    wait_active(cx, &env, "g.txt").await;
+}
+
+// AC 70c
+// GIVEN staging_repo() in All with both.txt active
+// WHEN "Stage file" is chosen in the menu of the row change-unstaged:f.txt
+// THEN the status bar says "Staged f.txt"
+// AND both.txt stays active
+#[gpui_kit::test]
+async fn stage_file_from_a_row_menu_stays_on_the_active_file(cx: &mut TestAppContext) {
+    let repo = staging_repo();
+    let env = launch(cx, repo.path(), Setup::default()).await;
+    wait_active(cx, &env, "both.txt").await;
+
+    right_click(cx, env.window, "change-unstaged:f.txt");
+    click_label(cx, env.window, "Stage file");
+    until_status(cx, env.window, "Staged f.txt").await;
+    until_staged(cx, &env, "f.txt").await;
+
+    assert_eq!(current(cx, &env).0.as_deref(), Some("both.txt"));
+}
+
+// AC 75
+// GIVEN staging_repo() in All
+// WHEN the menus of the rows change-staged:both.txt and change-unstaged:both.txt are opened
+// THEN "Unstage file" shows no key and "Stage file" shows "Shift+A"
+// WHEN the row change-staged:both.txt is clicked and both menus are opened again
+// THEN "Unstage file" shows "Shift+A" and "Stage file" shows no key
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+async fn a_row_menu_shows_the_key_only_where_it_does_the_same(cx: &mut TestAppContext) {
+    let repo = staging_repo();
+    let env = launch(cx, repo.path(), Setup::default()).await;
+    let item = |cx: &mut TestAppContext, row: &'static str, label: &str| {
+        right_click(cx, env.window, row);
+        let shown = menu_item_texts(cx, env.window, label);
+        press(cx, env.window, "escape");
+        shown
+    };
+
+    assert_eq!(
+        item(cx, "change-staged:both.txt", "Unstage file"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        item(cx, "change-unstaged:both.txt", "Stage file"),
+        ["Shift+A"]
+    );
+
+    click(cx, env.window, "change-staged:both.txt");
+    until_label(cx, env.window, "Staged changes only").await;
+    wait_active(cx, &env, "both.txt").await;
+    assert_eq!(
+        item(cx, "change-staged:both.txt", "Unstage file"),
+        ["Shift+A"]
+    );
+    assert_eq!(
+        item(cx, "change-unstaged:both.txt", "Stage file"),
+        Vec::<String>::new()
+    );
+}
+
+// AC 78, the file rows
+// GIVEN staging_repo() with the Staged view shown and empty after "Unstage all"
+// WHEN the palette is searched for "file"
+// THEN it offers neither "Stage file" nor "Unstage file"
+#[gpui_kit::test]
+async fn an_empty_staged_view_offers_no_file_row(cx: &mut TestAppContext) {
+    let repo = staging_repo();
+    let env = launch(cx, repo.path(), Setup::default()).await;
+    click(cx, env.window, "change-staged:back.txt");
+    until_label(cx, env.window, "Staged changes only").await;
+    run_command(cx, env.window, "Unstage all");
+    until_text(cx, env.window, "Nothing is staged").await;
+    assert_eq!(view(&env), (Part::Staged, 0));
+
+    let labels = palette_labels(cx, env.window, "file");
+
+    assert!(offered(&labels, "Toggle files panel"), "{labels:?}");
+    assert!(!offered(&labels, "Stage file"));
+    assert!(!offered(&labels, "Unstage file"));
 }

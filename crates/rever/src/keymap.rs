@@ -4,7 +4,7 @@ use gpui_kit::{App, Global, KeyBinding, KeyBindingContextPredicate, base::action
 use rever_core::Binding;
 use tracing::{info, warn};
 
-const DEFAULT_KEYMAP: [(&str, &str, &str); 28] = [
+const DEFAULT_KEYMAP: [(&str, &str, &str); 33] = [
     ("Workspace", "secondary-b", "rever::ToggleSidebar"),
     ("Workspace", "secondary-r", "rever::ToggleAssistant"),
     ("Workspace", "ctrl-`", "rever::ToggleTerminal"),
@@ -37,6 +37,15 @@ const DEFAULT_KEYMAP: [(&str, &str, &str); 28] = [
     ("Diff || Tree", "shift-p", "rever::PreviousThread"),
     ("Composer", "secondary-enter", "rever::AddComment"),
     ("Composer", "escape", "rever::CancelComment"),
+    ("Diff || Tree", "shift-a", "rever::StageFile"),
+    ("(Diff || Tree) && !Input", "alt-y", "rever::StageHunk"),
+    (
+        "(Diff || Tree) && !Input",
+        "alt-shift-y",
+        "rever::StageHunkAndPrevious",
+    ),
+    ("Workspace", "secondary-k c", "rever::WriteCommit"),
+    ("CommitBox", "secondary-enter", "rever::Commit"),
 ];
 
 struct ComponentBindings(Vec<KeyBinding>);

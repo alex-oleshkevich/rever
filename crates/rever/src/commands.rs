@@ -13,7 +13,8 @@ use rever_ui::{command_row, file_row, key_text, palette, palette_footer, shortcu
 use crate::drafts::{PlacedDraft, location};
 use crate::review_pane::{
     AddComment, CancelComment, Comment, NextChange, NextFile, NextLine, NextThread, OpenInEditor,
-    PreviousChange, PreviousFile, PreviousLine, PreviousThread, SuggestChange,
+    PreviousChange, PreviousFile, PreviousLine, PreviousThread, StageHunk, StageHunkAndPrevious,
+    SuggestChange,
 };
 use crate::settings::OpenSettings;
 use crate::targets::{display_text, text_tooltip};
@@ -203,12 +204,14 @@ pub fn view(
             ];
             let mut navigate_items = pair_items(pairs, cx);
             navigate_items.extend(shortcut_items(navigate, cx));
-            let review: [(&'static str, Box<dyn Action>); 7] = [
+            let review: [(&'static str, Box<dyn Action>); 9] = [
                 ("Comment", Box::new(Comment)),
                 ("Suggest change", Box::new(SuggestChange)),
                 ("Mark viewed and go to next", Box::new(MarkViewedAndNext)),
                 ("Unified or split", Box::new(ToggleDiffMode)),
-                ("Stage file", Box::new(StageFile)),
+                ("Stage file and go to next", Box::new(StageFile)),
+                ("Stage hunk and go to next", Box::new(StageHunk)),
+                ("Stage hunk and go back", Box::new(StageHunkAndPrevious)),
                 ("Write commit message", Box::new(WriteCommit)),
                 ("Commit", Box::new(Commit)),
             ];
