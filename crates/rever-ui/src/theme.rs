@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, oklch};
@@ -197,6 +198,15 @@ pub(crate) fn find_system_fonts(cx: &mut App) {
         }
         if let Some(code) = first_installed(&CODE_FONTS, &installed) {
             fonts.code = code;
+        }
+
+        // Adwaita Sans is one variable file, and gpui's Linux text system ignores its weight axis;
+        // without the installed family this face would draw all text semibold
+        if installed.iter().any(|family| family == "Adwaita Sans") {
+            let semibold = include_bytes!("../assets/fonts/AdwaitaSans-SemiBold.ttf").as_slice();
+            cx.text_system()
+                .add_fonts(vec![Cow::Borrowed(semibold)])
+                .ok();
         }
     }
 

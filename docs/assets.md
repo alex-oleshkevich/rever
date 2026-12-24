@@ -25,5 +25,6 @@
 | TOML grammar | `tree-sitter-toml-ng` | 0.7.0 | MIT | the crate, MIT |
 | TypeScript and TSX grammars | `tree-sitter-typescript` | 0.23.2 | MIT | the crate, MIT |
 | YAML grammar | `tree-sitter-yaml` | 0.7.2 | MIT | the crate, MIT |
+| Semibold face of Adwaita Sans, loaded on Linux when the family is installed | `rever-ui/assets/fonts` | 4.001 | OFL-1.1, text beside the file | |
 
 No license text in the published crate: cpp, diff, html, java, json, lua, md, ruby, toml-ng, typescript.

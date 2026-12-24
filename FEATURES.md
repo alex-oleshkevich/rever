@@ -152,7 +152,7 @@ Come back to your work, and reach everything from the keyboard. Needs: E9, E10.
 One look for both apps. Needs: E26.
 
 - ✅ Title bar: app menu, project name, branch with an icon; round window buttons on Linux, rounded window corners
-- 📋 Semibold names and titles: the code asks for the weight, but it needs a bundled font file, which waits for approval
+- ✅ Semibold names and titles, with a bundled face for Adwaita Sans on Linux
 - ✅ The project button and the project list show the folder's name first, so two projects under one parent differ
 - ✅ Panels, tabs, trees, menus, pickers, segmented controls, buttons and notes in rest-client's sizes and colors
 - ✅ The selected row has a border while its list has the focus; a right-clicked row stays marked while its menu is open

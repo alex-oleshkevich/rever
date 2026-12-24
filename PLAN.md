@@ -19,7 +19,7 @@ Status: design approved for planning. Reviewed by Gemini 4 Neon twice on 2026-12
 - v1 targets **Linux, macOS and Windows**.
 - The product is commercial, either closed source or BSD-3. Either way:
   - No GPL code. That rules out all Zed code except `gpui` and Zed's assets (themes, icons). Zed's GPL sources, its tree-sitter queries included, are reference to read, not code to copy.
-  - Every dependency **and every bundled asset** (grammars, highlight queries, fonts, icons) must have a permissive license (the allow-list in docs/architecture.md §6).
+  - Every dependency **and every bundled asset** (grammars, highlight queries, fonts, icons) must have a permissive license (the allow-list in docs/architecture.md §6; fonts also OFL-1.1).
   - Each release ships a notices file. `cargo-about` covers crates; a checked-in manifest covers bundled assets.
 - License keys are out of scope until the commercial model is chosen.
 
