@@ -14,6 +14,7 @@ const FAR_LINES: usize = 40;
 const HUGE_LINES: usize = 6000;
 const HUGE_CHANGED_LINES: usize = 2600;
 const BIG_FILE_BYTES: usize = 1_048_576;
+const HUNK_BLOCKS: usize = 6;
 
 pub struct FixtureRepo {
     _dir: TempDir,
@@ -115,6 +116,9 @@ fn init<'a>(dir: &'a Path, home: &'a Path) -> Git<'a> {
     g.git(&["config", "user.name", "Fixture"]);
     g.git(&["config", "user.email", "fixture@example.com"]);
     g.git(&["config", "core.autocrlf", "false"]);
+    g.git(&["config", "commit.gpgsign", "false"]);
+    g.git(&["config", "tag.gpgsign", "false"]);
+    g.git(&["config", "core.hooksPath", ".git/hooks"]);
     g
 }
 
@@ -340,6 +344,42 @@ fn stress(path: &Path, home: &Path) {
     g.commit("2026-01-02T00:00:00Z", "Change");
 }
 
+fn block_file(lead: &str, edited: &[usize]) -> String {
+    let blocks: String = (1..=HUNK_BLOCKS)
+        .map(|n| {
+            let x = if edited.contains(&n) { "y" } else { "x" };
+            format!("{{\n  {x}\n}}\n\n")
+        })
+        .collect();
+    format!("{lead}a\nb\nc\nd\n{blocks}")
+}
+
+fn staging(path: &Path, home: &Path) {
+    let g = init(path, home);
+    g.write("back.txt", "back\n");
+    g.write("both.txt", numbered("l", 1..=20));
+    g.write("f.txt", block_file("", &[]));
+    g.write("g.txt", block_file("", &[3]));
+    g.write("gone.txt", "gone\n");
+    g.write("old.txt", numbered("o", 1..=10));
+    g.git(&["add", "-A"]);
+    g.commit("2026-01-01T00:00:00Z", "Base");
+
+    g.write("back.txt", "back\nstaged\n");
+    g.write("both.txt", edited("l", 20, &[(2, "L2")]));
+    g.write("g.txt", block_file(&numbered("n", 1..=4), &[3, 4]));
+    g.write("new.txt", "new\n");
+    g.git(&["mv", "old.txt", "name.txt"]);
+    g.git(&["add", "back.txt", "both.txt", "g.txt", "new.txt"]);
+
+    g.write("back.txt", "back\n");
+    g.write("both.txt", edited("l", 20, &[(2, "L2"), (18, "L18")]));
+    g.write("f.txt", block_file(&numbered("n", 1..=4), &[4]));
+    fs::remove_file(path.join("gone.txt")).expect("remove gone.txt");
+    g.write("note1.txt", "1\n");
+    g.write("note[1].txt", "1\n");
+}
+
 fn temp_repo(setup: fn(&Path, &Path)) -> FixtureRepo {
     let dir = TempDir::new().expect("temp dir");
     let path = dir.path().join("repo");
@@ -392,6 +432,36 @@ pub fn empty_repo() -> FixtureRepo {
     temp_repo(empty)
 }
 
+pub fn build_staging_repo(path: &Path) {
+    let home = PathBuf::from(format!("{}.home", path.display()));
+    staging(path, &home);
+}
+
+pub fn staging_repo() -> FixtureRepo {
+    temp_repo(staging)
+}
+
+pub fn remote_pair() -> (FixtureRepo, PathBuf) {
+    let dir = TempDir::new().expect("temp dir");
+    let path = dir.path().join("repo");
+    let home = dir.path().join("home");
+    clean(&path, &home);
+    let origin = dir.path().join("origin.git");
+    let origin_arg = origin.display().to_string();
+    Git {
+        dir: dir.path(),
+        home: &home,
+    }
+    .git(&["init", "-q", "--bare", "-b", "main", &origin_arg]);
+    let g = Git {
+        dir: &path,
+        home: &home,
+    };
+    g.git(&["remote", "add", "origin", &origin_arg]);
+    g.git(&["push", "-q", "origin", "main"]);
+    (FixtureRepo { _dir: dir, path }, origin)
+}
+
 #[cfg(unix)]
 fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let path = dir.join(name);
@@ -433,14 +503,18 @@ pub fn fake_editor(dir: &Path, name: &str, out: &Path, code: i32) -> PathBuf {
 }
 
 #[cfg(unix)]
-pub fn editor_bin(dir: &Path) -> PathBuf {
-    fs::create_dir_all(dir).expect("create editor bin dir");
+fn system_git() -> PathBuf {
     let path = env::var_os("PATH").expect("PATH is set");
-    let git = env::split_paths(&path)
+    env::split_paths(&path)
         .map(|entry| entry.join("git"))
         .find(|candidate| candidate.is_file())
-        .expect("git on PATH");
-    std::os::unix::fs::symlink(git, dir.join("git")).expect("link git");
+        .expect("git on PATH")
+}
+
+#[cfg(unix)]
+pub fn editor_bin(dir: &Path) -> PathBuf {
+    fs::create_dir_all(dir).expect("create editor bin dir");
+    std::os::unix::fs::symlink(system_git(), dir.join("git")).expect("link git");
     dir.to_path_buf()
 }
 
@@ -463,4 +537,30 @@ exit 2
         "git",
         &body.replace("<PIDS>", &pids.display().to_string()),
     )
+}
+
+#[cfg(unix)]
+pub fn own_git(dir: &Path) -> PathBuf {
+    fs::create_dir_all(dir.join("home")).expect("create git home");
+    let body = r#"#!/bin/sh
+dir='<DIR>'
+unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_AUTHOR_DATE GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_COMMITTER_DATE EMAIL
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 HOME="$dir/home" XDG_CONFIG_HOME="$dir/home"
+printf '%s\n' "$*" >> "$dir/log"
+sub= skip=
+for a in "$@"; do
+  if [ -n "$skip" ]; then skip=; continue; fi
+  case "$a" in -c) skip=1 ;; -*) ;; *) sub=$a; break ;; esac
+done
+if [ -x "$dir/before-$sub" ]; then "$dir/before-$sub" "$@" </dev/null || exit; fi
+'<GIT>' "$@"
+code=$?
+if [ -x "$dir/after-$sub" ]; then "$dir/after-$sub" "$@" </dev/null; fi
+exit $code
+"#;
+    let body = body
+        .replace("<DIR>", &dir.display().to_string())
+        .replace("<GIT>", &system_git().display().to_string());
+    script(dir, "git", &body);
+    dir.to_path_buf()
 }

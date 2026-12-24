@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use rever_model::{Draft, Layout, ProjectSettings, SavedReview, Target};
+use rever_model::{Draft, Layout, ProjectSettings, SavedMessage, SavedReview, Target};
 use serde_json::{Map, Value};
 use tempfile::NamedTempFile;
 use tracing::{info, warn};
@@ -173,6 +173,17 @@ pub fn save_drafts(
         .inspect(|()| info!(path = ?path, drafts = drafts.len(), "drafts written"))
         .inspect_err(|error| warn!(error = %error, "drafts write failed"))
         .map_err(|error| format!("Couldn't save drafts: {error}"))
+}
+
+pub fn save_message(dir: &Path, repo: &Path, message: &SavedMessage) -> Result<(), String> {
+    let history = Target::WorkingTree;
+    let path = review_state_path(dir, repo, &history);
+    serde_json::to_value(message)
+        .map_err(io::Error::other)
+        .and_then(|value| write_field(dir, repo, &history, "message", value))
+        .inspect(|()| info!(path = ?path, "commit message written"))
+        .inspect_err(|error| warn!(error = %error, "commit message write failed"))
+        .map_err(|error| format!("Couldn't save the commit message: {error}"))
 }
 
 enum Found {

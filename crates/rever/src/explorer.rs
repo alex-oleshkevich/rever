@@ -14,7 +14,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px,
 };
-use rever_core::{FileStatus, Listing, Review, UiMsg};
+use rever_core::{FileStatus, Listing, Part, Review, UiMsg};
 use rever_ui::{Palette, failed_state, menu, path_tree};
 
 use crate::{
@@ -59,6 +59,25 @@ fn ready(listing: &Listing) -> Option<&Arc<[Arc<str>]>> {
     }
 }
 
+fn changed_colors(review: &Review) -> HashMap<Arc<str>, FileStatus> {
+    let mut colors: HashMap<Arc<str>, FileStatus> = review
+        .files
+        .iter()
+        .map(|file| (file.new_path.clone(), file.status))
+        .collect();
+    if review.part != Part::All {
+        let entries = review
+            .staging
+            .staged
+            .iter()
+            .chain(&*review.staging.unstaged);
+        for entry in entries {
+            colors.entry(entry.path.clone()).or_insert(entry.status);
+        }
+    }
+    colors
+}
+
 impl ExplorerView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tree = cx.new(|cx| TreeState::new(cx));
@@ -101,10 +120,11 @@ impl ExplorerView {
             return;
         }
 
-        let files_changed = self
-            .review
-            .as_ref()
-            .is_none_or(|old| !Arc::ptr_eq(&old.files, &review.files));
+        let colors_changed = self.review.as_ref().is_none_or(|old| {
+            !Arc::ptr_eq(&old.files, &review.files)
+                || old.part != review.part
+                || !Arc::ptr_eq(&old.staging, &review.staging)
+        });
         let same_listing = match (
             self.review.as_ref().and_then(|old| ready(&old.listing)),
             ready(&review.listing),
@@ -120,14 +140,8 @@ impl ExplorerView {
                 .is_none_or(|old| old.path != file.path)
         });
         self.review = Some(review.clone());
-        if files_changed {
-            self.changed = Rc::new(
-                review
-                    .files
-                    .iter()
-                    .map(|file| (file.new_path.clone(), file.status))
-                    .collect(),
-            );
+        if colors_changed {
+            self.changed = Rc::new(changed_colors(review));
         }
         if !same_listing {
             let items = match ready(&review.listing) {
@@ -156,7 +170,11 @@ impl ExplorerView {
         let event = if self.changed.contains_key(&path) {
             // the pane reports the file only once its diff is parsed
             self.active = Some(path.clone().into());
-            SidebarEvent::Jump(path)
+            if review.files.iter().any(|file| file.new_path == path) {
+                SidebarEvent::Jump(path)
+            } else {
+                SidebarEvent::Show(Part::All, path)
+            }
         } else {
             SidebarEvent::Send(UiMsg::OpenFile(review.review_id, path))
         };

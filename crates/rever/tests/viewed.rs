@@ -19,7 +19,7 @@ use gpui_kit::{
 use rever::review_pane::{PaneEvent, ReviewPane};
 use rever::workspace::{Workspace, apply_settings, bind_keys};
 use rever_core::{
-    Core, CoreConfig, FileDiff, FileKind, FileStatus, Listing, Load, ProjectId, ProjectLoad,
+    Core, CoreConfig, FileDiff, FileKind, FileStatus, JobId, Listing, Load, ProjectId, ProjectLoad,
     Review, ReviewId, Settings, Source, State, Stored, Target, UiMsg,
 };
 use rever_testkit::{clean_repo, sidebar_repo};
@@ -43,6 +43,7 @@ const SCROLL_CAP: usize = 100;
 const HEADER_OFFSET: f32 = 100.;
 const PANE_WIDTH: f32 = 1400.;
 const PANE_HEIGHT: f32 = 900.;
+const PANE_LOW: f32 = 400.;
 const READY_ROUNDS: usize = 20;
 const TOLERANCE: f32 = 1.;
 const NOTE_GAP: f32 = 24.;
@@ -832,6 +833,10 @@ fn pane_review(files: Vec<FileDiff>, viewed: &Arc<BTreeMap<Arc<str>, Arc<str>>>)
         open_file: None,
         drafts: Arc::default(),
         stored: Stored::Loaded,
+        staging: Arc::default(),
+        part: Default::default(),
+        load_id: JobId(0),
+        message: Default::default(),
     }
 }
 
@@ -3187,6 +3192,36 @@ async fn a_reload_keeps_a_jumped_to_last_file_active(cx: &mut TestAppContext) {
     settle_frames(cx, harness.window);
 
     assert_eq!(harness.active(cx).as_deref(), Some("z.txt"));
+}
+
+// AC 152 (c, a resize)
+// GIVEN a jump to the last of ten short files, which can't reach the top
+// WHEN the window grows, so that another file ends up at the top
+// THEN the last file is still the active one
+#[gpui_kit::test]
+async fn a_resize_after_a_jump_keeps_the_active_file(cx: &mut TestAppContext) {
+    let harness = open_pane(cx).await;
+    let names =
+        ["b", "c", "d", "e", "f", "g", "h", "i", "j", "k"].map(|name| format!("{name}.txt"));
+    let mut files = vec![added_file("a.txt")];
+    files.extend(
+        names
+            .iter()
+            .map(|name| file(name, three_line_patch(name), true, name)),
+    );
+    harness.show(cx, &pane_review(files, &viewed_map(&[])), false);
+    let top = |cx: &mut TestAppContext| harness.top(cx, DiffSide::Modified).map(|(path, _)| path);
+    cx.simulate_window_resize(harness.window, size(px(PANE_WIDTH), px(PANE_LOW)));
+    settle_frames(cx, harness.window);
+    harness.jump(cx, "k.txt");
+    settle_frames(cx, harness.window);
+    let before = top(cx);
+
+    cx.simulate_window_resize(harness.window, size(px(PANE_WIDTH), px(PANE_HEIGHT)));
+    settle_frames(cx, harness.window);
+
+    assert_ne!(top(cx), before);
+    assert_eq!(harness.active(cx).as_deref(), Some("k.txt"));
 }
 
 fn short_file_with_a_tail(tail: FileDiff) -> Review {

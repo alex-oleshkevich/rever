@@ -157,6 +157,7 @@ fn review_files_loaded() -> State {
             Ok(GitOutput::Review {
                 files: file(),
                 commits: Some(commits()),
+                staging: None,
             }),
         ),
     );
@@ -182,6 +183,7 @@ fn branch_files_loaded() -> State {
             Ok(GitOutput::Review {
                 files: file(),
                 commits: Some(history_commits()),
+                staging: None,
             }),
         ),
     );

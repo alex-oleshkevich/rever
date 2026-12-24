@@ -13,13 +13,13 @@ use std::{
 use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
 use rever_model::{
-    Branch, Commit, FileDiff, FileKind, FileStatus, FileText, GitCheck, GitJob, GitOutput, Repo,
-    Target, starts_collapsed, tree_order,
+    Branch, Commit, FileDiff, FileKind, FileStatus, FileText, GitCheck, GitJob, GitOutput,
+    GitWrite, Part, Repo, Staging, Target, WriteError, read_status, starts_collapsed, tree_order,
 };
 use tokio::{
     io::{self, AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::Command,
-    sync::Semaphore,
+    sync::{Semaphore, oneshot},
     task::{JoinSet, spawn_blocking},
     time::timeout,
 };
@@ -54,6 +54,7 @@ const DIFF_OPTIONS: &[&str] = &[
     "--src-prefix=a/",
     "--dst-prefix=b/",
     "--full-index",
+    "--no-abbrev",
 ];
 const BASE_CANDIDATES: [&str; 4] = [
     "refs/remotes/origin/main",
@@ -134,7 +135,7 @@ impl Git {
         &self,
         job: GitJob,
     ) -> impl Future<Output = Result<GitOutput, String>> + Send + 'static {
-        let program = self.program.lock().ok().and_then(|program| program.clone());
+        let program = self.program();
         let home_dir = self.home_dir.clone();
         async move {
             let program = program.ok_or_else(|| "git not found".to_string())?;
@@ -147,11 +148,13 @@ impl Git {
                     hide_whitespace,
                     collapse_generated,
                     expanded,
+                    part,
                 } => {
                     let options = LoadOptions {
                         hide_whitespace,
                         collapse_generated,
                         expanded: &expanded,
+                        part,
                     };
                     cli.load_review(&repo, &target, &options).await
                 }
@@ -161,6 +164,26 @@ impl Git {
                 }
             }
         }
+    }
+
+    pub(crate) fn write(
+        &self,
+        dir: PathBuf,
+        write: GitWrite,
+        started: oneshot::Sender<()>,
+    ) -> impl Future<Output = Result<Arc<str>, WriteError>> + Send + 'static {
+        let program = self.program();
+        async move {
+            let program = program.ok_or_else(|| WriteError {
+                text: "git not found".into(),
+                output: "".into(),
+            })?;
+            Cli { program }.write(&dir, write, started).await
+        }
+    }
+
+    fn program(&self) -> Option<PathBuf> {
+        self.program.lock().ok().and_then(|program| program.clone())
     }
 }
 
@@ -192,7 +215,16 @@ pub(crate) fn short_name(path: &Path, home_dir: Option<&Path>) -> String {
     name.display().to_string()
 }
 
-fn argv(parts: &[&str]) -> Vec<OsString> {
+// a broken repository must fail, not show the changes of the one around it
+pub(crate) fn set_ceiling(command: &mut Command, cwd: &Path) {
+    if cwd.join(".git").exists()
+        && let Some(parent) = cwd.parent()
+    {
+        command.env("GIT_CEILING_DIRECTORIES", parent);
+    }
+}
+
+pub(crate) fn argv(parts: &[&str]) -> Vec<OsString> {
     parts.iter().map(OsString::from).collect()
 }
 
@@ -211,7 +243,7 @@ fn empty_tree() -> &'static str {
     "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 }
 
-fn failure(stderr: &[u8], status: ExitStatus) -> String {
+pub(crate) fn failure(stderr: &[u8], status: ExitStatus) -> String {
     let stderr = String::from_utf8_lossy(stderr);
     let line = stderr
         .lines()
@@ -230,12 +262,12 @@ fn failure(stderr: &[u8], status: ExitStatus) -> String {
 }
 
 #[cfg(unix)]
-fn bytes_path(bytes: &[u8]) -> PathBuf {
+pub(crate) fn bytes_path(bytes: &[u8]) -> PathBuf {
     PathBuf::from(OsStr::from_bytes(bytes))
 }
 
 #[cfg(not(unix))]
-fn bytes_path(bytes: &[u8]) -> PathBuf {
+pub(crate) fn bytes_path(bytes: &[u8]) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
 }
 
@@ -246,12 +278,12 @@ async fn read_limited(mut reader: impl AsyncRead + Unpin, limit: u64) -> Vec<u8>
     kept
 }
 
-async fn symlink_diff(repo: &Path, path: &Path) -> Option<FileDiff> {
+async fn symlink_diff(repo: &Path, path: &Path) -> Option<(FileDiff, PathBuf)> {
     let full = repo.join(path);
     let target = spawn_blocking(move || read_link(full)).await.ok()?.ok()?;
     let name = path.to_string_lossy();
-    let target = target.to_string_lossy();
-    Some(FileDiff {
+    let shown = target.to_string_lossy();
+    let file = FileDiff {
         old_path: name.as_ref().into(),
         new_path: name.as_ref().into(),
         status: FileStatus::Added,
@@ -261,34 +293,37 @@ async fn symlink_diff(repo: &Path, path: &Path) -> Option<FileDiff> {
         added: 1,
         removed: 0,
         patch: format!(
-            "diff --git a/{name} b/{name}\nnew file mode 120000\n--- /dev/null\n+++ b/{name}\n@@ -0,0 +1 @@\n+{target}\n\\ No newline at end of file\n"
+            "diff --git a/{name} b/{name}\nnew file mode 120000\n--- /dev/null\n+++ b/{name}\n@@ -0,0 +1 @@\n+{shown}\n\\ No newline at end of file\n"
         )
         .into(),
         generated: false,
         full_context: true,
         blob: Arc::default(),
-    })
+    };
+    Some((file, target))
 }
 
-struct Cli {
-    program: PathBuf,
+pub(crate) struct Cli {
+    pub(crate) program: PathBuf,
 }
 
 struct LoadOptions<'a> {
     hide_whitespace: bool,
     collapse_generated: bool,
     expanded: &'a [Arc<str>],
+    part: Part,
 }
 
-struct Status {
+pub(crate) struct Status {
     oid: Option<String>,
     head: Option<String>,
     dirty: bool,
     untracked: Vec<PathBuf>,
+    pub(crate) staging: Staging,
 }
 
 impl Cli {
-    async fn run(
+    pub(crate) async fn run(
         &self,
         cwd: &Path,
         args: Vec<OsString>,
@@ -304,18 +339,29 @@ impl Cli {
         ok_codes: &[i32],
         input: Option<&[u8]>,
     ) -> Result<Vec<u8>, String> {
-        let started = Instant::now();
+        self.run_command(self.command(cwd), cwd, args, ok_codes, input)
+            .await
+    }
+
+    pub(crate) fn command(&self, cwd: &Path) -> Command {
         let mut command = git_command(&self.program);
         command
             .current_dir(cwd)
-            .args(["-c", "core.fsmonitor=false"])
-            .args(&args);
-        // a broken repository must fail, not show the changes of the one around it
-        if cwd.join(".git").exists()
-            && let Some(parent) = cwd.parent()
-        {
-            command.env("GIT_CEILING_DIRECTORIES", parent);
-        }
+            .args(["-c", "core.fsmonitor=false"]);
+        set_ceiling(&mut command, cwd);
+        command
+    }
+
+    pub(crate) async fn run_command(
+        &self,
+        mut command: Command,
+        cwd: &Path,
+        args: Vec<OsString>,
+        ok_codes: &[i32],
+        input: Option<&[u8]>,
+    ) -> Result<Vec<u8>, String> {
+        let started = Instant::now();
+        command.args(&args);
         if input.is_some() {
             command.stdin(Stdio::piped());
         }
@@ -382,7 +428,7 @@ impl Cli {
         })))
     }
 
-    async fn status(&self, cwd: &Path) -> Result<Status, String> {
+    pub(crate) async fn status(&self, cwd: &Path) -> Result<Status, String> {
         let stdout = self
             .run(
                 cwd,
@@ -392,6 +438,7 @@ impl Cli {
                     "-z",
                     "--untracked-files=all",
                     "--branch",
+                    "--find-renames=50%",
                 ]),
                 &[],
             )
@@ -402,6 +449,7 @@ impl Cli {
             head: None,
             dirty: false,
             untracked: Vec::new(),
+            staging: read_status(&stdout),
         };
         let mut records = stdout.split(|&byte| byte == 0).filter(|r| !r.is_empty());
         while let Some(record) = records.next() {
@@ -506,13 +554,18 @@ impl Cli {
         target: &Target,
         options: &LoadOptions<'_>,
     ) -> Result<GitOutput, String> {
+        let mut staging = None;
         let (mut files, commits) = match target {
-            Target::WorkingTree => self.working_tree(repo, options).await?,
+            Target::WorkingTree => {
+                let (files, commits, found) = self.working_tree(repo, options).await?;
+                staging = Some(Arc::new(found));
+                (files, Some(commits))
+            }
             Target::Branch { base, head } => {
                 let symmetric = format!("{base}...{head}");
                 let range = format!("{base}..{head}");
                 let (files, commits) = tokio::join!(
-                    self.tracked_diff(repo, vec![&symmetric], Some(head), options),
+                    self.tracked_diff(repo, &[], vec![&symmetric], Some(head), options),
                     self.log(repo, &range),
                 );
                 (files?, Some(commits?))
@@ -526,6 +579,7 @@ impl Cli {
         Ok(GitOutput::Review {
             files: files.into_iter().map(Arc::new).collect(),
             commits: commits.map(Into::into),
+            staging,
         })
     }
 
@@ -533,9 +587,20 @@ impl Cli {
         &self,
         repo: &Path,
         options: &LoadOptions<'_>,
-    ) -> Result<(Vec<FileDiff>, Option<Vec<Commit>>), String> {
+    ) -> Result<(Vec<FileDiff>, Vec<Commit>, Staging), String> {
         let status = self.status(repo).await?;
-        if status.untracked.len() > UNTRACKED_LIMIT {
+        let mut staging = status.staging;
+        // a conflicted index has no two halves to compare
+        let part = if staging.conflicts {
+            Part::All
+        } else {
+            options.part
+        };
+        let mut paths = status.untracked;
+        if part == Part::Staged {
+            paths.clear();
+        }
+        if paths.len() > UNTRACKED_LIMIT {
             return Err(format!(
                 "More than {UNTRACKED_LIMIT} untracked files. Add them to .gitignore or stage them, then retry."
             ));
@@ -543,20 +608,29 @@ impl Cli {
 
         let oid = status.oid;
         let base = oid.as_deref().unwrap_or(empty_tree());
-        let (tracked, untracked, commits) = tokio::join!(
-            self.tracked_diff(repo, vec![base], None, options),
-            self.untracked_diffs(repo, status.untracked, options.hide_whitespace),
+        let (flags, revisions): (&[&str], Vec<&str>) = match part {
+            Part::All => (&[], vec![base]),
+            Part::Staged => (&["--cached"], Vec::new()),
+            Part::Unstaged => (&[], Vec::new()),
+        };
+        let (tracked, untracked, commits, unfinished, push) = tokio::join!(
+            self.tracked_diff(repo, flags, revisions, None, options),
+            self.untracked_diffs(repo, paths, options.hide_whitespace),
             async {
                 match &oid {
                     Some(oid) => self.log(repo, oid).await,
                     None => Ok(Vec::new()),
                 }
             },
+            self.unfinished(repo),
+            self.push_to(repo, &staging),
         );
 
         let mut files = tracked?;
         files.extend(untracked?);
-        Ok((files, Some(commits?)))
+        staging.unfinished = unfinished?;
+        staging.push = push;
+        Ok((files, commits?, staging))
     }
 
     async fn commit_diff(
@@ -584,19 +658,22 @@ impl Cli {
             "" => empty_tree(),
             parent => parent,
         };
-        self.tracked_diff(repo, vec![parent, newest], Some(newest), options)
+        self.tracked_diff(repo, &[], vec![parent, newest], Some(newest), options)
             .await
     }
 
     async fn tracked_diff(
         &self,
         repo: &Path,
+        flags: &[&str],
         revisions: Vec<&str>,
         source: Option<&str>,
         options: &LoadOptions<'_>,
     ) -> Result<Vec<FileDiff>, String> {
-        let tail: Vec<&str> = ["--end-of-options"]
-            .into_iter()
+        let tail: Vec<&str> = flags
+            .iter()
+            .copied()
+            .chain(["--end-of-options"])
             .chain(revisions)
             .chain(["--"])
             .collect();
@@ -628,9 +705,15 @@ impl Cli {
             } else {
                 None
             };
-            file.full_context = whole.is_some();
-            if let Some(whole) = whole {
-                file.patch = whole.patch;
+            // patch and blob must come from one read: the file can change between the two
+            match whole {
+                Some(whole) => {
+                    *file = FileDiff {
+                        generated: file.generated,
+                        ..whole
+                    }
+                }
+                None => file.full_context = false,
             }
         }
         Ok(files)
@@ -686,7 +769,16 @@ impl Cli {
             let repo = repo.to_path_buf();
             tasks.spawn(async move {
                 let _permit = permits.acquire().await;
-                if let Some(file) = symlink_diff(&repo, &path).await {
+                if let Some((mut file, target)) = symlink_diff(&repo, &path).await {
+                    let blob = cli
+                        .run_with_input(
+                            &repo,
+                            argv(&["hash-object", "--stdin"]),
+                            &[],
+                            Some(target.as_os_str().as_encoded_bytes()),
+                        )
+                        .await?;
+                    file.blob = String::from_utf8_lossy(&blob).trim_end().into();
                     return Ok(vec![file]);
                 }
                 let mut args = diff_args(
@@ -811,6 +903,7 @@ struct Raw<'a> {
     new_path: &'a str,
     old_mode: u32,
     new_mode: u32,
+    old_blob: &'a str,
 }
 
 fn unexpected() -> String {
@@ -826,13 +919,13 @@ fn tree_rev(target: &Target) -> &str {
     }
 }
 
-fn blob(segment: &str) -> &str {
+fn blob(segment: &str) -> Option<&str> {
     let header = segment.split("\n@@").next().unwrap_or(segment);
     header
         .lines()
         .find_map(|line| line.strip_prefix("index "))
         .and_then(|line| line.split_once(".."))
-        .map_or("", |(_, rest)| rest.split(' ').next().unwrap_or(""))
+        .and_then(|(_, rest)| rest.split(' ').next())
 }
 
 fn parse_diff(stdout: &[u8]) -> Result<Vec<FileDiff>, String> {
@@ -849,8 +942,11 @@ fn parse_diff(stdout: &[u8]) -> Result<Vec<FileDiff>, String> {
         let new_mode = fields
             .next()
             .and_then(|mode| u32::from_str_radix(mode, 8).ok());
-        let status = fields.nth(2).and_then(|status| status.chars().next());
-        let (Some(old_mode), Some(new_mode), Some(status)) = (old_mode, new_mode, status) else {
+        let old_blob = fields.next();
+        let status = fields.nth(1).and_then(|status| status.chars().next());
+        let (Some(old_mode), Some(new_mode), Some(old_blob), Some(status)) =
+            (old_mode, new_mode, old_blob, status)
+        else {
             return Err(unexpected());
         };
 
@@ -865,6 +961,7 @@ fn parse_diff(stdout: &[u8]) -> Result<Vec<FileDiff>, String> {
             new_path,
             old_mode,
             new_mode,
+            old_blob,
         });
         rest = after;
     }
@@ -917,7 +1014,8 @@ fn parse_diff(stdout: &[u8]) -> Result<Vec<FileDiff>, String> {
             patch: text.into(),
             generated: false,
             full_context: true,
-            blob: blob(last).into(),
+            // a mode change or a pure rename has no `index` line
+            blob: blob(last).unwrap_or(raw.old_blob).into(),
         });
     }
 

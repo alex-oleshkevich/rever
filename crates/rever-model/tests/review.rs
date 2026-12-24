@@ -6,8 +6,9 @@ use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
 use rever_model::{
     Branch, Commit, Effect, FileDiff, FileKind, FileStatus, GitCheck, GitJob, GitOutput, JobId,
-    Listing, Load, Msg, Project, ProjectId, ProjectLoad, Repo, Review, ReviewId, SavedReview,
-    Source, State, Stored, Target, UiMsg, default_target, target_choices, tree_order, update,
+    Listing, Load, Msg, Part, Project, ProjectId, ProjectLoad, Repo, Review, ReviewId,
+    SavedMessage, SavedReview, Source, State, Stored, Target, UiMsg, Work, default_target,
+    target_choices, tree_order, update,
 };
 
 fn sample_repo(dirty: bool, head: Option<&str>, base: Option<&str>) -> Repo {
@@ -92,6 +93,7 @@ fn review_loaded() -> State {
     let output = GitOutput::Review {
         files: file(),
         commits: Some(commits()),
+        staging: None,
     };
     update(&mut state, Msg::Git(JobId(3), Ok(output)));
     update(
@@ -131,6 +133,7 @@ fn open_project_starts_a_job() {
             source: Source::Local { path },
             name: "/r".into(),
             load: ProjectLoad::Loading { job_id: JobId(1) },
+            work: Work::Idle,
         }]
     );
     assert_eq!(state.active_project_id, Some(ProjectId(0)));
@@ -185,6 +188,10 @@ fn ready_project_opens_default_target() {
             open_file: None,
             drafts: Arc::default(),
             stored: Stored::Loading,
+            staging: Arc::default(),
+            part: Part::All,
+            load_id: JobId(3),
+            message: SavedMessage::default(),
         }
     );
     assert_eq!(
@@ -199,6 +206,7 @@ fn ready_project_opens_default_target() {
                     hide_whitespace: false,
                     collapse_generated: true,
                     expanded: [].into(),
+                    part: Part::All,
                 }
             ),
             Effect::LoadReviewState(ReviewId(2), Path::new("/r").into(), Target::WorkingTree)
@@ -225,6 +233,7 @@ fn review_result_fills_review() {
             Ok(GitOutput::Review {
                 files: Arc::clone(&files),
                 commits: Some(Arc::clone(&commits)),
+                staging: None,
             }),
         ),
     );
@@ -264,6 +273,7 @@ fn new_target_cancels_running_job() {
                     hide_whitespace: false,
                     collapse_generated: true,
                     expanded: [].into(),
+                    part: Part::All,
                 }
             ),
             Effect::LoadReviewState(ReviewId(4), Path::new("/r").into(), target),
@@ -302,6 +312,7 @@ fn late_result_is_dropped() {
             Ok(GitOutput::Review {
                 files: file(),
                 commits: Some(commits()),
+                staging: None,
             }),
         ),
     );
@@ -383,6 +394,7 @@ fn commit_target_keeps_history() {
                 hide_whitespace: false,
                 collapse_generated: true,
                 expanded: [].into(),
+                part: Part::All,
             }
         )]
     );
@@ -395,6 +407,7 @@ fn commit_target_keeps_history() {
             Ok(GitOutput::Review {
                 files: file(),
                 commits: None,
+                staging: None,
             }),
         ),
     );
@@ -439,6 +452,7 @@ fn range_target_keeps_history() {
                 hide_whitespace: false,
                 collapse_generated: true,
                 expanded: [].into(),
+                part: Part::All,
             }
         )]
     );
@@ -451,6 +465,7 @@ fn range_target_keeps_history() {
             Ok(GitOutput::Review {
                 files: file(),
                 commits: None,
+                staging: None,
             }),
         ),
     );
@@ -636,6 +651,7 @@ fn default_target_table() {
 // GIVEN a repository, dirty or clean, with its base and the current target
 // WHEN the picker lists the targets
 // THEN the list is the table's value, in order
+// Superseded 2026-12-23 (E25): uncommitted changes are always offered, because Push is there; the current target no longer counts
 #[test]
 fn target_choices_table() {
     let cases = [
@@ -645,7 +661,6 @@ fn target_choices_table() {
                 Some("refs/heads/feature"),
                 Some("refs/remotes/origin/main"),
             ),
-            Target::WorkingTree,
             vec![
                 Target::WorkingTree,
                 branch("refs/remotes/origin/main", "refs/heads/main"),
@@ -653,52 +668,20 @@ fn target_choices_table() {
             ],
         ),
         (
-            sample_repo(
-                false,
-                Some("refs/heads/feature"),
-                Some("refs/remotes/origin/main"),
-            ),
-            branch("refs/remotes/origin/main", "refs/heads/feature"),
-            vec![
-                branch("refs/remotes/origin/main", "refs/heads/main"),
-                branch("refs/remotes/origin/main", "refs/heads/feature"),
-            ],
-        ),
-        (
-            sample_repo(
-                false,
-                Some("refs/heads/feature"),
-                Some("refs/remotes/origin/main"),
-            ),
-            Target::WorkingTree,
-            vec![
-                Target::WorkingTree,
-                branch("refs/remotes/origin/main", "refs/heads/main"),
-                branch("refs/remotes/origin/main", "refs/heads/feature"),
-            ],
-        ),
-        (
-            sample_repo(true, Some("refs/heads/feature"), None),
-            Target::WorkingTree,
-            vec![Target::WorkingTree],
-        ),
-        (
             sample_repo(false, Some("refs/heads/feature"), Some("refs/heads/main")),
-            branch("refs/heads/main", "refs/heads/feature"),
-            vec![branch("refs/heads/main", "refs/heads/feature")],
-        ),
-        (
-            sample_repo(false, Some("refs/heads/feature"), Some("refs/heads/main")),
-            Target::WorkingTree,
             vec![
                 Target::WorkingTree,
                 branch("refs/heads/main", "refs/heads/feature"),
             ],
         ),
+        (
+            sample_repo(false, Some("refs/heads/feature"), None),
+            vec![Target::WorkingTree],
+        ),
     ];
 
-    for (repo, current, expected) in cases {
-        assert_eq!(target_choices(&repo, &current), expected);
+    for (repo, expected) in cases {
+        assert_eq!(target_choices(&repo), expected);
     }
 }
 
@@ -798,12 +781,14 @@ fn remembered_projects_start_not_opened() {
                 source: local("/a"),
                 name: "~/a".into(),
                 load: ProjectLoad::NotOpened,
+                work: Work::Idle,
             },
             Project {
                 project_id: ProjectId(1),
                 source: local("/b"),
                 name: "~/b".into(),
                 load: ProjectLoad::NotOpened,
+                work: Work::Idle,
             },
         ]
     );

@@ -22,8 +22,8 @@ use rever::{
     workspace::apply_settings,
 };
 use rever_core::{
-    Anchor, Draft, DraftId, FileDiff, FileKind, FileStatus, Highlights, LineRef, LineSide, Listing,
-    Load, ProjectId, Review, ReviewId, Settings, Stored, Target,
+    Anchor, Draft, DraftId, FileDiff, FileKind, FileStatus, Highlights, JobId, LineRef, LineSide,
+    Listing, Load, ProjectId, Review, ReviewId, Settings, Stored, Target,
 };
 use rever_testkit::{FILE_COUNT, FixtureFile};
 use rever_ui::Metrics;
@@ -338,6 +338,10 @@ async fn review_suite(cx: &mut TestAppContext) {
         open_file: None,
         drafts: Arc::default(),
         stored: Stored::Loaded,
+        staging: Arc::default(),
+        part: Default::default(),
+        load_id: JobId(0),
+        message: Default::default(),
     };
 
     let (handle, pane): (_, Entity<ReviewPane>) = cx
@@ -519,6 +523,10 @@ fn review_with(files: &Arc<[Arc<FileDiff>]>, viewed: Arc<BTreeMap<Arc<str>, Arc<
         open_file: None,
         drafts: Arc::default(),
         stored: Stored::Loaded,
+        staging: Arc::default(),
+        part: Default::default(),
+        load_id: JobId(0),
+        message: Default::default(),
     }
 }
 

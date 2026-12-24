@@ -1,6 +1,11 @@
 use std::{
-    collections::HashMap, ffi::OsString, fs, future::Future, path::PathBuf, sync::Arc,
-    time::Instant,
+    collections::HashMap,
+    ffi::OsString,
+    fs,
+    future::Future,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
 };
 
 use rever_model::{Effect, GitJob, GitOutput, JobId, Msg, State, Target, UiMsg, update};
@@ -8,12 +13,14 @@ use tokio::{
     select,
     sync::{mpsc, oneshot, watch},
     task::{AbortHandle, spawn_blocking},
+    time::timeout,
 };
 use tracing::{debug, info, warn};
 
 use crate::{editor, git::Git, keymap, settings, store};
 
 const RESULTS_CAPACITY: usize = 64;
+const WRITE_START_SECS: u64 = 3;
 
 pub(crate) struct Paths {
     pub(crate) settings_path: PathBuf,
@@ -22,6 +29,7 @@ pub(crate) struct Paths {
     pub(crate) project_settings_path: PathBuf,
     pub(crate) projects_path: PathBuf,
     pub(crate) reviews_dir: PathBuf,
+    pub(crate) state_dir: PathBuf,
     pub(crate) search_path: Option<OsString>,
     pub(crate) visual: Option<OsString>,
     pub(crate) editor: Option<OsString>,
@@ -65,6 +73,7 @@ async fn effects_task(
     results: mpsc::Sender<Msg>,
 ) {
     let mut jobs: HashMap<JobId, AbortHandle> = HashMap::new();
+    let mut writes = Vec::new();
     while let Some(effect) = effects.recv().await {
         let msg = match effect {
             Effect::Git(job_id, job) => {
@@ -79,6 +88,27 @@ async fn effects_task(
                 let handle = tokio::spawn(work);
                 jobs.insert(job_id, handle.abort_handle());
                 None
+            }
+            // never in `jobs`: neither a cancel nor quitting stops a write
+            Effect::Write(job_id, write) => {
+                let (started, start) = oneshot::channel();
+                let work = git.write(paths.state_dir.clone(), write, started);
+                let results = results.clone();
+                tokio::spawn(async move {
+                    let result = work.await;
+                    results.send(Msg::Written(job_id, result)).await.ok();
+                });
+                writes.push(start);
+                None
+            }
+            Effect::SaveMessage(repo, message) => {
+                let dir = paths.reviews_dir.clone();
+                blocking(move || {
+                    store::save_message(&dir, &repo, &message)
+                        .err()
+                        .map(Msg::ActionFailed)
+                })
+                .await
             }
             Effect::Cancel(job_id) => {
                 if let Some(handle) = jobs.remove(&job_id)
@@ -212,6 +242,15 @@ async fn effects_task(
     for handle in jobs.values() {
         handle.abort();
     }
+
+    // a sender is used once git runs, and dropped when a write ends without that
+    timeout(Duration::from_secs(WRITE_START_SECS), async {
+        for start in writes {
+            start.await.ok();
+        }
+    })
+    .await
+    .ok();
 }
 
 async fn blocking(work: impl FnOnce() -> Option<Msg> + Send + 'static) -> Option<Msg> {
@@ -235,7 +274,7 @@ async fn git_task(
             elapsed_ms,
             "repo opened"
         ),
-        Ok(GitOutput::Review { files, commits }) => info!(
+        Ok(GitOutput::Review { files, commits, .. }) => info!(
             job_id = job_id.0,
             target = ?target,
             files = files.len(),

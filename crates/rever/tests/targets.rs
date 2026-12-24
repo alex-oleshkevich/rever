@@ -101,6 +101,7 @@ fn project_sections_list_projects_then_actions() {
         },
         name: "~/r".into(),
         load: ProjectLoad::Ready(repo()),
+        work: Default::default(),
     }]
     .into();
     state.active_project_id = Some(ProjectId(0));
@@ -131,10 +132,7 @@ fn project_sections_list_projects_then_actions() {
 // AND no item has a detail
 #[test]
 fn target_items_mark_current() {
-    let items = target_items(
-        &target_choices(&repo(), &Target::WorkingTree),
-        &Target::WorkingTree,
-    );
+    let items = target_items(&target_choices(&repo()), &Target::WorkingTree);
 
     let labels: Vec<&str> = items.iter().map(|item| item.label.as_ref()).collect();
     assert_eq!(labels, ["Uncommitted changes", "main", "feature"]);
@@ -199,6 +197,7 @@ fn labels_drop_control_and_bidi_characters() {
         },
         name: format!("p{}q{}r", '\u{202A}', '\u{0}').into(),
         load: ProjectLoad::Ready(repo()),
+        work: Default::default(),
     }]
     .into();
     state.active_project_id = Some(ProjectId(0));
@@ -214,6 +213,7 @@ fn remembered(path: &str) -> Project {
         },
         name: format!("~{path}").into(),
         load: ProjectLoad::NotOpened,
+        work: Default::default(),
     }
 }
 

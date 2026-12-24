@@ -13,8 +13,8 @@ use rever::drafts::{Place, place_drafts};
 use rever::review_pane::{Cursor, PaneEvent, ReviewPane};
 use rever::workspace::ToggleDiffMode;
 use rever_core::{
-    Anchor, Draft, DraftId, DraftInput, FileDiff, FileKind, FileStatus, LineRef, LineSide, Listing,
-    Load, ProjectId, Review, ReviewId, Settings, Stored, Target, UiMsg,
+    Anchor, Draft, DraftId, DraftInput, FileDiff, FileKind, FileStatus, JobId, LineRef, LineSide,
+    Listing, Load, ProjectId, Review, ReviewId, Settings, Stored, Target, UiMsg,
 };
 use rever_ui::Metrics;
 
@@ -105,7 +105,7 @@ async fn new_window(cx: &mut TestAppContext) -> Harness {
             let note = match event {
                 PaneEvent::Say(text) => Note::Said(text),
                 PaneEvent::Discarded(label, message) => Note::Discarded(label, message.clone()),
-                PaneEvent::Active(_) => return,
+                PaneEvent::Active(_) | PaneEvent::Change(_) => return,
             };
             notes.borrow_mut().push(note)
         })
@@ -530,6 +530,10 @@ fn review(id: u64, files: Vec<FileDiff>) -> Review {
         open_file: None,
         drafts: Arc::default(),
         stored: Stored::Loaded,
+        staging: Arc::default(),
+        part: Default::default(),
+        load_id: JobId(0),
+        message: Default::default(),
     }
 }
 

@@ -104,6 +104,7 @@ fn review_loaded() -> State {
     let output = GitOutput::Review {
         files: file(),
         commits: Some(commits()),
+        staging: None,
     };
     update(&mut state, Msg::Git(JobId(3), Ok(output)));
     state
@@ -282,6 +283,7 @@ fn a_mark_is_kept_when_the_blob_changes_on_reload() {
             Ok(GitOutput::Review {
                 files: file_with("b2"),
                 commits: Some(commits()),
+                staging: None,
             }),
         ),
     );

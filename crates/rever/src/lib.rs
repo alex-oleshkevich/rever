@@ -1,6 +1,7 @@
 pub mod changes;
 pub mod commands;
 pub mod comment_view;
+pub mod commit_box;
 pub mod drafts;
 pub mod explorer;
 pub mod file_view;

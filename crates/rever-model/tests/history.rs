@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rever_model::{
-    Branch, Commit, Effect, FileDiff, FileKind, FileStatus, GitJob, GitOutput, JobId, Msg,
+    Branch, Commit, Effect, FileDiff, FileKind, FileStatus, GitJob, GitOutput, JobId, Msg, Part,
     ProjectId, Repo, Review, ReviewId, SavedReview, Source, State, Target, UiMsg, commit_span,
     update,
 };
@@ -103,6 +103,7 @@ fn load_at(job_id: JobId, target: Target) -> Effect {
             hide_whitespace: false,
             collapse_generated: true,
             expanded: [].into(),
+            part: Part::All,
         },
     )
 }
@@ -132,6 +133,7 @@ fn review_loaded() -> State {
     let output = GitOutput::Review {
         files: file(),
         commits: Some(commits()),
+        staging: None,
     };
     update(&mut state, Msg::Git(JobId(3), Ok(output)));
     update(
@@ -155,6 +157,7 @@ fn branch_ready() -> State {
             Ok(GitOutput::Review {
                 files: file(),
                 commits: Some(history_commits()),
+                staging: None,
             }),
         ),
     );
@@ -182,6 +185,7 @@ fn answered(state: &mut State, job_id: JobId) {
             Ok(GitOutput::Review {
                 files: file(),
                 commits: Some(history_commits()),
+                staging: None,
             }),
         ),
     );
@@ -231,6 +235,7 @@ fn commit_span_is_the_rows_of_the_checked_commits() {
                 Ok(GitOutput::Review {
                     files: file(),
                     commits: Some(history_commits()),
+                    staging: None,
                 }),
             ),
         );
@@ -475,6 +480,7 @@ fn a_commit_of_the_working_tree_keeps_the_working_tree_history() {
             Ok(GitOutput::Review {
                 files: file(),
                 commits: Some(commits()),
+                staging: None,
             }),
         ),
     );

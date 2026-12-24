@@ -24,8 +24,9 @@ use rever::workspace::{
     MarkViewedAndNext, SwitchProject, SwitchReview, Workspace, apply_settings, bind_keys,
 };
 use rever_core::{
-    Commit, Core, CoreConfig, FileDiff, FileKind, FileLoad, FileStatus, Listing, Load, OpenFile,
-    ProjectId, ProjectLoad, Review, ReviewId, Settings, Source, State, Stored, Target, UiMsg,
+    Commit, Core, CoreConfig, FileDiff, FileKind, FileLoad, FileStatus, JobId, Listing, Load,
+    OpenFile, ProjectId, ProjectLoad, Review, ReviewId, Settings, Source, State, Stored, Target,
+    UiMsg,
 };
 use rever_testkit::sidebar_repo;
 use rever_ui::Metrics;
@@ -623,6 +624,10 @@ fn empty_review(listing: Listing, open_file: Option<OpenFile>) -> Review {
         open_file,
         drafts: Arc::default(),
         stored: Stored::Loaded,
+        staging: Arc::default(),
+        part: Default::default(),
+        load_id: JobId(0),
+        message: Default::default(),
     }
 }
 

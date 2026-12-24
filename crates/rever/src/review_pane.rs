@@ -31,8 +31,8 @@ use gpui_kit::{
     px,
 };
 use rever_core::{
-    Anchor, DiffView, Draft, DraftId, DraftInput, FileDiff, Highlights, Review, ReviewId, Settings,
-    Stored, UiMsg, is_viewed, starts_collapsed,
+    Anchor, Change, DiffView, Draft, DraftId, DraftInput, FileDiff, Files, Highlights, JobId, Load,
+    Part, Review, ReviewId, Settings, Stored, Target, UiMsg, is_viewed, starts_collapsed,
 };
 use rever_ui::{
     MENU_ROW_HEIGHT, Palette, disabled_option_row, hint, icon_button, key_text, kit_rem, menu,
@@ -50,7 +50,7 @@ use crate::{
     nav::{NavLine, is_stop, nav_lines},
     syntax::highlighter,
     targets::{display_text, text_tooltip},
-    workspace::{MarkViewedAndNext, ToggleDiffMode, ToggleWhitespace},
+    workspace::{MarkViewedAndNext, StageFile, ToggleDiffMode, ToggleWhitespace},
 };
 
 pub const SPLIT_MIN_WIDTH: f32 = 760.;
@@ -61,6 +61,7 @@ const TOOLBAR_LEFT: f32 = 1.75;
 const LINE_WIDTH: f32 = 1.;
 // gpui's own limit for a press that became a drag
 const DRAG_THRESHOLD: f64 = 2.;
+const SCROLLBAR_WIDTH: f32 = 16.;
 const OUTSIDE_WINDOW: f32 = -1.;
 const CURSOR_BAR_WIDTH: f32 = 2.;
 const HEADER_BAR_GAP: f32 = 3.;
@@ -131,8 +132,16 @@ pub struct ReviewPane {
     top: Option<Top>,
     drawn: Rc<Drawn>,
     check: Option<Check>,
+    // set by every move rever makes, and held until the user scrolls, clicks or types: a list
+    // that clamps after a move draws one more header a frame later
     jumped: bool,
-    jump_to: Option<SharedString>,
+    pending: Option<Pending>,
+    part: Part,
+    working_tree: bool,
+    load_id: JobId,
+    loaded: bool,
+    parsing: bool,
+    shown: Option<JobId>,
     cursor: Option<Cursor>,
     nav: HashMap<SharedString, Arc<[NavLine]>>,
     paths: HashMap<SharedString, usize>,
@@ -147,9 +156,15 @@ pub struct ReviewPane {
     stored: Stored,
     _parse: Option<Task<()>>,
     _diff_subscriptions: Vec<Subscription>,
+    _keys: Subscription,
     highlights: Arc<Highlights>,
     palette: Palette,
     _palette: Subscription,
+}
+
+struct Pending {
+    part: Part,
+    path: SharedString,
 }
 
 struct Press {
@@ -182,6 +197,7 @@ struct Drawn {
     header_bottom: Cell<Pixels>,
     // `header_bottom` as the last frame left it, for a press to read
     top_header_bottom: Cell<Pixels>,
+    right: Cell<Pixels>,
     bar: Cell<Option<Bounds<Pixels>>>,
     bar_in_view: Cell<bool>,
 }
@@ -197,6 +213,7 @@ pub enum PaneEvent {
     Active(Option<SharedString>),
     Say(&'static str),
     Discarded(&'static str, UiMsg),
+    Change(Change),
 }
 
 impl EventEmitter<UiMsg> for ReviewPane {}
@@ -224,6 +241,11 @@ impl ReviewPane {
                     .update(cx, |diff, cx| diff.set_syntax_highlighter(highlight, cx));
             }
         });
+        // before dispatch: the key's own action may set `jumped` again
+        let keys = cx.weak_entity();
+        let _keys = cx.intercept_keystrokes(move |_, _, cx| {
+            keys.update(cx, |pane, _| pane.jumped = false).ok();
+        });
         let mut pane = Self {
             diff,
             review_id: None,
@@ -247,7 +269,13 @@ impl ReviewPane {
             drawn: Rc::default(),
             check: None,
             jumped: false,
-            jump_to: None,
+            pending: None,
+            part: Part::All,
+            working_tree: false,
+            load_id: JobId(0),
+            loaded: false,
+            parsing: false,
+            shown: None,
             cursor: None,
             nav: HashMap::new(),
             paths: HashMap::new(),
@@ -262,6 +290,7 @@ impl ReviewPane {
             stored: Stored::Loading,
             _parse: None,
             _diff_subscriptions: Vec::new(),
+            _keys,
             highlights: Arc::default(),
             palette: *cx.global::<Palette>(),
             _palette,
@@ -304,6 +333,10 @@ impl ReviewPane {
         // before the early return: the state file's answer arrives without new files
         let stored_changed = self.stored != review.stored;
         self.stored = review.stored;
+        self.part = review.part;
+        self.working_tree = review.target == Target::WorkingTree;
+        self.load_id = review.load_id;
+        self.loaded = review.load == Load::Ready;
 
         if !new_files {
             if stored_changed {
@@ -316,10 +349,11 @@ impl ReviewPane {
                     self.collapse_viewed(&old_viewed, hide_turned_on, collapse_generated, cx);
                 }
             }
+            self.settle(cx);
             return;
         }
 
-        let fresh = new_review || !self.ready;
+        let fresh = new_review || !self.ready || self.files.is_empty();
         // its anchor belongs to the review that is going away
         if new_review && let Some(message) = self.take_comment(cx) {
             cx.emit(message);
@@ -345,7 +379,8 @@ impl ReviewPane {
         }
         if new_review {
             self.cursor = None;
-            self.jump_to = None;
+            self.pending = None;
+            self.shown = None;
             self.highlights = Arc::default();
             self.new_diff(Vec::new(), Vec::new(), window, cx);
         } else {
@@ -356,6 +391,7 @@ impl ReviewPane {
 
         let files = review.files.clone();
         let review_id = review.review_id;
+        self.parsing = true;
         self._parse = Some(cx.spawn_in(window, async move |this, cx| {
             let (parsed, parse_ms) = cx
                 .background_spawn({
@@ -371,13 +407,12 @@ impl ReviewPane {
                 if fresh {
                     pane.install(&files, parsed, collapse_generated, window, cx);
                 } else {
-                    pane.replace(parsed, window, cx);
+                    pane.replace(parsed, collapse_generated, window, cx);
                     pane.collapse_viewed(&old_viewed, false, collapse_generated, cx);
                 }
                 pane.ready = true;
-                if let Some(path) = pane.jump_to.take() {
-                    pane.jump(&path, cx);
-                }
+                pane.parsing = false;
+                pane.settle(cx);
                 cx.notify();
                 info!(
                     review_id = review_id.0,
@@ -389,6 +424,27 @@ impl ReviewPane {
             })
             .ok();
         }));
+    }
+
+    pub fn shown(&self) -> Option<JobId> {
+        self.shown
+    }
+
+    pub fn jump_when(&mut self, part: Part, path: SharedString, _: &mut Context<Self>) {
+        self.pending = Some(Pending { part, path });
+    }
+
+    // an equal reload never reaches `replace`, so both ends of `show` come here
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        if self.parsing {
+            return;
+        }
+        self.shown = Some(self.load_id);
+        if self.loaded
+            && let Some(pending) = self.pending.take_if(|pending| pending.part == self.part)
+        {
+            self.jump(&pending.path, cx);
+        }
     }
 
     pub fn ask_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
@@ -418,16 +474,28 @@ impl ReviewPane {
 
     pub fn jump(&mut self, path: &str, cx: &mut Context<Self>) {
         if !self.ready {
-            self.jump_to = Some(SharedString::from(path.to_string()));
+            let path = SharedString::from(path.to_string());
+            self.pending = Some(Pending {
+                part: self.part,
+                path,
+            });
             return;
         }
-        let (Some(review_id), Some(file)) = (
-            self.review_id,
-            self.files
-                .iter()
-                .find(|file| file.new_path.as_ref() == path)
-                .cloned(),
-        ) else {
+        self.pending = None;
+        let Some(review_id) = self.review_id else {
+            return;
+        };
+        let Some(file) = self
+            .files
+            .iter()
+            .find(|file| file.new_path.as_ref() == path)
+            .cloned()
+        else {
+            cx.emit(PaneEvent::Say(if self.hide_whitespace {
+                "Show whitespace changes to see this file"
+            } else {
+                "This file has no changes"
+            }));
             return;
         };
 
@@ -462,6 +530,7 @@ impl ReviewPane {
 
     // the cursor's file is the active one until a scroll brings another header to the top
     fn set_cursor(&mut self, position: DiffLinePosition, cx: &mut Context<Self>) {
+        self.pending = None;
         let path = position.path().clone();
         self.cursor = Some(Cursor::Line(position));
         self.activate(path, cx);
@@ -484,15 +553,7 @@ impl ReviewPane {
         let Some(review_id) = self.review_id else {
             return;
         };
-        let Some(target) = highlighted
-            .map(|path| SharedString::from(path.to_string()))
-            .or_else(|| self.active.clone())
-            .or_else(|| {
-                self.files
-                    .first()
-                    .map(|file| SharedString::from(file.new_path.to_string()))
-            })
-        else {
+        let Some(target) = self.target(highlighted) else {
             return;
         };
         let Some(at) = self
@@ -518,6 +579,17 @@ impl ReviewPane {
         if let Some(next) = next {
             self.jump(&next, cx);
         }
+    }
+
+    pub(crate) fn target(&self, highlighted: Option<Arc<str>>) -> Option<SharedString> {
+        highlighted
+            .map(|path| SharedString::from(path.to_string()))
+            .or_else(|| self.active.clone())
+            .or_else(|| {
+                self.files
+                    .first()
+                    .map(|file| SharedString::from(file.new_path.to_string()))
+            })
     }
 
     pub fn cursor(&self) -> Option<&Cursor> {
@@ -1060,9 +1132,10 @@ impl ReviewPane {
     }
 
     fn press(&mut self, at: Point<Pixels>) {
-        // the pinned header leaves the line under it hovered
+        // the pinned header and the scrollbar leave the line under them hovered
         let on_header = at.y < self.drawn.top_header_bottom.get();
-        let line = self.pointed.clone().filter(|_| !on_header);
+        let on_scrollbar = at.x >= self.drawn.right.get() - px(SCROLLBAR_WIDTH);
+        let line = self.pointed.clone().filter(|_| !on_header && !on_scrollbar);
         self.pressing = line.map(|line| Press {
             at,
             from: line.clone(),
@@ -1529,7 +1602,7 @@ impl ReviewPane {
         let moved = self.top.as_ref().is_none_or(|old| old.path != top.path);
         let path = top.path.clone();
         self.top = Some(top);
-        if std::mem::take(&mut self.jumped) || !moved {
+        if self.jumped || !moved {
             return;
         }
         self.active = Some(path.clone());
@@ -1600,7 +1673,10 @@ impl ReviewPane {
                                 .update(cx, |diff, cx| diff.scroll_to_file(&top.path, cx));
                         }
                     }
-                    DiffEvent::Scrolled => pane.check = None,
+                    DiffEvent::Scrolled => {
+                        pane.check = None;
+                        pane.jumped = false;
+                    }
                     DiffEvent::SelectionEnded(range) => {
                         let position = DiffLinePosition::new(
                             range.path().clone(),
@@ -1654,44 +1730,80 @@ impl ReviewPane {
         }
     }
 
-    fn replace(&mut self, parsed: Vec<DiffFile>, window: &mut Window, cx: &mut Context<Self>) {
+    fn replace(
+        &mut self,
+        parsed: Vec<DiffFile>,
+        collapse_generated: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let top = self.top.clone();
         let anchor = top
             .as_ref()
             .filter(|top| top.pinned)
             .and_then(|top| self.top_line(Some(&top.path), cx));
         let old = self.diff.read(cx);
-        let collapsed = old
+        let mut order = old
             .files()
             .iter()
-            .map(|file| file.path())
-            .filter(|path| old.is_file_collapsed(path))
-            .cloned()
+            .map(|file| file.path().clone())
+            .collect::<Vec<_>>();
+        order.dedup();
+        let before = order.iter().collect::<BTreeSet<_>>();
+        // a file that comes back with a view switch collapses as on the first load
+        let collapsed = self
+            .files
+            .iter()
+            .map(|file| (SharedString::from(file.new_path.to_string()), file))
+            .filter(|(path, file)| {
+                if before.contains(path) {
+                    old.is_file_collapsed(path)
+                } else {
+                    starts_collapsed(file, collapse_generated)
+                        || self.viewed.contains(&file.new_path)
+                }
+            })
+            .map(|(path, _)| path)
             .collect();
         // gpui drops the old diff only after this update, so both would be in memory
         self.diff.update(cx, |diff, cx| diff.set_files([], cx));
         self.new_diff(parsed, collapsed, window, cx);
-        self.keep_cursor(cx);
-        if let Some(active) = &self.active
-            && !self.paths.contains_key(active)
-            && let Some(path) = self.cursor.as_ref().map(Cursor::path).cloned()
+        let gone = self.cursor.as_ref().map(Cursor::path);
+        if let Some(gone) = gone.filter(|&path| !self.paths.contains_key(path)).cloned()
+            && let Some(next) = self.successor(&order, &gone)
         {
-            self.activate(path, cx);
+            self.cursor = Some(self.file_cursor(&next, cx));
+        }
+        self.keep_cursor(cx);
+        if let Some(active) = self.active.clone()
+            && !self.paths.contains_key(&active)
+            && let Some(next) = self.successor(&order, &active)
+        {
+            self.activate(next, cx);
         }
 
-        let Some(Top { path, .. }) = top else {
+        let Some(path) = top.and_then(|top| self.successor(&order, &top.path)) else {
             return;
         };
-        self.jumped |= self
-            .files
-            .iter()
-            .any(|file| file.new_path.as_ref() == path.as_ref());
+        self.jumped = true;
         self.diff.update(cx, |diff, cx| {
             match anchor.filter(|anchor| diff.has_line(anchor)) {
                 Some(anchor) => diff.scroll_to_line(anchor, cx),
                 None => diff.scroll_to_file(&path, cx),
             }
         });
+    }
+
+    fn successor(&self, order: &[SharedString], path: &SharedString) -> Option<SharedString> {
+        if self.paths.contains_key(path) {
+            return Some(path.clone());
+        }
+        let at = order.iter().position(|old| old == path)?;
+        order[at + 1..]
+            .iter()
+            .chain(order[..at].iter().rev())
+            .find(|&old| self.paths.contains_key(old))
+            .cloned()
     }
 
     // a reload needs a new state too: once painted, `scroll_to_line` lands a pinned header lower
@@ -1930,7 +2042,6 @@ impl Render for ReviewPane {
         let width = self.width.clone();
         let drawn = self.drawn.clone();
         let recorded = self.top.clone();
-        let jumped = self.jumped;
         let check = self.check.map(|step| (step, self.cursor.clone()));
         let visible_rows = self.visible_rows.clone();
         let measure = canvas(
@@ -1946,20 +2057,20 @@ impl Render for ReviewPane {
                 // prepainted after the diff, so `drawn` holds this frame's header and bar
                 let header_bottom = drawn.header_bottom.take();
                 drawn.top_header_bottom.set(header_bottom);
+                drawn.right.set(bounds.right());
                 let in_view = drawn.bar.take().is_some_and(|bar| {
                     bar.top() >= header_bottom - px(EDGE_SLACK)
                         && bar.bottom() <= bounds.bottom() + px(EDGE_SLACK)
                 });
                 drawn.bar_in_view.set(in_view);
                 if let Some(top) = drawn.top.take()
-                    && (jumped || recorded.as_ref() != Some(&top))
+                    && recorded.as_ref() != Some(&top)
                 {
                     let pane = pane.clone();
                     window.defer(cx, move |_, cx| {
                         pane.update(cx, |pane, cx| pane.read_top(top, cx)).ok();
                     });
                 }
-                // after `read_top`, which would use up the `jumped` that a new scroll sets
                 if let Some((step, cursor)) = check {
                     let pane = pane.clone();
                     window.defer(cx, move |_, cx| {
@@ -2010,6 +2121,7 @@ impl Render for ReviewPane {
                 press_pane
                     .update(cx, |pane, _| {
                         pane.check = None;
+                        pane.jumped = false;
                         if right {
                             pane.hovered = None;
                         }
@@ -2417,12 +2529,34 @@ fn header(
                     .ok();
             });
 
-            menu(popup)
-                .item(comment)
-                .item(mark)
-                .separator()
-                .item(open)
-                .item(copy)
+            let part = pane
+                .read_with(cx, |pane, _| pane.working_tree.then_some(pane.part))
+                .ok()
+                .flatten();
+            let stage = part.map(|part| {
+                let files = Files::One(Arc::from(&*file_path));
+                let (label, change) = if part == Part::Staged {
+                    ("Unstage file", Change::Unstage(files))
+                } else {
+                    ("Stage file", Change::Stage(files))
+                };
+                let stage_pane = pane.clone();
+                PopupMenuItem::element(move |_, cx| {
+                    option_row(label, key_text(&StageFile, cx), cx).h(px(MENU_ROW_HEIGHT))
+                })
+                .accessibility_label(label)
+                .on_click(move |_, _, cx| {
+                    stage_pane
+                        .update(cx, |_, cx| cx.emit(PaneEvent::Change(change.clone())))
+                        .ok();
+                })
+            });
+
+            let mut popup = menu(popup).item(comment).item(mark);
+            if let Some(stage) = stage {
+                popup = popup.item(stage);
+            }
+            popup.separator().item(open).item(copy)
         });
 
     // the UI font's rem, for the context menu built in here

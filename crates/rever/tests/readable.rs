@@ -19,8 +19,9 @@ use rever::review_pane::ReviewPane;
 use rever::targets::active_review;
 use rever::workspace::{Workspace, apply_settings, bind_keys};
 use rever_core::{
-    Anchor, Core, CoreConfig, Draft, DraftId, DraftInput, FileDiff, FileKind, FileStatus, LineRef,
-    LineSide, Listing, Load, ProjectId, Review, ReviewId, Settings, Source, Stored, Target, UiMsg,
+    Anchor, Core, CoreConfig, Draft, DraftId, DraftInput, FileDiff, FileKind, FileStatus, JobId,
+    LineRef, LineSide, Listing, Load, ProjectId, Review, ReviewId, Settings, Source, Stored,
+    Target, UiMsg,
 };
 use rever_ui::Metrics;
 use tempfile::TempDir;
@@ -300,6 +301,10 @@ fn review(id: u64, files: Vec<FileDiff>) -> Review {
         open_file: None,
         drafts: Arc::default(),
         stored: Stored::Loaded,
+        staging: Arc::default(),
+        part: Default::default(),
+        load_id: JobId(0),
+        message: Default::default(),
     }
 }
 

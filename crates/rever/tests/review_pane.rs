@@ -20,8 +20,8 @@ use gpui_kit::{
 use rever::review_pane::{Cursor, PaneEvent, ReviewPane, shown_mode};
 use rever::workspace::apply_settings;
 use rever_core::{
-    DiffView, FileDiff, FileKind, FileStatus, Highlights, Listing, Load, ProjectId, Review,
-    ReviewId, Settings, Stored, Target, Theme, UiMsg,
+    DiffView, FileDiff, FileKind, FileStatus, Highlights, JobId, Listing, Load, Part, ProjectId,
+    Review, ReviewId, Settings, Stored, Target, Theme, UiMsg,
 };
 use rever_ui::Metrics;
 use tracing::Level;
@@ -433,6 +433,10 @@ fn review(id: u64, files: Vec<FileDiff>) -> Review {
         open_file: None,
         drafts: Arc::default(),
         stored: Stored::Loaded,
+        staging: Arc::default(),
+        part: Default::default(),
+        load_id: JobId(0),
+        message: Default::default(),
     }
 }
 
@@ -1660,4 +1664,75 @@ async fn a_review_is_colored_once(cx: &mut TestAppContext) {
 
     harness.show(cx, &review(2, vec![a(), l(), g()]), &light_large);
     assert_eq!(counts(), (8, 8));
+}
+
+// AC 32i
+// GIVEN the Staged view with src/a.rs, and a jump to Cargo.lock waiting for the Unstaged view
+// WHEN the Staged view is shown once more, as a state sent before the switch does
+// THEN the pane says nothing and src/a.rs stays active
+// WHEN the Unstaged view arrives with both files
+// THEN Cargo.lock is active
+#[gpui_kit::test]
+async fn a_waiting_jump_skips_a_state_of_the_old_view(cx: &mut TestAppContext) {
+    let harness = open(cx, WIDE).await;
+    let settings = Settings::default();
+    let staged = Review {
+        part: Part::Staged,
+        ..review(1, vec![a()])
+    };
+    harness.show(cx, &staged, &settings);
+    let said = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|cx| {
+        let said = said.clone();
+        cx.subscribe(&harness.pane, move |_, event: &PaneEvent, _| {
+            if let PaneEvent::Say(text) = event {
+                said.borrow_mut().push(*text);
+            }
+        })
+        .detach();
+        harness.pane.update(cx, |pane, cx| {
+            pane.jump_when(Part::Unstaged, "Cargo.lock".into(), cx)
+        });
+    });
+    let active = |cx: &mut TestAppContext| {
+        cx.read(|cx| harness.pane.read(cx).active_file().map(ToString::to_string))
+    };
+
+    harness.show(cx, &staged, &settings);
+    assert_eq!(*said.borrow(), Vec::<&str>::new());
+    assert_eq!(active(cx).as_deref(), Some("src/a.rs"));
+
+    let unstaged = Review {
+        part: Part::Unstaged,
+        ..review(1, vec![a(), l()])
+    };
+    harness.show(cx, &unstaged, &settings);
+    assert_eq!(*said.borrow(), Vec::<&str>::new());
+    assert_eq!(active(cx).as_deref(), Some("Cargo.lock"));
+}
+
+// AC 38i
+// GIVEN the Staged view with src/a.rs
+// WHEN the Unstaged view of the same review arrives with Cargo.lock and the generated gen.js too
+// THEN both start collapsed, as on the first load, and src/a.rs stays open
+#[gpui_kit::test]
+async fn a_generated_file_starts_collapsed_after_a_view_switch(cx: &mut TestAppContext) {
+    let harness = open(cx, WIDE).await;
+    let settings = Settings::default();
+    let staged = Review {
+        part: Part::Staged,
+        ..review(1, vec![a()])
+    };
+    harness.show(cx, &staged, &settings);
+
+    let unstaged = Review {
+        part: Part::Unstaged,
+        ..review(1, vec![a(), l(), g()])
+    };
+    harness.show(cx, &unstaged, &settings);
+
+    assert_eq!(
+        ["src/a.rs", "Cargo.lock", "gen.js"].map(|path| harness.collapsed(cx, path)),
+        [false, true, true]
+    );
 }

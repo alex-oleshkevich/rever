@@ -172,6 +172,17 @@ Review a branch and hand it back to the coder. Needs: E6.
 - ✅ `Shift+N` / `Shift+P` and "Go to thread…" over drafts
 - ✅ Export review: markdown, Copy or Save as; never written into the repository by itself
 
+## E25. Stage, commit and push (L)
+
+Finish local work without leaving the review. Needs: E11, E26.
+
+- ✅ Staged and Unstaged groups in Changes once something is staged; a click on a row shows that group's diff
+- ✅ Stage and unstage a file, or all, from the row, the group, the file header and the palette
+- ✅ Only text that was on screen is staged; what changed since is refused and shown again
+- ✅ Commit box: the message survives a restart and a failed commit; hooks and signing as in a terminal, with the end of a hook's output
+- ✅ Push the current branch to its remote, never forced; a rejected push says what to do
+- 📋 Stage and unstage a hunk
+
 ## E28. Settings window like rest-client's (S)
 
 The inside of the settings window in rest-client's layout and sizes. Needs: E11, E27.
@@ -333,6 +344,7 @@ Ship it on three platforms. Needs: E0–E23.
 - ❌ CI logs
 - ❌ Issues
 - ❌ Editing code
+- ❌ Amending, discarding changes, pulling and force pushing (a terminal does these)
 - ❌ Blame
 - ❌ Image diffs
 - ❌ Inbox or dashboard (the MR picker covers "review requested" and "mine")

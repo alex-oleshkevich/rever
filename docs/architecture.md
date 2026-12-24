@@ -97,7 +97,7 @@ pub enum Effect {
 pub struct State {
     pub core: CoreStatus,                              // running, offline, stopping
     pub settings: Arc<Settings>,
-    pub projects: Arc<[Project]>,
+    pub projects: Arc<[Project]>,                      // with `work`: the one stage, commit or push that runs, or how the last one ended
     pub reviews: Arc<BTreeMap<ReviewId, Arc<Review>>>,
     pub chats: Arc<BTreeMap<ChatId, Arc<Chat>>>,       // one per (review, agent)
     pub agent_options: Arc<BTreeMap<AgentId, Arc<AgentOptions>>>, // cached, or the agent's start error
@@ -115,6 +115,8 @@ pub struct Review {
     pub load: Load,                                    // loading, ready, failed(error), stale(new head)
     pub submit: SubmitState,                           // idle, sending, failed(error); disabled while offline
     pub pending_review_id: Option<String>,             // GitHub pending review being filled, for resume
+    pub staging: Arc<Staging>, pub part: Part,         // uncommitted changes: what `git status` lists as staged and unstaged; the group on screen
+    pub load_id: JobId, pub message: SavedMessage,     // the load the screen shows, sent back with every write; the commit message
     pub posting: Arc<[PendingPost]>,                   // comment-now and reply-now in flight, text kept on failure
     pub caps: Capabilities,
 }
@@ -130,7 +132,7 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect>;
 
 - **Every user-visible async state is a field.** `Load`, `SubmitState` and `posting` exist so the UI must draw loading, in-flight and failed states. A failed post keeps its text in `PendingPost`; the UI puts it back in the composer and sends `DismissPost`.
 - **Structural sharing.** `Arc` everywhere and `Arc<BTreeMap>` for the few reviews and chats, so publishing a new `Arc<State>` after a message copies a few pointers. Files that didn't change keep their `Arc<FileDiff>`, and the UI compares pointers to see what changed.
-- **Jobs are cancellable.** Each review owns its `JobId`s. `CloseReview`, or opening another target, emits `Effect::Cancel` for every job still running, and late results for unknown jobs are dropped in `update`.
+- **Jobs are cancellable.** Each review owns its `JobId`s. `CloseReview`, or opening another target, emits `Effect::Cancel` for every job still running, and late results for unknown jobs are dropped in `update`. **A write (stage, unstage, commit, push) is never cancelled:** it isn't among those jobs, and rever quitting doesn't stop it. Each write names the load the user saw; the core compares branch, head and staged files with it before it writes, and the review reloads after every write, also a refused one.
 - **Time is a message.** `update` never reads a clock; `Tick` carries one. That keeps `update` deterministic in tests.
 - **MCP calls are answered from `State`** when it holds the answer, so the agent sees what the user sees. `read_file` for a revision or file not in `State` emits `Effect::Git`, and its result becomes `Effect::McpReply`. The reply channel stays in the effect runner, keyed by `McpReqId`.
 
@@ -233,7 +235,7 @@ flowchart TD
 
 ### Keys
 
-- gpui `actions!` in the `rever` namespace, with key contexts `Workspace`, `Sidebar`, `History`, `Diff`, `Composer`, `Reply`, `Chat`, `Picker`, `Terminal`.
+- gpui `actions!` in the `rever` namespace, with key contexts `Workspace`, `Sidebar`, `CommitBox`, `History`, `Diff`, `Composer`, `Reply`, `Chat`, `Picker`, `Terminal`.
 - `keymap.toml` sits next to `settings.toml`. Each table is a gpui context predicate (`[Workspace]`, `["Workspace && !Input"]`), each entry a keystroke and a namespaced action (`"ctrl-alt-b" = "rever::ToggleSidebar"`). The core reads it at start and when a window regains focus and publishes it as `State.keymap`; a broken file keeps the previous keys and shows `keymap.toml line N: …`, and an entry that can't bind shows `keymap.toml: unknown action "…"` (or invalid keystroke or context) in the status bar.
 - The GUI binds in this order: gpui-kit's own bindings (captured once after `gpui_kit::init`, since `clear_key_bindings` wipes them), rever's defaults, then the user's entries, so a user entry wins in the same context and `"zed::NoAction"` unbinds a default. User tables bind in table-name order. Every rever binding is a `DEFAULT_KEYMAP` row in `crates/rever/src/keymap.rs`: a `cx.bind_keys` elsewhere is wiped by the next re-bind, so later epics add their keys there.
 - Key names on screen come from the kit's `Kbd` (`Ctrl+Shift+P`, glyphs on macOS): `key_text` in menus and lists, `tooltip_with_action` in tooltips, which needs a context (`TOOLTIP_CONTEXT`), or it finds no binding.

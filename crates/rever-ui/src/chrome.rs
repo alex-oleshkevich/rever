@@ -337,7 +337,7 @@ pub fn outline_button(
         .h(cx.global::<Metrics>().control)
         .px(px(TEXT_BUTTON_PADDING))
         .accessibility_label(label.clone())
-        .child(div().text_base().child(label))
+        .child(div().min_w_0().truncate().text_base().child(label))
 }
 
 pub fn notice_button(

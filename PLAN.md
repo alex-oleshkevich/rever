@@ -103,11 +103,16 @@ Status: design approved for planning. Reviewed by Gemini 4 Neon twice on 2026-12
     - Scrollback of 10,000 lines, selection, copy and paste with bracketed paste, mouse reporting, and the code font and theme colors.
     - While a terminal has focus every key goes to the shell, `Esc` and `Ctrl+R`, `Ctrl+B`, `Ctrl+P` included, except Ctrl+Shift chords, ``Ctrl+` `` and `Ctrl+,`. Copy and paste are `Ctrl+Shift+C` / `Ctrl+Shift+V` (`Cmd+C` / `Cmd+V` on macOS, where no Cmd chord reaches the shell). ``Ctrl+` `` focuses an open but unfocused terminal before it hides the panel.
     - Tabs live as long as the window; they are not restored after a restart.
-    - Commands you type are yours: rever itself writes to your repositories only to check out an MR (D30), and the assistant can neither see nor type into the terminal.
+    - Commands you type are yours: rever itself writes to your repositories only to check out an MR (D30) and when you stage, commit or push (D31), and the assistant can neither see nor type into the terminal.
+17. **Stage, commit and push**
+    - Uncommitted changes can be staged and unstaged by file or all at once. Once something is staged, Changes shows two groups, Staged and Unstaged, and a click on a row shows that group's diff.
+    - A commit box under the list takes the message. Commit runs your git with your hooks and signing; Push sends the current branch to its remote.
+    - Rever stages only text it has shown: when the branch, the index or the file changed since, it refuses and shows the new diff (D31).
 
 ### Cut from v1
 
 - Merging.
+- Staging single lines, amend, discard, force push, pull, rebase and new branches: they stay in the terminal.
 - CI logs.
 - Issues.
 - Editing code.
@@ -153,23 +158,23 @@ The app looks and behaves like a native desktop app, Zed-style. Design rules are
 | Region | Contents |
 |---|---|
 | Title bar | The app menu (Open folder…, Command palette, Settings, Keyboard shortcuts, Quit; in the menu bar on macOS), project picker (the button shows the folder's name, its tooltip the path; rows show the name, then the folder it is in; ssh remotes and local repos, the latest opened first, then Open folder… and Add ssh remote…), target picker (the repository's MRs when its remote is on a forge with an account, then a "Local" group with "Uncommitted changes" and branches), Submit review (Export review for non-MR targets), window controls (round buttons on Linux) |
-| Sidebar | Three views: **Explorer** (the whole repository; changed files are colored, and an unchanged file opens read-only in a plain file view), **Changes** (the changed files as a tree, with the MR Overview at the top), **History** (pushes, then commits; checking two pushes compares them, checking commits sets the range, and commits new since your last review carry a dot) |
+| Sidebar | Three views: **Explorer** (the whole repository; changed files are colored, and an unchanged file opens read-only in a plain file view), **Changes** (the changed files as a tree, with the MR Overview at the top; in uncommitted changes with something staged, the groups Staged and Unstaged, and under the list the commit box with the message, Commit and Push), **History** (pushes, then commits; checking two pushes compares them, checking commits sets the range, and commits new since your last review carry a dot) |
 | Diff header | +/− totals and the Unified / Split switch |
 | Diff view | Overview, then the files. File headers are sticky and collapsible, with a viewed toggle. Hovering a line inside a hunk shows a + in the gutter that opens the composer for that line, or for the selection if the line is in it. Threads, drafts and the composer are inline blocks under their lines |
 | Terminal panel | Under the diff view: a tab bar (tabs, + for a new tab, × on hover) above the selected tab's terminal |
 | Assistant panel | Transcript, then the composer: context chips from selected lines, the input, and a bar with the agent, model and effort pickers (one picker per session option the agent advertises) and Send, which turns into Stop while the agent answers |
-| Status bar | Panel toggles. Text appears only for exceptional state: offline, errors, background work, results of an action, and lasting filters (whitespace hidden, viewed files hidden, some commits hidden), each clickable to undo |
+| Status bar | Panel toggles. Text appears only for exceptional state: offline, errors, background work, results of an action, and lasting filters (whitespace hidden, viewed files hidden, some commits hidden, only staged or only unstaged changes shown), each clickable to undo |
 
 - **File order:** Changes, the diff and Go to file list files in one order: folders before files, names compared without case.
 - All panels collapse and resize. Panel sizes and collapsed state, and the window's size, position and maximized state, are saved (`layout.json` in the state directory); zen mode is not.
 - **Right-click a line:** Comment, Suggest change, Ask assistant, Copy, Open in editor, Hide whitespace changes. On selected lines they act on the selection, and the editor opens at its first line. In an unchanged file opened from Explorer: Copy, Open in editor.
 - **The cursor:** a motion always leaves it in view. On a file without lines, or a collapsed one, it is drawn in the file's header. The wheel leaves it where it is, and the next key goes on from there. While viewed files are hidden, every motion skips them.
-- **Right-click a file** (in the sidebar or its header): Comment on file, Mark viewed, Open in editor, Copy path; Tree/list in the sidebar.
+- **Right-click a file** (in the sidebar or its header): Comment on file, Mark viewed, Open in editor, Copy path; Tree/list in the sidebar. In uncommitted changes also Stage file or Unstage file, by the group or view it is in, and Stage all while there are no groups. **Right-click a group:** Stage all or Unstage all.
 - **Right-click a commit:** Select new since last review, Select all. **Right-click a push:** Show or hide rebase-only changes.
 - **Composer:** Add to review (primary) and Comment now, for MRs; Comment for other targets.
 - **Assistant answer:** Draft comment, on hover.
 - **Submit review** opens a popover anchored to the button: verdict, summary, the list of pending drafts, Submit.
-- **Export review** opens the same kind of popover with the markdown, plus Copy and Save as. Drafts whose file isn't in the diff are listed under the markdown, each with Delete.
+- **Export review** opens the same kind of popover with the markdown, plus Copy and Save as. Drafts whose file isn't in the diff are listed under the markdown, each with Delete; while only the staged or only the unstaged changes are shown, that list stays empty, and the markdown still has every draft.
 
 ### Empty states
 
@@ -179,6 +184,9 @@ Each has one line and one action, nothing else, except the first launch, which l
 |---|---|
 | First launch, no projects | "Open a project" with rows Open folder… and Add ssh remote…, then Command palette, Settings and Keyboard shortcuts with their keys |
 | No uncommitted changes | "No uncommitted changes" with Pick a branch |
+| Only staged changes shown, nothing staged | "Nothing is staged" with Show all changes |
+| Only unstaged changes shown, everything staged | "Everything is staged" with Show all changes |
+| All changes shown, and what is staged is undone on disk | "The staged changes are undone on disk" |
 | An MR with no changed files | "No changed files" |
 
 ### Keymap (Ctrl on Linux and Windows, Cmd on macOS)
@@ -280,16 +288,17 @@ flowchart LR
 
 ## 5. Git and sources
 
-### Rever writes to your repositories only to check out an MR
+### When rever writes to your repositories
 
 | Target | Where git runs |
 |---|---|
-| Uncommitted changes, branch, commit, range | Your checkout (local or over ssh), with read-only commands only |
+| Branch, commit, range | Your checkout (local or over ssh), with read-only commands only |
+| Uncommitted changes | Your checkout, with read-only commands, and `update-index`, `reset`, `commit` and `push`, each only when you ask (D31) |
 | MR / PR | A detached worktree of the MR head, checked out from the project's repository (on this computer or over ssh) and diffed like a branch (D30) |
 
 - **Versions:** git on this computer must be 2.40 or newer, for `merge-tree --write-tree`. A remote host needs 2.30 or newer.
 - **Local sources** run `git` directly, several calls in parallel; nothing goes through a shell, so Windows needs no POSIX `sh`.
-- **Trust:** opening a folder trusts its `.git`: git runs the clean filters its config names (LFS, git-crypt) on `status` and `diff`, as any shell prompt or editor showing git status does. rever turns off external diff, textconv, fsmonitor and signature checks. Clone a repository from an untrusted archive with `git clone --no-local` first.
+- **Trust:** opening a folder trusts its `.git`: git runs the clean filters its config names (LFS, git-crypt) on `status` and `diff`, as any shell prompt or editor showing git status does. When it reads, rever turns off external diff, textconv, fsmonitor and signature checks. Clone a repository from an untrusted archive with `git clone --no-local` first. Commit and Push also run the repository's hooks, as in a terminal; staging runs only `post-index-change`.
 - **Untracked files** come from `git status --porcelain=v2` and are diffed with `git diff --no-index` against an empty file. A repository with no commits diffs against git's empty tree.
 - **Generated files:** `git check-attr -z --stdin linguist-generated gitlab-generated`.
 
@@ -304,7 +313,7 @@ flowchart LR
 | Forgejo / Gitea | One `GET /repos/{o}/{r}/pulls?state=open&sort=recentupdate`, sorted into sections client-side from `requested_reviewers` and the author |
 
 **Branch picker** (local and ssh projects). One batch of git calls in the checkout, local or on the server:
-- `git status --porcelain=v2` decides whether "Uncommitted changes" appears at the top.
+- "Uncommitted changes" is always at the top, also in a clean repository: Push is there. `git status --porcelain=v2` decides whether a project opens on it.
 - `git for-each-ref --sort=-committerdate refs/heads refs/remotes` lists local branches, then remote-tracking branches that have no local branch.
 - The base defaults to the upstream's default branch (`refs/remotes/origin/HEAD`, else `main` or `master`). "Compare against…" in the palette and on right-click changes it. The diff is `merge-base(base, branch)..branch`.
 - Remote-tracking branches are as fresh as your last `git fetch`.
@@ -439,7 +448,7 @@ ACP agents advertise their own options; rever doesn't hard-code model lists.
 
 ### The assistant can't change anything
 
-- Rever doesn't advertise the ACP client capabilities for writing files or opening terminals, and no MCP tool reads the terminal panel.
+- Rever doesn't advertise the ACP client capabilities for writing files or opening terminals, and no MCP tool reads the terminal panel. No MCP tool stages, commits or pushes.
 - Every `session/request_permission` for a tool of kind `edit`, `delete`, `move` or `execute` is denied automatically. `read`, `search`, `fetch` and `think` are allowed.
 - The policy is fixed; there is no setting for it.
 - Rever speaks ACP protocol v1. v2 waits until it leaves preview.
@@ -531,6 +540,12 @@ Memory: ≤ 150 MB idle on a typical MR (a guess until measured), ≤ 1 GB on th
 | Binary, submodule, LFS, symlink | A dedicated placeholder row with the old and new pointer or SHA |
 | `git` missing or older than 2.40 on this computer | Checked at startup; a blocking message explains how to install it |
 | `git` older than 2.30 on a remote host | The remote's project shows the version found and the one needed |
+| Staging: the branch, the index or the file changed since you read it | Nothing is written. The status bar says so and the new diff is shown |
+| Another git holds `index.lock` | The status bar names the file. Rever never deletes it |
+| A commit hook fails, or git has no user name | "Commit failed" with the last lines git or the hook printed, in the commit box; the message stays |
+| A hook, signing key or push takes long | Reading goes on; after 10 s the commit box says what it waits for. Rever never stops it, also not when you quit |
+| A hook changes the commit | "The commit differs from what was staged"; nothing is undone |
+| Push rejected, or it needs a password or an unknown host key | The commit box says why and what to do in a terminal. Rever never forces a push and never asks for a password |
 | A panic | The panic and its backtrace go to the log; the log path is in "Open log" in the palette |
 
 ## 10. Testing
@@ -555,7 +570,7 @@ Each milestone groups epics from FEATURES.md and produces something you can use.
 | # | Epics | Delivers |
 |---|---|---|
 | M0 | E0 | **gpui spike, about 2 weeks, go/no-go.** Unsigned builds on all three OSes that render the stress fixture: unified and split, sticky headers, text selection, the inline composer with IME input, highlighting of both sides. The diff is gpui-component's `Diff` fed from a stub of `rever-core` state, so the spike also proves the core/UI seam and the component's scale; the frame bench runs on this real diff. If gpui fails here, we know before writing forge, ssh or ACP code |
-| M1 | E1–E12 | Local review: uncommitted changes, branch, commit or range; file tree, viewed marks, drafts, export, command palette, open in editor, the CI bench |
+| M1 | E1–E12, E25 | Local review: uncommitted changes, branch, commit or range; stage, commit and push; file tree, viewed marks, drafts, export, command palette, open in editor, the CI bench |
 | M2 | E13–E18 | GitHub and GitLab: accounts, MR picker, overview, threads, comment now, re-anchoring, submit, "since last review", push compare |
 | M3 | E19 | Remote sources over ssh |
 | M4 | E21, E22 | Assistant: ACP agents, agent settings pages with session options, MCP tools, remote agents, permission policy |
@@ -591,7 +606,7 @@ Each milestone groups epics from FEATURES.md and produces something you can use.
 | D5 | The git CLI is used for every source. Local sources run git directly; ssh means `sh -s` batches sent over stdin |
 | D6 | The frame budget is half the display's frame interval: 120 Hz is the aim, 60 Hz the floor on reference machines. CI fails above a 16 ms ceiling |
 | D7 | All panels collapse |
-| D8 | Rever never writes to your repositories, except to check out an MR (D30) |
+| D8 | Rever writes to your repositories in two cases only: to check out an MR (D30), and when you press Stage, Unstage, Commit or Push on your uncommitted changes (D31). Rever itself never changes a file in your working tree and never forces a push; the assistant has none of these actions |
 | D9 | tree-sitter replaces syntect/two-face, for clear grammar licenses and whole-file highlighting |
 | D10 | M0 is a gpui go/no-go spike on all three OSes, run before any forge, ssh or ACP work |
 | D11 | Native desktop UI. Only the requested surfaces are visible; there are no tags, banners or toasts, and the only counts are the diff's +/− totals and the pending drafts on Submit. Settings live in a separate Zed-style window shared with rest-client, and the sidebar has Explorer, Changes and History |
@@ -614,6 +629,7 @@ Each milestone groups epics from FEATURES.md and produces something you can use.
 | D28 | No database. Each review, project and agent has one JSON file in the state directory, loaded when it opens and replaced atomically on save; new fields take serde defaults, so there are no migrations. `rever.lock` keeps one rever per user: a second launch exits and says why |
 | D29 | Settings and the keymap are TOML (`settings.toml`, `keymap.toml`), edited in place with comments kept; `toml_edit` approved |
 | D30 | A project is a repository folder you open, as in Zed, on this computer or over ssh; there are no forge-only projects and no managed cache. An MR review is a detached worktree of the MR head, fetched into the project's repository under `refs/rever/mr/<N>/` and diffed like a branch; hooks are off on checkout; the worktree is removed when the review closes (user, 2026-12-08) |
+| D31 | Staging works on files and hunks, and only on text rever has shown: if the branch, the index or the file changed since, rever refuses and shows the new diff. Commit and push run your git with your hooks, signing and credentials; rever never asks for a password. A hook or another program can still change a commit while it is made; rever then says so. A push sends the current branch to the same name on its configured remote, and sets the upstream when there is none. Single lines, amend, discard, force push, pull, merge, rebase and new branches stay in the terminal (user, 2026-12-22) |
 
 ## 14. Review log
 

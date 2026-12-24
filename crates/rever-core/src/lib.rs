@@ -5,6 +5,7 @@ mod keymap;
 mod runtime;
 mod settings;
 mod spawn;
+mod staging;
 mod store;
 
 use std::{
@@ -26,13 +27,15 @@ use tokio::{
 
 pub use highlight::{Highlights, Kind, Spans};
 pub use rever_model::{
-    Anchor, Appearance, Binding, Branch, Commit, Control, DiffView, Draft, DraftId, DraftInput,
-    FileDiff, FileKind, FileLoad, FileStatus, FileText, GitCheck, JobId, Layout, LineRef, LineSide,
-    Listing, Load, Notice, NoticeId, NoticeSource, OpenFile, Page, PanelLayout, Project, ProjectId,
-    ProjectLoad, ProjectSettings, REGISTRY, Repo, Review, ReviewId, Scope, Setting, SettingKey,
-    SettingSpec, Settings, Source, State, Stored, Target, Theme, UiMsg, WindowLayout,
-    active_settings, commit_span, is_shown, is_viewed, settings_pages, settings_rows,
-    settings_search, starts_collapsed, target_choices,
+    Anchor, Appearance, Binding, Branch, Change, Commit, Control, DiffView, Draft, DraftId,
+    DraftInput, Entry, FileDiff, FileKind, FileLoad, FileStatus, FileText, Files, GitAction,
+    GitCheck, GitWrite, JobId, Layout, LineRef, LineSide, Listing, Load, Notice, NoticeId,
+    NoticeSource, OpenFile, Page, PanelLayout, Part, Project, ProjectId, ProjectLoad,
+    ProjectSettings, PushTo, REGISTRY, Repo, Review, ReviewId, SavedMessage, Scope, SeenFile,
+    Setting, SettingKey, SettingSpec, Settings, Source, Staging, State, Stored, Target, Theme,
+    UiMsg, WindowLayout, Work, WriteError, active_settings, batch_ssh, blocked, commit_span,
+    is_shown, is_viewed, plain_output, read_status, settings_pages, settings_rows, settings_search,
+    starts_collapsed, target_choices,
 };
 
 const WORKER_THREADS: usize = 2;
@@ -151,6 +154,7 @@ impl Core {
             project_settings_path,
             projects_path,
             reviews_dir: config.state_dir.join("reviews"),
+            state_dir: config.state_dir,
             search_path,
             visual: config.visual,
             editor: config.editor,

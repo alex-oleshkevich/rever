@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 mod draft;
 mod review;
+mod staging;
 
 pub use draft::{Anchor, Draft, DraftId, DraftInput, LineRef, LineSide, SavedReview, Stored};
 pub use review::{
@@ -13,6 +14,11 @@ pub use review::{
     GitOutput, JobId, Listing, Load, OpenFile, Project, ProjectId, ProjectLoad, Repo, Review,
     ReviewId, Source, Target, active_settings, commit_span, default_target, is_shown, is_viewed,
     starts_collapsed, target_choices, tree_order,
+};
+pub use staging::{
+    Change, Entry, Files, GitAction, GitWrite, Part, PushTo, SavedMessage, SeenFile, Staging, Work,
+    WriteError, batch_ssh, blocked, file_name, moved_on_text, plain_output, read_status,
+    unfinished_text,
 };
 
 const DEFAULT_UI_FONT_SIZE: u16 = 14;
@@ -487,6 +493,9 @@ pub enum UiMsg {
     SaveDraft(ReviewId, DraftInput),
     DeleteDraft(ReviewId, DraftId),
     Export(PathBuf, Arc<str>),
+    Write(ReviewId, JobId, Change),
+    ShowPart(ReviewId, Part),
+    SetMessage(ReviewId, Arc<str>),
 }
 
 #[derive(Debug)]
@@ -500,6 +509,7 @@ pub enum Msg {
     ActionFailed(String),
     Projects(Vec<(Source, Arc<str>)>),
     ReviewState(ReviewId, SavedReview),
+    Written(JobId, Result<Arc<str>, WriteError>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -519,6 +529,8 @@ pub enum Effect {
     WriteExport(PathBuf, Arc<str>),
     OpenInEditor(PathBuf, u32),
     SaveProjects(Vec<String>),
+    Write(JobId, GitWrite),
+    SaveMessage(Arc<Path>, SavedMessage),
 }
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
@@ -667,6 +679,12 @@ fn step(state: &mut State, msg: Msg) -> Vec<Effect> {
             draft::delete_draft(state, review_id, draft_id)
         }
         Msg::Ui(UiMsg::Export(path, text)) => vec![Effect::WriteExport(path, text)],
+        Msg::Ui(UiMsg::Write(review_id, seen, change)) => {
+            staging::write(state, review_id, seen, change)
+        }
+        Msg::Ui(UiMsg::ShowPart(review_id, part)) => review::show_part(state, review_id, part),
+        Msg::Ui(UiMsg::SetMessage(review_id, text)) => staging::set_message(state, review_id, text),
+        Msg::Written(job_id, result) => staging::written(state, job_id, result),
         Msg::ActionFailed(text) => {
             show_notice(state, NoticeSource::Action, text);
             Vec::new()

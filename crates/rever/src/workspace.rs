@@ -24,9 +24,10 @@ use gpui_kit::{
     px, size,
 };
 use rever_core::{
-    Appearance, Core, DiffView, DraftId, GitCheck, JobId, Layout, Listing, Load, PanelLayout,
-    Project, ProjectLoad, Repo, Review, Setting, Settings, Source, State, Target, Theme, UiMsg,
-    WindowLayout, active_settings, is_shown, target_choices,
+    Anchor as DraftAnchor, Appearance, Change, Core, DiffView, DraftId, Files, GitCheck, JobId,
+    Layout, Listing, Load, PanelLayout, Part, Project, ProjectLoad, Repo, Review, Setting,
+    Settings, Source, State, Target, Theme, UiMsg, WindowLayout, Work, active_settings, blocked,
+    is_shown, target_choices,
 };
 use rever_ui::{
     EMPTY_MAX_WIDTH, KIT_REM_SCALE, Metrics, Palette, Panel, Panels, PanelsChanged, PickerPicked,
@@ -41,6 +42,7 @@ use tracing::{debug, info, warn};
 use crate::{
     changes::ChangesView,
     commands::{self, Overlay, short_location},
+    commit_box::CommitBox,
     drafts::{Place, PlacedDraft, export_markdown, place_drafts, restore_input},
     explorer::ExplorerView,
     file_view::{FileView, code_size},
@@ -118,6 +120,12 @@ gpui_kit::actions!(
         ToggleCommit,
         GoToThread,
         ExportReview,
+        StageFile,
+        StageAll,
+        UnstageAll,
+        WriteCommit,
+        Commit,
+        Push,
         Quit
     ]
 );
@@ -285,6 +293,7 @@ pub struct Workspace {
     changes: Entity<ChangesView>,
     explorer: Entity<ExplorerView>,
     history: Entity<HistoryView>,
+    commit_box: Entity<CommitBox>,
     file_view: Entity<FileView>,
     split_hid_assistant: bool,
     drafts: Arc<[PlacedDraft]>,
@@ -354,28 +363,38 @@ impl Workspace {
             }),
             cx.observe(&project_picker, |_, _, cx| cx.notify()),
             cx.observe(&target_picker, |_, _, cx| cx.notify()),
-            cx.subscribe(&project_picker, |this, _, event: &PickerPicked, cx| match (
-                event.section,
-                event.row,
-            ) {
-                (0, row) => {
-                    if let Some(project) = this.state.projects.get(row) {
-                        let message = UiMsg::OpenProject(project.source.clone());
+            cx.subscribe_in(
+                &project_picker,
+                window,
+                |this, _, event: &PickerPicked, window, cx| {
+                    // before the popover closes, or it hands the focus back to a text field
+                    this.restore_focus(window, cx);
+                    match (event.section, event.row) {
+                        (0, row) => {
+                            if let Some(project) = this.state.projects.get(row) {
+                                let message = UiMsg::OpenProject(project.source.clone());
+                                this.send(message, cx);
+                            }
+                        }
+                        (1, OPEN_FOLDER_ROW) => this.open_folder(cx),
+                        _ => this.say("Not available yet", cx),
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &target_picker,
+                window,
+                |this, _, event: &PickerPicked, window, cx| {
+                    this.restore_focus(window, cx);
+                    let Some(project_id) = this.state.active_project_id else {
+                        return;
+                    };
+                    if let Some(target) = this.target_choices.get(event.row) {
+                        let message = UiMsg::OpenReview(project_id, target.clone());
                         this.send(message, cx);
                     }
-                }
-                (1, OPEN_FOLDER_ROW) => this.open_folder(cx),
-                _ => this.say("Not available yet", cx),
-            }),
-            cx.subscribe(&target_picker, |this, _, event: &PickerPicked, cx| {
-                let Some(project_id) = this.state.active_project_id else {
-                    return;
-                };
-                if let Some(target) = this.target_choices.get(event.row) {
-                    let message = UiMsg::OpenReview(project_id, target.clone());
-                    this.send(message, cx);
-                }
-            }),
+                },
+            ),
         ];
 
         let main_window = window.window_handle();
@@ -451,6 +470,7 @@ impl Workspace {
             &review_pane,
             |this, _, event: &PaneEvent, cx| match event {
                 PaneEvent::Say(text) => this.say(*text, cx),
+                PaneEvent::Change(change) => this.change(change.clone(), cx),
                 PaneEvent::Discarded(label, message) => {
                     this.undo = Some((label, message.clone()));
                     cx.notify();
@@ -472,12 +492,19 @@ impl Workspace {
             if let Some(message) = comment {
                 this.core.send(message);
             }
+            this.save_message(cx);
         }));
 
         let changes = cx.new(|cx| ChangesView::new(window, cx));
         let explorer = cx.new(|cx| ExplorerView::new(window, cx));
         let history = cx.new(HistoryView::new);
         let file_view = cx.new(|cx| FileView::new(window, cx));
+        let commit_box = cx.new(|cx| CommitBox::new(window, cx));
+        subscriptions.push(cx.subscribe_in(
+            &commit_box,
+            window,
+            |this, _, event: &SidebarEvent, window, cx| this.handle_sidebar(event, window, cx),
+        ));
         subscriptions.push(cx.subscribe_in(
             &changes,
             window,
@@ -503,6 +530,7 @@ impl Workspace {
             changes.read(cx).tree.read(cx).focus_handle(cx),
             explorer.read(cx).tree.read(cx).focus_handle(cx),
             history.read(cx).focus.clone(),
+            commit_box.read(cx).message().read(cx).focus_handle(cx),
         ] {
             subscriptions
                 .push(cx.on_focus_in(&handle, window, |this, _, cx| this.stop_writing(cx)));
@@ -530,6 +558,7 @@ impl Workspace {
             changes,
             explorer,
             history,
+            commit_box,
             file_view,
             split_hid_assistant: false,
             drafts: Arc::default(),
@@ -591,9 +620,7 @@ impl Workspace {
         if review_changed || !Arc::ptr_eq(&old.projects, &state.projects) {
             self.target_choices =
                 match (active_project(&state).map(|project| &project.load), review) {
-                    (Some(ProjectLoad::Ready(repo)), Some(review)) => {
-                        target_choices(repo, &review.history)
-                    }
+                    (Some(ProjectLoad::Ready(repo)), Some(_)) => target_choices(repo),
                     _ => Vec::new(),
                 };
         }
@@ -653,6 +680,18 @@ impl Workspace {
             self.message_task = None;
         }
 
+        for project in state.projects.iter() {
+            let before = old
+                .projects
+                .iter()
+                .find(|old| old.project_id == project.project_id);
+            if before.is_none_or(|old| old.work != project.work)
+                && let Work::Done { text, .. } | Work::Failed { text, .. } = &project.work
+            {
+                self.say(display_text(text), cx);
+            }
+        }
+
         let opened_name = opened_project(&state).and_then(|(project, repo)| {
             let reopened = opened_project(old).is_some_and(|(_, old)| Arc::ptr_eq(old, repo));
             (!reopened).then(|| display_text(&project.name))
@@ -702,6 +741,11 @@ impl Workspace {
                 }
             });
         }
+        if let Some((project, review)) = active_project(&state).zip(review) {
+            self.commit_box.update(cx, |commit_box, cx| {
+                commit_box.show(project, review, window, cx)
+            });
+        }
 
         if let Some(review) = review {
             let hide_viewed = state.hide_viewed;
@@ -743,7 +787,121 @@ impl Workspace {
             }
             SidebarEvent::Jump(path) => self.jump(path.clone(), window, cx),
             SidebarEvent::Say(text) => self.say(*text, cx),
+            SidebarEvent::Show(part, path) => self.show_file(*part, path.clone(), window, cx),
+            SidebarEvent::Change(change) => self.change(change.clone(), cx),
         }
+    }
+
+    fn show_file(
+        &mut self,
+        part: Part,
+        path: Arc<str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(review) = active_review(&self.state) else {
+            return;
+        };
+        let on_screen = || review.files.iter().any(|file| file.new_path == path);
+        if review.part == part && (review.load == Load::Ready || on_screen()) {
+            self.jump(path, window, cx);
+            return;
+        }
+        self.close_file();
+        self.core.send(UiMsg::ShowPart(review.review_id, part));
+        let path = SharedString::from(path);
+        self.review_pane
+            .update(cx, |pane, cx| pane.jump_when(part, path, cx));
+        self.focus_diff(window, cx);
+    }
+
+    fn show_all(&mut self) {
+        if let Some(review) = active_review(&self.state) {
+            self.core.send(UiMsg::ShowPart(review.review_id, Part::All));
+        }
+    }
+
+    fn change(&mut self, change: Change, cx: &mut Context<Self>) {
+        let Some((project, review)) = active_project(&self.state).zip(active_review(&self.state))
+        else {
+            return;
+        };
+        let why_not = blocked(project, review, self.state.hide_whitespace, &change);
+        let review_id = review.review_id;
+        if let Some(text) = why_not {
+            self.say(display_text(&text), cx);
+            return;
+        }
+        let Some(seen) = self.review_pane.read(cx).shown() else {
+            self.say("Wait for git to finish", cx);
+            return;
+        };
+        self.core.send(UiMsg::Write(review_id, seen, change));
+    }
+
+    // the view decides, never the state of the file, so pressing twice never undoes
+    fn stage_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.diff_on_screen() {
+            return;
+        }
+        let highlighted = self.highlighted_file(window, cx);
+        let Some(path) = self.review_pane.read(cx).target(highlighted) else {
+            return;
+        };
+        let files = Files::One(Arc::from(&*path));
+        let change = match active_review(&self.state).map(|review| review.part) {
+            Some(Part::Staged) => Change::Unstage(files),
+            _ => Change::Stage(files),
+        };
+        self.change(change, cx);
+    }
+
+    fn highlighted_file(&self, window: &Window, cx: &App) -> Option<Arc<str>> {
+        self.changes
+            .read(cx)
+            .selected_row(window, cx)
+            .map(|(_, path)| path)
+            .or_else(|| selected_file(&self.explorer.read(cx).tree, window, cx))
+    }
+
+    fn save_message(&mut self, cx: &mut App) {
+        let text = self
+            .commit_box
+            .update(cx, |commit_box, cx| commit_box.take_unsaved(cx));
+        if let Some((text, review)) = text.zip(active_review(&self.state)) {
+            self.core.send(UiMsg::SetMessage(review.review_id, text));
+        }
+    }
+
+    fn change_rows(&self) -> Vec<(&'static str, Box<dyn Action>)> {
+        let Some(review) = drawn_review(&self.state)
+            .filter(|review| review.target == Target::WorkingTree && !review.staging.conflicts)
+        else {
+            return Vec::new();
+        };
+        let staging = &review.staging;
+        let staged = !staging.staged.is_empty();
+        let file_label = if review.part == Part::Staged {
+            "Unstage file"
+        } else {
+            "Stage file"
+        };
+        let rows: [(bool, &'static str, Box<dyn Action>); 6] = [
+            (self.diff_on_screen(), file_label, Box::new(StageFile)),
+            (
+                !staging.unstaged.is_empty(),
+                "Stage all",
+                Box::new(StageAll),
+            ),
+            (staged, "Unstage all", Box::new(UnstageAll)),
+            (staged, "Commit", Box::new(Commit)),
+            (staged, "Write commit message", Box::new(WriteCommit)),
+            (staging.push.is_some(), "Push", Box::new(Push)),
+        ];
+        rows.into_iter()
+            .filter(|(listed, ..)| *listed)
+            .map(|(_, label, action)| (label, action))
+            .collect()
     }
 
     fn stop_writing(&mut self, cx: &mut Context<Self>) {
@@ -763,6 +921,9 @@ impl Workspace {
         {
             self.core.send(comment);
             self.say("Comment kept as a draft", cx);
+        }
+        if closes_review {
+            self.save_message(cx);
         }
         self.core.send(message);
     }
@@ -804,9 +965,17 @@ impl Workspace {
         let gone = self
             .drafts
             .iter()
-            .any(|placed| placed.draft.draft_id == draft_id && placed.place == Place::Gone);
-        if gone {
-            self.set_export(true, window, cx);
+            .find(|placed| placed.draft.draft_id == draft_id && placed.place == Place::Gone)
+            .map(|placed| match &placed.draft.anchor {
+                DraftAnchor::Line { path, .. } | DraftAnchor::File { path } => path.clone(),
+            });
+        if let Some(path) = gone {
+            // in a part view the file may just be in the other part
+            if active_review(&self.state).is_some_and(|review| review.part != Part::All) {
+                self.show_file(Part::All, path, window, cx);
+            } else {
+                self.set_export(true, window, cx);
+            }
             return;
         }
         self.close_file();
@@ -892,6 +1061,30 @@ impl Workspace {
             self.restore_focus(window, cx);
             return;
         }
+        self.reveal_sidebar(window, cx);
+        self.sidebar_focus(cx).focus(window, cx);
+        match self.sidebar_tab {
+            EXPLORER_TAB => select_first(&self.explorer.read(cx).tree.clone(), cx),
+            CHANGES_TAB => select_first(&self.changes.read(cx).tree.clone(), cx),
+            _ => self
+                .history
+                .update(cx, |history, cx| history.select_first(cx)),
+        }
+    }
+
+    fn write_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reveal_sidebar(window, cx);
+        self.sidebar_tab = CHANGES_TAB;
+        self.message_focus(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    fn message_focus(&self, cx: &App) -> FocusHandle {
+        self.commit_box.read(cx).message().read(cx).focus_handle(cx)
+    }
+
+    // closed first: a palette row runs before the palette hands the focus back
+    fn reveal_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_pickers(window, cx);
         self.close(window, cx);
 
@@ -902,15 +1095,6 @@ impl Workspace {
         } else if workbench.zen() {
             self.workbench
                 .update(cx, |workbench, cx| workbench.toggle_zen(cx));
-        }
-
-        self.sidebar_focus(cx).focus(window, cx);
-        match self.sidebar_tab {
-            EXPLORER_TAB => select_first(&self.explorer.read(cx).tree.clone(), cx),
-            CHANGES_TAB => select_first(&self.changes.read(cx).tree.clone(), cx),
-            _ => self
-                .history
-                .update(cx, |history, cx| history.select_first(cx)),
         }
     }
 
@@ -943,8 +1127,7 @@ impl Workspace {
         let Some(review) = drawn_review(&self.state) else {
             return;
         };
-        let tree_path = selected_file(&self.changes.read(cx).tree, window, cx)
-            .or_else(|| selected_file(&self.explorer.read(cx).tree, window, cx));
+        let tree_path = self.highlighted_file(window, cx);
         let target = match (tree_path, &review.open_file) {
             (Some(path), _) => Some((path, 1)),
             (None, Some(file)) => Some((file.path.clone(), self.file_view.read(cx).line(cx))),
@@ -1181,21 +1364,32 @@ impl Workspace {
                     .clone()
                     .cached(StyleRefinement::default().size_full())
                     .into_any_element(),
-                Load::Ready => self.no_changes(&review.target, cx),
+                Load::Ready => self.no_changes(review, cx),
                 Load::Loading { .. } => div().size_full().into_any_element(),
             },
             None => div().size_full().into_any_element(),
         }
     }
 
-    fn no_changes(&self, target: &Target, cx: &mut Context<Self>) -> AnyElement {
+    fn no_changes(&self, review: &Review, cx: &mut Context<Self>) -> AnyElement {
+        let target = &review.target;
         let title = if self.state.hide_whitespace {
             "No changes with whitespace hidden"
+        } else if review.part == Part::Staged {
+            "Nothing is staged"
+        } else if review.part == Part::Unstaged {
+            "Everything is staged"
+        } else if !review.staging.staged.is_empty() {
+            "The staged changes are undone on disk"
         } else if *target == Target::WorkingTree {
             "No uncommitted changes"
         } else {
             "No changed files"
         };
+        let show_all = (!self.state.hide_whitespace && review.part != Part::All).then(|| {
+            outline_button("show-all", "Show all changes", cx)
+                .on_click(cx.listener(|this, _, _, _| this.show_all()))
+        });
         let offers_another = self.target_choices.iter().any(|choice| choice != target);
         let pick_branch = outline_button("pick-branch", "Pick a branch", cx).on_click(cx.listener(
             |this, _, window, cx| {
@@ -1206,9 +1400,14 @@ impl Workspace {
 
         empty_state(title, cx)
             .when(
-                *target == Target::WorkingTree && offers_another && !self.state.hide_whitespace,
+                *target == Target::WorkingTree
+                    && offers_another
+                    && !self.state.hide_whitespace
+                    && review.part == Part::All
+                    && review.staging.staged.is_empty(),
                 |view| view.child(pick_branch),
             )
+            .children(show_all)
             .into_any_element()
     }
 
@@ -1487,7 +1686,11 @@ impl Workspace {
         let gone = self
             .drafts
             .iter()
-            .filter(|placed| review.load == Load::Ready && placed.place == Place::Gone)
+            .filter(|placed| {
+                review.load == Load::Ready
+                    && review.part == Part::All
+                    && placed.place == Place::Gone
+            })
             .map(|placed| self.gone_row(review, placed, cx))
             .collect::<Vec<_>>();
         let save = outline_button("export-save", "Save as…", cx)
@@ -1674,6 +1877,10 @@ impl Render for Workspace {
                         CHANGES_TAB => self.changes.clone().into_any_element(),
                         _ => self.history.clone().into_any_element(),
                     })),
+            )
+            .when(
+                self.sidebar_tab == CHANGES_TAB && active_review(&self.state).is_some(),
+                |column| column.child(self.commit_box.clone()),
             );
 
         let center = self.center(cx);
@@ -1779,6 +1986,30 @@ impl Render for Workspace {
                     }
                 }))
         });
+        let work_note = active_project(&self.state)
+            .and_then(|project| match &project.work {
+                Work::Running {
+                    change: Change::Commit(_),
+                    ..
+                } => Some("Committing…"),
+                Work::Running {
+                    change: Change::Push,
+                    ..
+                } => Some("Pushing…"),
+                _ => None,
+            })
+            .map(|text| status_note(text, cx));
+        let part_note = active_review(&self.state)
+            .and_then(|review| match review.part {
+                Part::All => None,
+                Part::Staged => Some("Staged changes only"),
+                Part::Unstaged => Some("Unstaged changes only"),
+            })
+            .map(|label| {
+                notice_button("part-hidden", label, palette.muted, cx)
+                    .tooltip("Show all changes")
+                    .on_click(cx.listener(|this, _, _, _| this.show_all()))
+            });
         let commits_note = active_review(&self.state)
             .filter(|review| *title_target(review) != review.target)
             .map(|review| {
@@ -1854,10 +2085,24 @@ impl Render for Workspace {
                 this.core
                     .send(UiMsg::HideWhitespace(!this.state.hide_whitespace));
             }))
+            .on_action(cx.listener(|this, _: &StageFile, window, cx| this.stage_file(window, cx)))
+            .on_action(cx.listener(|this, _: &StageAll, _, cx| {
+                this.change(Change::Stage(Files::All), cx);
+            }))
+            .on_action(cx.listener(|this, _: &UnstageAll, _, cx| {
+                this.change(Change::Unstage(Files::All), cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &WriteCommit, window, cx| this.write_commit(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &Commit, _, cx| {
+                this.commit_box
+                    .update(cx, |commit_box, cx| commit_box.commit(cx));
+            }))
+            .on_action(cx.listener(|this, _: &Push, _, cx| this.change(Change::Push, cx)))
             .on_action(cx.listener(|this, _: &MarkViewedAndNext, window, cx| {
                 if this.diff_on_screen() {
-                    let highlighted = selected_file(&this.changes.read(cx).tree, window, cx)
-                        .or_else(|| selected_file(&this.explorer.read(cx).tree, window, cx));
+                    let highlighted = this.highlighted_file(window, cx);
                     this.review_pane
                         .update(cx, |pane, cx| pane.mark_viewed_and_next(highlighted, cx));
                 }
@@ -1923,7 +2168,9 @@ impl Render for Workspace {
                         let tree = this.explorer.read(cx).tree.read(cx).focus_handle(cx);
                         tree.focus(window, cx);
                     }
-                    None if this.sidebar_focus(cx).contains_focused(window, cx) => {
+                    None if this.sidebar_focus(cx).contains_focused(window, cx)
+                        || this.message_focus(cx).contains_focused(window, cx) =>
+                    {
                         this.restore_focus(window, cx)
                     }
                     None => cx.propagate(),
@@ -1989,6 +2236,7 @@ impl Render for Workspace {
                                     .when_some(undo_note, |row, note| row.child(note))
                                     .when_some(split_note, |row, note| row.child(note))
                                     .when_some(note, |row, note| row.child(note))
+                                    .when_some(work_note, |row, note| row.child(note))
                                     .children(notices),
                             )
                             .when_some(self.message.clone(), |bar, message| {
@@ -2006,6 +2254,7 @@ impl Render for Workspace {
                                 )
                             })
                             .child(div().flex_1())
+                            .when_some(part_note, |bar, note| bar.child(note))
                             .when_some(whitespace_note, |bar, note| bar.child(note))
                             .when_some(viewed_note, |bar, note| bar.child(note))
                             .when_some(commits_note, |bar, note| bar.child(note))
@@ -2029,6 +2278,7 @@ impl Render for Workspace {
                     viewed_row,
                     &files,
                     &self.drafts,
+                    self.change_rows(),
                     window,
                     cx,
                 )

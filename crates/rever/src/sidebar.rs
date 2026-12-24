@@ -8,7 +8,7 @@ use gpui_kit::{
     component::{Icon, h_flex, list::ListItem, menu::PopupMenuItem, tree::TreeState},
     div, px,
 };
-use rever_core::{FileStatus, UiMsg};
+use rever_core::{Change, FileStatus, Part, UiMsg};
 use rever_ui::{MENU_ROW_HEIGHT, Palette, option_row};
 
 use crate::targets::display_text;
@@ -28,6 +28,8 @@ pub const TREE_PADDING_BOTTOM: f32 = 14.;
 pub enum SidebarEvent {
     Send(UiMsg),
     Jump(Arc<str>),
+    Show(Part, Arc<str>),
+    Change(Change),
     Say(&'static str),
 }
 

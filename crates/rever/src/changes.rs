@@ -5,8 +5,8 @@ use std::{
 };
 
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, Focusable as _, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
+    Action, App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
     Window,
     base::{TestTextExt as _, actions::Confirm},
@@ -20,7 +20,10 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px,
 };
-use rever_core::{FileDiff, FileStatus, Review, ReviewId, UiMsg, is_shown, is_viewed};
+use rever_core::{
+    Change, Entry, FileDiff, FileStatus, Files, Part, Review, ReviewId, Target, UiMsg, is_shown,
+    is_viewed,
+};
 use rever_ui::{MENU_ROW_HEIGHT, Palette, key_text, menu, option_row, path_tree};
 
 use crate::{
@@ -32,7 +35,7 @@ use crate::{
         select_on_right_press, selected_file, tree_row,
     },
     targets::{display_text, text_tooltip},
-    workspace::MarkViewedAndNext,
+    workspace::{MarkViewedAndNext, StageAll, StageFile, UnstageAll},
 };
 
 const MARK_LABEL_GAP: f32 = 4.;
@@ -41,6 +44,8 @@ pub struct ChangesView {
     pub(crate) tree: Entity<TreeState>,
     review: Option<Arc<Review>>,
     by_path: Rc<HashMap<Arc<str>, Arc<FileDiff>>>,
+    rows: Rc<HashMap<SharedString, (Part, Entry)>>,
+    grouped: bool,
     hide_viewed: bool,
     all_viewed: bool,
     as_tree: bool,
@@ -76,6 +81,8 @@ impl ChangesView {
             tree,
             review: None,
             by_path: Rc::default(),
+            rows: Rc::default(),
+            grouped: false,
             hide_viewed: false,
             all_viewed: false,
             as_tree: true,
@@ -96,12 +103,14 @@ impl ChangesView {
             return;
         }
 
-        let (files_changed, viewed_changed) = self.review.as_ref().map_or((true, true), |old| {
-            (
-                !Arc::ptr_eq(&old.files, &review.files),
-                !Arc::ptr_eq(&old.viewed, &review.viewed),
-            )
-        });
+        let (files_changed, viewed_changed, groups_changed) =
+            self.review.as_ref().map_or((true, true, true), |old| {
+                (
+                    !Arc::ptr_eq(&old.files, &review.files),
+                    !Arc::ptr_eq(&old.viewed, &review.viewed),
+                    !Arc::ptr_eq(&old.staging, &review.staging) || old.part != review.part,
+                )
+            });
         self.review = Some(review.clone());
         self.hide_viewed = hide_viewed;
         if files_changed {
@@ -113,7 +122,7 @@ impl ChangesView {
                     .collect(),
             );
         }
-        if files_changed || hide_changed || (viewed_changed && hide_viewed) {
+        if files_changed || hide_changed || (viewed_changed && hide_viewed) || groups_changed {
             self.rebuild(cx);
         }
         cx.notify();
@@ -130,48 +139,182 @@ impl ChangesView {
         cx.notify();
     }
 
+    pub fn selected_row(&self, window: &Window, cx: &App) -> Option<(Part, Arc<str>)> {
+        let id = selected_file(&self.tree, window, cx)?;
+        // the kit takes a group with every row hidden for a file
+        if path_of(&id, self.grouped).is_empty() {
+            return None;
+        }
+        Some(match self.rows.get(&*id) {
+            Some((part, entry)) => (*part, entry.path.clone()),
+            None => (Part::All, id),
+        })
+    }
+
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let Some(review) = &self.review else {
             return;
         };
         let hide = self.hide_viewed;
-        let paths = review
-            .files
-            .iter()
-            .filter(|file| is_shown(review, file, hide))
-            .map(|file| file.new_path.clone())
-            .collect::<Vec<_>>();
-        self.all_viewed = paths.is_empty() && !review.files.is_empty();
-        let items = if self.as_tree {
-            path_tree(paths.iter().map(|path| &**path), true, |dir| {
-                !self.closed.contains(dir)
-            })
+        let as_tree = self.as_tree;
+        let closed = &self.closed;
+        let by_path = &self.by_path;
+        let grouped = has_groups(review);
+        let mut rows: HashMap<SharedString, (Part, Entry)> = HashMap::new();
+        let items = if grouped {
+            let mut heads = Vec::new();
+            for (part, label, entries) in [
+                (Part::Staged, "Staged", &review.staging.staged),
+                (Part::Unstaged, "Unstaged", &review.staging.unstaged),
+            ] {
+                if entries.is_empty() {
+                    continue;
+                }
+                let shown: Vec<&Entry> = entries
+                    .iter()
+                    .filter(|&entry| {
+                        !(hide && viewed_row(review, by_path, Some((part, entry)), &entry.path))
+                    })
+                    .collect();
+                let mut children = if as_tree {
+                    path_tree(shown.iter().map(|&entry| &*entry.path), true, |dir| {
+                        !closed.contains(&*row_id(part, dir))
+                    })
+                } else {
+                    shown
+                        .iter()
+                        .map(|entry| TreeItem::new(entry.path.to_string(), entry.path.to_string()))
+                        .collect()
+                };
+                prefix_ids(&mut children, &row_id(part, ""));
+                rows.extend(
+                    shown
+                        .iter()
+                        .map(|&entry| (row_id(part, &entry.path), (part, entry.clone()))),
+                );
+                let head = row_id(part, "");
+                heads.push(
+                    TreeItem::new(head.clone(), label)
+                        .expanded(!closed.contains(&head))
+                        .children(children),
+                );
+            }
+            heads
         } else {
-            paths
+            let paths = review
+                .files
                 .iter()
-                .map(|path| TreeItem::new(path.to_string(), path.to_string()))
-                .collect()
+                .filter(|file| is_shown(review, file, hide))
+                .map(|file| file.new_path.clone())
+                .collect::<Vec<_>>();
+            if as_tree {
+                path_tree(paths.iter().map(|path| &**path), true, |dir| {
+                    !closed.contains(dir)
+                })
+            } else {
+                paths
+                    .iter()
+                    .map(|path| TreeItem::new(path.to_string(), path.to_string()))
+                    .collect()
+            }
         };
+        self.all_viewed = items.is_empty() && !review.files.is_empty();
+        self.rows = Rc::new(rows);
+        self.grouped = grouped;
 
         self.tree.update(cx, |tree, cx| tree.set_items(items, cx));
         self.select_active(cx);
     }
 
-    fn jump(&mut self, path: Arc<str>, cx: &mut Context<Self>) {
+    fn jump(&mut self, part: Part, path: Arc<str>, cx: &mut Context<Self>) {
         // the pane reports the file only once its diff is parsed
         self.active = Some(path.clone().into());
-        cx.emit(SidebarEvent::Jump(path));
+        cx.emit(SidebarEvent::Show(part, path));
     }
 
     fn select_active(&mut self, cx: &mut Context<Self>) {
+        let part = self.review.as_ref().map_or(Part::All, |review| review.part);
+        let parts: &[Part] = match (self.grouped, part) {
+            (false, _) => &[Part::All],
+            (true, Part::All) => &[Part::Unstaged, Part::Staged],
+            (true, Part::Staged) => &[Part::Staged],
+            (true, Part::Unstaged) => &[Part::Unstaged],
+        };
         let active = self.active.clone();
         self.tree.update(cx, |tree, cx| {
-            let index = active.as_ref().and_then(|active| tree.index_of(active));
+            let index = active.as_ref().and_then(|active| {
+                parts
+                    .iter()
+                    .find_map(|part| tree.index_of(&row_id(*part, active)))
+            });
             tree.set_selected_index(index, cx);
             if let Some(index) = index {
                 tree.scroll_to_item(index, ScrollStrategy::Nearest);
             }
         });
+    }
+}
+
+fn has_groups(review: &Review) -> bool {
+    !review.staging.conflicts && (!review.staging.staged.is_empty() || review.part != Part::All)
+}
+
+fn row_id(part: Part, path: &str) -> SharedString {
+    let prefix = match part {
+        Part::All => "",
+        Part::Staged => "staged:",
+        Part::Unstaged => "unstaged:",
+    };
+    format!("{prefix}{path}").into()
+}
+
+// a path may have a colon too, so only the first one counts
+fn path_of(id: &str, grouped: bool) -> &str {
+    if grouped {
+        id.split_once(':').map_or(id, |(_, path)| path)
+    } else {
+        id
+    }
+}
+
+fn prefix_ids(items: &mut [TreeItem], prefix: &str) {
+    for item in items {
+        item.id = format!("{prefix}{}", item.id).into();
+        prefix_ids(&mut item.children, prefix);
+    }
+}
+
+fn viewed_row(
+    review: &Review,
+    by_path: &HashMap<Arc<str>, Arc<FileDiff>>,
+    group: Option<(Part, &Entry)>,
+    path: &str,
+) -> bool {
+    let on_screen = by_path
+        .get(path)
+        .is_some_and(|file| is_viewed(review, file));
+    match group {
+        None => on_screen,
+        Some((Part::Staged, entry)) => review.viewed.get(&entry.path) == Some(&entry.blob),
+        Some(_) => review.part != Part::Staged && on_screen,
+    }
+}
+
+// a mark records the text on screen, so it shows on a row only when that text is the row's
+fn can_mark(
+    review: &Review,
+    by_path: &HashMap<Arc<str>, Arc<FileDiff>>,
+    group: Option<(Part, &Entry)>,
+    path: &str,
+    viewed: bool,
+) -> bool {
+    let on_screen = by_path.get(path);
+    match group {
+        Some((Part::Staged, entry)) if !viewed => {
+            on_screen.is_some_and(|file| file.blob == entry.blob)
+        }
+        Some((Part::Unstaged, _)) => review.part != Part::Staged && on_screen.is_some(),
+        _ => on_screen.is_some(),
     }
 }
 
@@ -191,36 +334,57 @@ pub(crate) fn open_in_editor_item<V: EventEmitter<SidebarEvent>>(
     })
 }
 
+fn change_item<V: EventEmitter<SidebarEvent>, A: Action + 'static>(
+    view: WeakEntity<V>,
+    label: &'static str,
+    key: A,
+    change: Change,
+) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, cx| {
+        option_row(label, key_text(&key, cx), cx).h(px(MENU_ROW_HEIGHT))
+    })
+    .accessibility_label(label)
+    .on_click(move |_, _, cx| {
+        view.update(cx, |_, cx| cx.emit(SidebarEvent::Change(change.clone())))
+            .ok();
+    })
+}
+
 impl Render for ChangesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = *cx.global::<Palette>();
         let view = cx.entity().downgrade();
         let as_tree = self.as_tree;
+        let grouped = self.grouped;
         let by_path = self.by_path.clone();
+        let rows = self.rows.clone();
         let review = self.review.clone();
         let row_view = view.clone();
         let row_review = review.clone();
         let menu_by_path = by_path.clone();
+        let menu_rows = rows.clone();
         let tree_state = self.tree.clone();
         let tree_focus = self.tree.focus_handle(cx);
 
         let tree = Tree::new(&self.tree, move |index, entry, selected, window, _| {
             let item = entry.item();
-            let path = item.id.clone();
+            let id = item.id.clone();
+            let path = path_of(&id, grouped);
+            let text = if path.is_empty() { &*item.label } else { path };
+            let group = rows.get(&id).map(|(part, found)| (*part, found));
             let (folder, label) = match path.rsplit_once('/') {
                 Some((folder, name)) if !as_tree => {
                     (Some(display_text(folder)), display_text(name))
                 }
                 _ => (None, display_text(&item.label)),
             };
-            let depth = if as_tree { entry.depth() } else { 0 };
             let focused_row = selected && tree_focus.is_focused(window);
-            let row = ListItem::new(SharedString::from(format!("change-{path}")))
+            let row = ListItem::new(SharedString::from(format!("change-{id}")))
                 .aria_selected(selected)
                 .h(px(ROW_HEIGHT))
                 .py_0()
                 .px_0()
-                .accessibility_label(display_text(&path));
+                .accessibility_label(display_text(text));
             let name = |color: Hsla| {
                 div()
                     .min_w_0()
@@ -230,50 +394,56 @@ impl Render for ChangesView {
                     .test_text(label.clone())
             };
 
-            if entry.is_folder() {
+            if entry.is_folder() || path.is_empty() {
                 return row.child(
-                    tree_row(&path, depth, &palette)
-                        .child(folder_icon(&path, entry.is_expanded(), &palette))
+                    tree_row(&id, entry.depth(), &palette)
+                        .child(folder_icon(&id, entry.is_expanded(), &palette))
                         .child(name(palette.text))
                         .when(focused_row, |row| row.child(focus_border(&palette)))
                         .id("folder-tip")
-                        .tooltip(text_tooltip(display_text(&path))),
+                        .tooltip(text_tooltip(display_text(text))),
                 );
             }
 
-            let file = by_path.get(&*path);
-            let viewed = file
-                .zip(row_review.as_ref())
-                .is_some_and(|(file, review)| is_viewed(review, file));
+            let (status, old_path) = match group {
+                Some((_, found)) => (Some(found.status), found.old_path.clone()),
+                None => {
+                    let file = by_path.get(path);
+                    (
+                        file.map(|file| file.status),
+                        file.filter(|file| file.status == FileStatus::Renamed)
+                            .map(|file| file.old_path.clone()),
+                    )
+                }
+            };
+            let viewed = row_review
+                .as_ref()
+                .is_some_and(|review| viewed_row(review, &by_path, group, path));
             let color = if viewed {
                 palette.faint
             } else {
-                file.map_or(palette.text, |file| file_color(file.status, &palette))
+                status.map_or(palette.text, |status| file_color(status, &palette))
             };
-            let renamed_from = file
-                .filter(|file| file.status == FileStatus::Renamed)
-                .map(|file| {
-                    let old = &*file.old_path;
-                    let base = old.rsplit_once('/').map_or(old, |(_, base)| base);
-                    display_text(&format!("← {base}"))
-                });
-            let tip = file
-                .filter(|file| file.status == FileStatus::Renamed)
-                .map_or_else(
-                    || display_text(&path),
-                    |file| display_text(&format!("{path} ← {}", file.old_path)),
-                );
+            let renamed_from = old_path.as_deref().map(|old| {
+                let base = old.rsplit_once('/').map_or(old, |(_, base)| base);
+                display_text(&format!("← {base}"))
+            });
+            let tip = old_path.as_deref().map_or_else(
+                || display_text(path),
+                |old| display_text(&format!("{path} ← {old}")),
+            );
             let jump_view = row_view.clone();
-            let jump_path: Arc<str> = Arc::from(&*path);
+            let jump_path: Arc<str> = Arc::from(path);
+            let part = group.map_or(Part::All, |(part, _)| part);
 
             select_on_right_press(row, &tree_state, index)
                 .on_click(move |_, _, cx| {
                     jump_view
-                        .update(cx, |this, cx| this.jump(jump_path.clone(), cx))
+                        .update(cx, |this, cx| this.jump(part, jump_path.clone(), cx))
                         .ok();
                 })
                 .child(
-                    tree_row(&path, depth, &palette)
+                    tree_row(&id, entry.depth(), &palette)
                         .id("file-tip")
                         .tooltip(text_tooltip(tip))
                         .child(
@@ -314,7 +484,7 @@ impl Render for ChangesView {
                         .when(viewed, |row| {
                             row.child(
                                 div()
-                                    .id(SharedString::from(format!("viewed-mark-{path}")))
+                                    .id(SharedString::from(format!("viewed-mark-{id}")))
                                     .flex_none()
                                     .ml_auto()
                                     .child(
@@ -334,13 +504,30 @@ impl Render for ChangesView {
             let Some(review) = &review else {
                 return popup;
             };
-            if entry.is_folder() {
-                return popup;
+            let id = entry.item().id.clone();
+            let path = path_of(&id, grouped);
+            if entry.is_folder() || path.is_empty() {
+                let head = if id == row_id(Part::Staged, "") {
+                    change_item(
+                        view.clone(),
+                        "Unstage all",
+                        UnstageAll,
+                        Change::Unstage(Files::All),
+                    )
+                } else if id == row_id(Part::Unstaged, "") {
+                    change_item(
+                        view.clone(),
+                        "Stage all",
+                        StageAll,
+                        Change::Stage(Files::All),
+                    )
+                } else {
+                    return popup;
+                };
+                return menu(popup).item(head);
             }
-            let path: Arc<str> = Arc::from(&*entry.item().id);
-            let viewed = menu_by_path
-                .get(&*path)
-                .is_some_and(|file| is_viewed(review, file));
+            let group = menu_rows.get(&id).map(|(part, found)| (*part, found));
+            let viewed = viewed_row(review, &menu_by_path, group, path);
             let label = if viewed {
                 "Mark as not viewed"
             } else {
@@ -353,6 +540,7 @@ impl Render for ChangesView {
             };
 
             let review_id = review.review_id;
+            let path: Arc<str> = Arc::from(path);
             let mark_view = view.clone();
             let mark_path = path.clone();
             let mark = PopupMenuItem::element(move |_, cx| {
@@ -375,8 +563,37 @@ impl Render for ChangesView {
                 toggle_view.update(cx, |this, cx| this.toggle_tree(cx)).ok();
             });
 
-            menu(popup)
-                .item(mark)
+            let mut items = menu(popup);
+            if can_mark(review, &menu_by_path, group, &path, viewed) {
+                items = items.item(mark);
+            }
+            if matches!(review.target, Target::WorkingTree) {
+                let stage = match group {
+                    Some((Part::Staged, _)) => change_item(
+                        view.clone(),
+                        "Unstage file",
+                        StageFile,
+                        Change::Unstage(Files::One(path.clone())),
+                    ),
+                    _ => change_item(
+                        view.clone(),
+                        "Stage file",
+                        StageFile,
+                        Change::Stage(Files::One(path.clone())),
+                    ),
+                };
+                items = items.item(stage);
+                if group.is_none() {
+                    items = items.item(change_item(
+                        view.clone(),
+                        "Stage all",
+                        StageAll,
+                        Change::Stage(Files::All),
+                    ));
+                }
+            }
+
+            items
                 .item(open_in_editor_item(view.clone(), review_id, path.clone()))
                 .item(copy_path_item(view.clone(), path))
                 .separator()
@@ -389,8 +606,8 @@ impl Render for ChangesView {
             .size_full()
             .relative()
             .capture_action(cx.listener(|this, _: &Confirm, window, cx| {
-                if let Some(path) = selected_file(&this.tree, window, cx) {
-                    this.jump(path, cx);
+                if let Some((part, path)) = this.selected_row(window, cx) {
+                    this.jump(part, path, cx);
                 }
             }))
             .child(tree)

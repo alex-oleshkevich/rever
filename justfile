@@ -11,13 +11,13 @@ lint:
     cargo clippy --workspace --all-targets -- -D warnings
 
 test:
-    cargo test --workspace
+    env -u GIT_SSH -u GIT_SSH_COMMAND cargo test --workspace
 
 test-one crate test:
-    cargo test -p {{crate}} {{test}}
+    env -u GIT_SSH -u GIT_SSH_COMMAND cargo test -p {{crate}} {{test}}
 
 test-file crate file:
-    cargo test -p {{crate}} --test {{file}}
+    env -u GIT_SSH -u GIT_SSH_COMMAND cargo test -p {{crate}} --test {{file}}
 
 clean-one crate:
     cargo clean -p {{crate}}

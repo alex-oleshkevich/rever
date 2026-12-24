@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Effect, ReviewId, State,
     review::{repo_path, review_mut, take_id},
+    staging::SavedMessage,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -58,6 +59,7 @@ pub struct DraftInput {
 pub struct SavedReview {
     pub viewed: Arc<BTreeMap<Arc<str>, Arc<str>>>,
     pub drafts: Arc<[Draft]>,
+    pub message: SavedMessage,
     #[serde(skip)]
     pub problem: Option<String>,
 }

@@ -4,10 +4,11 @@ mod repo;
 
 pub use repo::{
     FixtureRepo, build_clean_repo, build_diff_repo, build_repo_with_changes, build_sidebar_repo,
-    build_stress_repo, clean_repo, diff_repo, empty_repo, repo_with_changes, sidebar_repo,
+    build_staging_repo, build_stress_repo, clean_repo, diff_repo, empty_repo, remote_pair,
+    repo_with_changes, sidebar_repo, staging_repo,
 };
 #[cfg(unix)]
-pub use repo::{editor_bin, fake_editor, fake_git, slow_git};
+pub use repo::{editor_bin, fake_editor, fake_git, own_git, slow_git};
 
 pub const FILE_COUNT: usize = 2_000;
 pub const BIG_FILE_INDEX: usize = 0;

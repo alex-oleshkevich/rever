@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::draft::{Draft, DraftId, SavedReview, Stored};
+use crate::staging::{Part, SavedMessage, Staging, Work, drop_landed};
 use crate::{Effect, NoticeSource, Settings, State, show_notice};
 
 const MIN_GIT: (u32, u32) = (2, 40);
@@ -102,6 +103,7 @@ pub struct Project {
     pub source: Source,
     pub name: Arc<str>,
     pub load: ProjectLoad,
+    pub work: Work,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,6 +128,10 @@ pub struct Review {
     pub stored: Stored,
     pub listing: Listing,
     pub open_file: Option<OpenFile>,
+    pub staging: Arc<Staging>,
+    pub part: Part,
+    pub load_id: JobId,
+    pub message: SavedMessage,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -206,6 +212,7 @@ pub enum GitJob {
         hide_whitespace: bool,
         collapse_generated: bool,
         expanded: Arc<[Arc<str>]>,
+        part: Part,
     },
     ListFiles {
         repo: Arc<Path>,
@@ -224,6 +231,7 @@ pub enum GitOutput {
     Review {
         files: Arc<[Arc<FileDiff>]>,
         commits: Option<Arc<[Commit]>>,
+        staging: Option<Arc<Staging>>,
     },
     Paths(Arc<[Arc<str>]>),
     File(FileText),
@@ -252,11 +260,8 @@ pub fn default_target(repo: &Repo) -> Target {
     }
 }
 
-pub fn target_choices(repo: &Repo, current: &Target) -> Vec<Target> {
-    let mut choices = Vec::new();
-    if repo.dirty || *current == Target::WorkingTree {
-        choices.push(Target::WorkingTree);
-    }
+pub fn target_choices(repo: &Repo) -> Vec<Target> {
+    let mut choices = vec![Target::WorkingTree];
     if let Some(base) = &repo.base {
         choices.extend(
             repo.branches
@@ -358,6 +363,7 @@ pub(crate) fn remember_projects(
             source,
             name,
             load: ProjectLoad::NotOpened,
+            work: Work::Idle,
         });
     }
     state.projects = projects.into();
@@ -375,6 +381,7 @@ pub(crate) fn open_project(state: &mut State, source: Source) -> Vec<Effect> {
             name: path.display().to_string().into(),
             source,
             load: ProjectLoad::NotOpened,
+            work: Work::Idle,
         },
     };
     let project_id = project.project_id;
@@ -436,15 +443,17 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
                 old.viewed.clone(),
                 old.drafts.clone(),
                 old.stored,
+                old.message.clone(),
             )
         });
-    let (history, commits, viewed, drafts, stored) = carried.unwrap_or_else(|| {
+    let (history, commits, viewed, drafts, stored, message) = carried.unwrap_or_else(|| {
         (
             target.clone(),
             Arc::default(),
             Arc::default(),
             Arc::default(),
             Stored::Loading,
+            SavedMessage::default(),
         )
     });
 
@@ -465,6 +474,10 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
         stored,
         listing: Listing::Idle,
         open_file: None,
+        staging: Arc::default(),
+        part: Part::All,
+        load_id: job_id,
+        message,
     };
     Arc::make_mut(&mut state.reviews).insert(review_id, Arc::new(review));
     state.active_project_id = Some(project_id);
@@ -477,6 +490,7 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
             hide_whitespace: state.hide_whitespace,
             collapse_generated,
             expanded: Arc::default(),
+            part: Part::All,
         },
     ));
     if stored == Stored::Loading {
@@ -507,12 +521,36 @@ pub(crate) fn git_done(
         .find(|review| review.load == Load::Loading { job_id })
     {
         let review = Arc::make_mut(review);
+        let review_id = review.review_id;
         match result {
-            Ok(GitOutput::Review { files, commits }) => {
+            Ok(GitOutput::Review {
+                files,
+                commits,
+                staging,
+            }) => {
                 review.load = Load::Ready;
-                review.files = files;
-                if let Some(commits) = commits {
+                let mut changed = false;
+                if review.files != files {
+                    review.files = files;
+                    changed = true;
+                }
+                if let Some(commits) = commits
+                    && review.commits != commits
+                {
                     review.commits = commits;
+                    changed = true;
+                }
+                if let Some(staging) = staging
+                    && review.staging != staging
+                {
+                    review.staging = staging;
+                    changed = true;
+                }
+                if changed {
+                    review.load_id = job_id;
+                }
+                if review.staging.conflicts {
+                    review.part = Part::All;
                 }
             }
             Ok(GitOutput::Repo(_) | GitOutput::Paths(_) | GitOutput::File(_)) => {
@@ -520,7 +558,7 @@ pub(crate) fn git_done(
             }
             Err(text) => review.load = Load::Failed(text.into()),
         }
-        return Vec::new();
+        return drop_landed(state, review_id);
     }
 
     if let Some(review) = Arc::make_mut(&mut state.reviews)
@@ -591,7 +629,16 @@ fn project_done(state: &mut State, index: usize, result: Result<GitOutput, Strin
         .position(|project| project.source == source && project.project_id != project_id)
     {
         let other_active = state.active_project_id == Some(projects[other].project_id);
-        projects.remove(if other_active { index } else { other });
+        let (kept, gone) = if other_active {
+            (other, index)
+        } else {
+            (index, other)
+        };
+        // a running write has to end on an entry that is still there
+        if matches!(projects[gone].work, Work::Running { .. }) {
+            projects[kept].work = projects[gone].work.clone();
+        }
+        projects.remove(gone);
     }
     state.projects = projects.into();
 
@@ -724,6 +771,12 @@ pub(crate) fn review_state_loaded(
     let history = review.history.clone();
     let had_marks = !review.viewed.is_empty();
     let made_meanwhile = review.drafts.to_vec();
+    let had_message = !review.message.text.is_empty();
+    let message = if had_message {
+        review.message.clone()
+    } else {
+        saved.message
+    };
     let mut viewed = (*saved.viewed).clone();
     viewed.extend(
         review
@@ -747,7 +800,9 @@ pub(crate) fn review_state_loaded(
         review.viewed = viewed.clone();
         review.drafts = drafts.clone();
         review.stored = Stored::Loaded;
+        review.message = message.clone();
     }
+    let dropped = drop_landed(state, review_id);
     if let Some(problem) = saved.problem {
         show_notice(state, NoticeSource::Action, problem);
     }
@@ -760,6 +815,10 @@ pub(crate) fn review_state_loaded(
             viewed,
         ));
     }
+    if had_message {
+        effects.push(Effect::SaveMessage(repo.clone(), message));
+    }
+    effects.extend(dropped);
     if had_drafts {
         effects.push(Effect::SaveDrafts(repo, history, drafts));
     }
@@ -907,7 +966,18 @@ pub(crate) fn repo_path(state: &State, project_id: ProjectId) -> Option<Arc<Path
     }
 }
 
-fn reload(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
+pub(crate) fn show_part(state: &mut State, review_id: ReviewId, part: Part) -> Vec<Effect> {
+    let Some(review) = review_mut(state, review_id) else {
+        return Vec::new();
+    };
+    if review.part == part {
+        return Vec::new();
+    }
+    review.part = part;
+    reload(state, review_id)
+}
+
+pub(crate) fn reload(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
     let Some(repo_path) = active_repo(state).map(|repo| repo.path.clone()) else {
         return Vec::new();
     };
@@ -931,6 +1001,7 @@ fn reload(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
             hide_whitespace,
             collapse_generated,
             expanded: review.expanded.clone(),
+            part: review.part,
         },
     ));
     effects

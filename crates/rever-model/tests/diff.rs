@@ -2,9 +2,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rever_model::{
-    Branch, Effect, FileDiff, FileKind, FileStatus, GitJob, GitOutput, JobId, Load, Msg, ProjectId,
-    Repo, ReviewId, SavedReview, Setting, Settings, Source, State, Target, UiMsg, active_settings,
-    starts_collapsed, update,
+    Branch, Effect, FileDiff, FileKind, FileStatus, GitJob, GitOutput, JobId, Load, Msg, Part,
+    ProjectId, Repo, ReviewId, SavedReview, Setting, Settings, Source, State, Target, UiMsg,
+    active_settings, starts_collapsed, update,
 };
 
 fn sample_repo(dirty: bool, head: Option<&str>, base: Option<&str>) -> Repo {
@@ -65,6 +65,7 @@ fn load(
         hide_whitespace,
         collapse_generated,
         expanded: expanded.iter().map(|path| Arc::from(*path)).collect(),
+        part: Part::All,
     }
 }
 
@@ -97,6 +98,7 @@ fn ready() -> State {
             Ok(GitOutput::Review {
                 files: files(),
                 commits: Some(Arc::from([])),
+                staging: None,
             }),
         ),
     );
@@ -174,6 +176,7 @@ fn hide_whitespace_reloads_the_review() {
             Ok(GitOutput::Review {
                 files: other_files(),
                 commits: Some(Arc::from([])),
+                staging: None,
             }),
         ),
     );
@@ -211,6 +214,7 @@ fn hide_whitespace_cancels_a_running_load() {
             Ok(GitOutput::Review {
                 files: files(),
                 commits: Some(Arc::from([])),
+                staging: None,
             }),
         ),
     );
@@ -485,6 +489,7 @@ fn a_new_target_starts_unexpanded() {
             Ok(GitOutput::Review {
                 files: other_files(),
                 commits: Some(Arc::from([])),
+                staging: None,
             }),
         ),
     );

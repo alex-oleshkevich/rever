@@ -18,10 +18,10 @@ use crate::review_pane::{
 use crate::settings::OpenSettings;
 use crate::targets::{display_text, text_tooltip};
 use crate::workspace::{
-    ExportReview, FocusSidebar, GoToFile, GoToThread, MarkViewedAndNext, OpenCommandPalette,
-    OpenFolder, ShowKeyboardShortcuts, SwitchProject, SwitchReview, ToggleAssistant,
-    ToggleDiffMode, ToggleFileTree, ToggleSidebar, ToggleTerminal, ToggleTheme, ToggleViewedHidden,
-    ToggleWhitespace, ToggleZen,
+    Commit, ExportReview, FocusSidebar, GoToFile, GoToThread, MarkViewedAndNext,
+    OpenCommandPalette, OpenFolder, ShowKeyboardShortcuts, StageFile, SwitchProject, SwitchReview,
+    ToggleAssistant, ToggleDiffMode, ToggleFileTree, ToggleSidebar, ToggleTerminal, ToggleTheme,
+    ToggleViewedHidden, ToggleWhitespace, ToggleZen, WriteCommit,
 };
 
 type KeyPair = (&'static str, Box<dyn Action>, Box<dyn Action>);
@@ -57,6 +57,7 @@ pub fn view(
     viewed: Option<bool>,
     files: &[Arc<str>],
     drafts: &[PlacedDraft],
+    change_rows: Vec<(&'static str, Box<dyn Action>)>,
     window: &Window,
     cx: &App,
 ) -> Command {
@@ -120,6 +121,11 @@ pub fn view(
                 .chain(switch_review)
                 .chain([command_item("Switch project", Box::new(SwitchProject))])
                 .chain(export_review)
+                .chain(
+                    change_rows
+                        .into_iter()
+                        .map(|(label, action)| command_item(label, action)),
+                )
                 .chain([
                     command_item("Open folder…", Box::new(OpenFolder)),
                     command_item("Toggle theme", Box::new(ToggleTheme)),
@@ -197,11 +203,14 @@ pub fn view(
             ];
             let mut navigate_items = pair_items(pairs, cx);
             navigate_items.extend(shortcut_items(navigate, cx));
-            let review: [(&'static str, Box<dyn Action>); 4] = [
+            let review: [(&'static str, Box<dyn Action>); 7] = [
                 ("Comment", Box::new(Comment)),
                 ("Suggest change", Box::new(SuggestChange)),
                 ("Mark viewed and go to next", Box::new(MarkViewedAndNext)),
                 ("Unified or split", Box::new(ToggleDiffMode)),
+                ("Stage file", Box::new(StageFile)),
+                ("Write commit message", Box::new(WriteCommit)),
+                ("Commit", Box::new(Commit)),
             ];
             let comment_box: [(&'static str, Box<dyn Action>); 2] = [
                 ("Comment", Box::new(AddComment)),

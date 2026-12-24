@@ -12,8 +12,8 @@ use gpui_kit::{
 use rever::nav::nav_lines;
 use rever::review_pane::{Cursor, PaneEvent, ReviewPane};
 use rever_core::{
-    FileDiff, FileKind, FileStatus, Listing, Load, ProjectId, Review, ReviewId, Settings, Stored,
-    Target, UiMsg,
+    FileDiff, FileKind, FileStatus, JobId, Listing, Load, ProjectId, Review, ReviewId, Settings,
+    Stored, Target, UiMsg,
 };
 use rever_ui::Metrics;
 
@@ -39,6 +39,7 @@ const BLOCK_TAIL: usize = 60;
 const BELOW_TOP: usize = 15;
 // the kit measures the pinned header without its 1 px lower border
 const EDGE: Pixels = px(1.5);
+const LANE_INSET: f32 = 8.;
 
 struct Harness {
     window: AnyWindowHandle,
@@ -519,6 +520,10 @@ fn review(id: u64, files: Vec<FileDiff>) -> Review {
         open_file: None,
         drafts: Arc::default(),
         stored: Stored::Loaded,
+        staging: Arc::default(),
+        part: Default::default(),
+        load_id: JobId(0),
+        message: Default::default(),
     }
 }
 
@@ -1766,6 +1771,38 @@ async fn a_click_on_a_line_sets_the_cursor(cx: &mut TestAppContext) {
     harness.scroll_to(cx, "lines.txt", 30);
 
     harness.click_label(cx, "Select Modified line 31");
+
+    assert_eq!(harness.cursor(cx), new_side("lines.txt", 31));
+}
+
+// AC 33
+// GIVEN lines.txt, 60 lines with line 30 changed, the cursor on Original line 30
+// WHEN the gap between line number and sign is clicked on the row of Modified line 31
+// THEN cursor() is the Modified line 31 of lines.txt
+#[gpui_kit::test]
+async fn a_click_beside_the_line_number_sets_the_cursor(cx: &mut TestAppContext) {
+    let harness = open(cx, WIDE).await;
+    harness.show(
+        cx,
+        &review(1, vec![long_file("lines.txt", 60, 30)]),
+        &context_99(),
+    );
+    harness.scroll_to(cx, "lines.txt", 30);
+    let at = cx
+        .update_window(harness.window, |_, window, _| {
+            let lane = window.find("cursor-bar").bounds();
+            let row = window.find_by_label("Select Modified line 31").bounds();
+            Point::new(lane.left() + px(LANE_INSET), row.center().y)
+        })
+        .unwrap();
+
+    cx.update_window(harness.window, |_, window, cx| {
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .unwrap();
+    harness.settle(cx);
 
     assert_eq!(harness.cursor(cx), new_side("lines.txt", 31));
 }

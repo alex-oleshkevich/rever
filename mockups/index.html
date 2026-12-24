@@ -221,7 +221,7 @@ mark.w { background: transparent; color: inherit; border-radius: 2px; }
 .qrow .keys { display: inline-flex; gap: 3px; }
 .qrow:focus-visible, .seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .ov .desc a { color: var(--accent); overflow-wrap: anywhere; }
-body.first #leftBody, body.first #targetPicker, body.first #submitBtn, body.first #toolbar { visibility: hidden; }
+body.first #leftBody, body.first #targetPicker, body.first #submitBtn, body.first #toolbar, body.first #commitBox { visibility: hidden; }
 .blocker { position: fixed; inset: 34px 0 0; z-index: 30; display: grid; place-items: center; background: var(--bg); font-family: var(--ui); }
 .blocker[hidden] { display: none; }
 .blocker b { font-weight: 600; }
@@ -399,6 +399,19 @@ footer .tb { height: 20px; }
 .spage .none { padding: 16px 0; color: var(--faint); }
 .spage .err { padding: 10px 0; color: var(--del); font-family: var(--mono); font-size: 12px; }
 .spage .foot { display: flex; gap: 6px; padding-top: 16px; max-width: 680px; }
+.commit-box { display: flex; flex-direction: column; gap: 8px; padding: 8px; border-top: 1px solid var(--line); flex: none; }
+.commit-box[hidden] { display: none; }
+.commit-box textarea { width: 100%; height: auto; min-height: calc(2lh + 14px); max-height: calc(8lh + 14px); resize: none; padding: 6px 8px; background: var(--editor); line-height: 1.45; }
+.commit-box textarea:not(:placeholder-shown) { field-sizing: content; }
+.commit-box textarea:placeholder-shown { overflow: hidden; }
+.commit-box textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.commit-box .cwait { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.commit-box .cfail { color: var(--del); overflow-wrap: anywhere; }
+.commit-box pre { margin: 0; max-height: 8lh; overflow: auto; flex: none; font: var(--code-size)/1.5 var(--mono); color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.commit-box .crow { display: flex; gap: 4px; }
+.commit-box .crow button { white-space: nowrap; }
+.commit-box .crow .outline:not(.push) { flex: none; }
+.commit-box .crow .push { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .kv { width: 100%; max-width: 680px; border-collapse: collapse; margin-top: 4px; }
 .kv td { padding: 4px 8px 4px 0; }
 .kv td:first-child { width: 40%; }
@@ -459,6 +472,13 @@ select.field { cursor: default; }
       <button class="tab" role="tab" data-tab="history">History</button>
     </div>
     <div class="scroll" id="leftBody"></div>
+    <div class="commit-box" id="commitBox" hidden>
+      <textarea class="field" id="commitMsg" rows="2" aria-label="Commit message"></textarea>
+      <div class="cfail" id="commitFail" hidden></div>
+      <pre id="commitOut" hidden></pre>
+      <div class="cwait" id="commitWait" title="To stop it, end it outside rever" hidden></div>
+      <div class="crow"><button class="tb outline" id="commitBtn">Commit</button><button class="tb outline push" id="pushBtn"></button></div>
+    </div>
   </aside>
   <div class="resize" id="resizeLeft" aria-hidden="true"></div>
 
@@ -741,6 +761,13 @@ const S = {
   ],
 };
 
+const newGit = () => {
+  const staged = new Map([[REFRESH, [0]], [at("tests/auth_refresh.rs"), [0]]]);
+  const unstaged = new Map(FILES.flatMap((f, i) => i === REFRESH ? [[i, [1]]] : staged.has(i) ? [] : [[i, f.hunks.map((_, h) => h)]]));
+  return { staged, unstaged, part: "all", branch: "main", tracked: true, detached: false, ahead: 0, conflicts: false, work: null, waiting: false, failed: null };
+};
+S.git = newGit();
+
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const icon = (n) => `<svg class="icon"><use href="#i-${n}"/></svg>`;
@@ -749,7 +776,9 @@ const isMr = () => !!S.target.mr;
 const targets = () => S.project.forge ? [...MRS, ...BRANCHES.map((b) => ({ ...b, group: "Local" }))] : BRANCHES;
 const FRESH = COMMITS.filter((c) => c.fresh).map((c) => c.sha);
 const sinceOnly = () => S.commits.size === FRESH.length && FRESH.every((s) => S.commits.has(s));
-const diffFiles = () => FILES.map((f, i) => i).filter((i) => !sinceOnly() || FILES[i].fresh);
+const inPart = (has) => S.target.id !== "wt" || (S.git.part !== "unstaged" && has(S.git.staged)) || (S.git.part !== "staged" && has(S.git.unstaged));
+const hunkShown = (fi, hi) => inPart((side) => side.get(fi)?.includes(hi));
+const diffFiles = () => FILES.map((f, i) => i).filter((i) => (!sinceOnly() || FILES[i].fresh) && inPart((side) => side.has(i)));
 const visible = () => diffFiles().filter((i) => !(S.hideViewed && S.viewed.has(i)));
 const isCollapsed = (fi) => S.collapsed.has(fi) || (S.hideViewed && S.viewed.has(fi));
 const resetCommits = () => { S.commits = S.target.id === "wt" ? new Set() : new Set(COMMITS.map((c) => c.sha)); };
@@ -806,7 +835,7 @@ function numbered(h) {
   }
   return rows;
 }
-const stats = (fs) => { let a = 0, d = 0; fs.forEach((f) => f.hunks.forEach((h) => h.lines.forEach(([k]) => { if (k === "+") a++; if (k === "-") d++; }))); return [a, d]; };
+const stats = (ids) => { let a = 0, d = 0; ids.forEach((fi) => FILES[fi].hunks.forEach((h, hi) => hunkShown(fi, hi) && h.lines.forEach(([k]) => { if (k === "+") a++; if (k === "-") d++; }))); return [a, d]; };
 const threadsOf = (fi) => isMr() ? THREADS.filter((t) => t.file === fi) : [];
 const draftsOf = (fi) => S.drafts.filter((d) => d.file === fi);
 const lineNo = (fi, hi, idx) => { const r = numbered(FILES[fi].hunks[hi])[idx]; return r.n ?? r.o; };
@@ -827,7 +856,7 @@ function renderTitle() {
   $("submitBtn").innerHTML = (isMr() ? "Submit review" : "Export review") + (n ? `<span class="cnt">${n}</span>` : "");
 }
 function renderToolbar() {
-  const [a, d] = stats(diffFiles().map((i) => FILES[i]));
+  const [a, d] = stats(diffFiles());
   $("toolbar").innerHTML = `<span class="stat"><span class="add">+${a}</span> <span class="del">−${d}</span></span><span class="spacer"></span>
     <div class="seg" role="group" aria-label="Diff view">
       <button data-mode="unified" aria-pressed="${effMode() === "unified"}" title="Unified (U)">Unified</button>
@@ -836,9 +865,8 @@ function renderToolbar() {
   $("toolbar").querySelectorAll("[data-mode]").forEach((b) => b.onclick = () => setMode(b.dataset.mode, true));
 }
 
-function treeNodes() {
-  const vis = visible();
-  if (!S.tree) return vis.map((i) => { const at = FILES[i].path.lastIndexOf("/"); return { file: i, depth: 0, name: FILES[i].path.slice(at + 1), folder: FILES[i].path.slice(0, Math.max(at, 0)) }; });
+function treeNodes(vis, prefix, top) {
+  if (!S.tree) return vis.map((i) => { const at = FILES[i].path.lastIndexOf("/"); return { file: i, depth: top, name: FILES[i].path.slice(at + 1), folder: FILES[i].path.slice(0, Math.max(at, 0)) }; });
   const root = {};
   vis.forEach((i) => {
     const parts = FILES[i].path.split("/"); let cur = root;
@@ -853,7 +881,7 @@ function treeNodes() {
     const path = base + name;
     out.push({ dir: name, path, depth }); if (!S.chgClosed.has(path)) walk(child, depth + 1, path + "/");
   });
-  walk(root, 0, "");
+  walk(root, top, prefix);
   return out;
 }
 function renderExplorer() {
@@ -896,6 +924,7 @@ function renderPreview() {
   $("closePreview").onclick = closePreview;
 }
 function renderLeft() {
+  renderBox();
   document.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === S.tab));
   if (S.tab === "explorer") return renderExplorer();
   if (S.tab === "history") {
@@ -931,20 +960,31 @@ function renderLeft() {
     return;
   }
   const ov = isMr() ? `<div class="node ${S.active === -1 ? "active" : ""}" data-file="-1" style="padding-left:5px">${icon("doc")}<span class="name">Overview</span></div>` : "";
-  const nodes = treeNodes(), allViewed = S.hideViewed && !nodes.length ? `<div class="left-empty">Every file is viewed</div>` : "";
+  const wt = S.target.id === "wt", g = S.git, grouped = wt && !S.empty && !g.conflicts && (g.staged.size > 0 || g.part !== "all");
+  const nodes = !grouped ? treeNodes(visible(), "", 0) : [["staged", "Staged"], ["unstaged", "Unstaged"]].filter(([k]) => g[k].size).flatMap(([k, label]) => [{ head: k, label },
+    ...(S.chgClosed.has(k + ":") ? [] : treeNodes([...g[k].keys()].sort((a, b) => a - b).filter((i) => !(S.hideViewed && S.viewed.has(i))), k + ":", 1).map((n) => ({ ...n, group: k })))]), allViewed = S.hideViewed && !nodes.length ? `<div class="left-empty">Every file is viewed</div>` : "";
   $("leftBody").innerHTML = ov + allViewed + nodes.map((n) => {
+    if (n.head) return `<div class="node" data-head="${n.head}" style="padding-left:5px">${icon(S.chgClosed.has(n.head + ":") ? "folder" : "folder-open")}<span class="name">${n.label}</span></div>`;
     const pad = 5 + n.depth * 14;
-    if (n.dir) return `<div class="node" data-cdir="${esc(n.path)}" style="padding-left:${pad}px" title="${esc(n.path)}">${guides(n.depth)}${icon(S.chgClosed.has(n.path) ? "folder" : "folder-open")}<span class="name">${esc(n.dir)}</span></div>`;
-    const f = FILES[n.file], v = S.viewed.has(n.file);
-    return `<div class="node st-${f.status} ${S.active === n.file ? "active" : ""} ${v ? "viewed" : ""}" data-file="${n.file}" style="padding-left:${pad}px" title="${esc(f.path)}${f.old ? ` ← ${esc(f.old)}` : ""}">
+    if (n.dir) return `<div class="node" data-cdir="${esc(n.path)}" style="padding-left:${pad}px" title="${esc(n.path.split(":").pop())}">${guides(n.depth)}${icon(S.chgClosed.has(n.path) ? "folder" : "folder-open")}<span class="name">${esc(n.dir)}</span></div>`;
+    const f = FILES[n.file];
+    const current = !n.group || n.group === (g.part !== "all" ? g.part : g.unstaged.has(n.file) ? "unstaged" : "staged");
+    const v = S.viewed.has(n.file) && (!n.group || (n.group === "unstaged" ? g.part !== "staged" : !g.unstaged.has(n.file)));
+    return `<div class="node st-${f.status} ${S.active === n.file && current ? "active" : ""} ${v ? "viewed" : ""}" data-file="${n.file}"${n.group ? ` data-group="${n.group}"` : ""} style="padding-left:${pad}px" title="${esc(f.path)}${f.old ? ` ← ${esc(f.old)}` : ""}">
       ${guides(n.depth)}${icon("file")}<span class="name chg">${esc(n.name)}</span>${n.folder ? `<span class="folder">${esc(n.folder)}</span>` : ""}${f.old ? `<span class="old">← ${esc(f.old.split("/").pop())}</span>` : ""}${f.tag ? `<span class="old">${f.tag}</span>` : ""}${v ? `<span class="check">${icon("check")}</span>` : ""}</div>`;
   }).join("");
   $("leftBody").querySelectorAll("[data-cdir]").forEach((el) => el.onclick = () => { const d = el.dataset.cdir; S.chgClosed.has(d) ? S.chgClosed.delete(d) : S.chgClosed.add(d); renderLeft(); });
+  $("leftBody").querySelectorAll("[data-head]").forEach((el) => {
+    const k = el.dataset.head;
+    el.onclick = () => { S.chgClosed.has(k + ":") ? S.chgClosed.delete(k + ":") : S.chgClosed.add(k + ":"); renderLeft(); };
+    el.oncontextmenu = (e) => menu(e, [k === "staged" ? ["Unstage all", "", () => unstage()] : ["Stage all", "", () => stage()]]);
+  });
   $("leftBody").querySelectorAll(".node[data-file]").forEach((el) => {
-    const fi = +el.dataset.file;
-    el.onclick = () => jump(fi);
+    const fi = +el.dataset.file, group = el.dataset.group;
+    el.onclick = () => { if (wt && fi >= 0) { g.part = group || "all"; renderToolbar(); renderFlags(); } jump(fi); };
     if (fi >= 0) el.oncontextmenu = (e) => menu(e, [
       [S.viewed.has(fi) ? "Mark as not viewed" : "Mark as viewed", "V", () => setViewed(fi, !S.viewed.has(fi))],
+      ...(!wt ? [] : group === "staged" ? [["Unstage file", "", () => unstage(fi)]] : [["Stage file", "", () => stage(fi)], ...(group ? [] : [["Stage all", "", () => stage()]])]),
       ["Open in editor", "Ctrl+O", () => say(`Opening ${FILES[fi].path}`)],
       ["Copy path", "", () => { navigator.clipboard?.writeText(FILES[fi].path).catch(() => {}); say("Path copied"); }],
       null,
@@ -1002,6 +1042,7 @@ function overview() {
 }
 
 function renderDiff() {
+  renderBox();
   const none = !S.preview && !S.load && (S.empty || !diffFiles().length);
   $("toolbar").hidden = !!S.preview || !!S.load || !!none;
   if (S.preview) return renderPreview();
@@ -1023,6 +1064,7 @@ function renderDiff() {
       </div><div class="fbody">${fileBlocks(fi)}`;
     if (f.kind) html += `<div class="kind-row"><span>${f.kind}</span><span class="sha">${esc(f.from)}</span><span>→</span><span class="sha">${esc(f.to)}</span></div>`;
     else f.hunks.forEach((h, hi) => {
+      if (!hunkShown(fi, hi)) return;
       const rows = numbered(h), exp = S.expanded.has(`${fi}:${hi}`);
       const hctx = h.ctx ? `<span class="hctx">${esc(h.ctx)}</span>` : "";
       if (h.more.length && !exp) html += `<div class="sep-row"><span class="ex"><button class="ib" data-expand="${fi}:${hi}" title="Show ${h.more.length} more lines" aria-label="Show more lines">${icon("expand")}</button></span>${hctx}</div>`;
@@ -1078,8 +1120,10 @@ function startScreen() {
 }
 function emptyState() {
   if (S.empty === "first") return startScreen();
-  const [text, acts] = S.empty === "clean" && S.ws ? ["No changes with whitespace hidden", []]
-    : S.empty === "clean" ? ["No uncommitted changes", [["Pick a branch", () => $("targetPicker").click()]]]
+  const wt = S.target.id === "wt", part = wt && !S.empty && S.git.part, all = [["Show all changes", showAll]];
+  const [text, acts] = part === "staged" ? ["Nothing is staged", all] : part === "unstaged" ? ["Everything is staged", all]
+    : S.empty === "clean" && S.ws ? ["No changes with whitespace hidden", []]
+    : S.empty === "clean" || wt ? ["No uncommitted changes", [["Pick a branch", () => $("targetPicker").click()]]]
     : ["No changed files", []];
   $("diff").innerHTML = `<div class="empty"><div class="box"><span>${text}</span>${acts.map((a, i) => `<button class="tb outline" data-empty="${i}">${a[0]}</button>`).join("")}</div></div>`;
   $("diff").querySelectorAll("[data-empty]").forEach((b) => b.onclick = acts[+b.dataset.empty][1]);
@@ -1127,6 +1171,7 @@ function wireDiff() {
     h.oncontextmenu = (e) => { const fi = +h.dataset.toggle; menu(e, [
       ["Comment on file", "", () => openComposer(fi, null, null, null)],
       [S.viewed.has(fi) ? "Mark as not viewed" : "Mark as viewed", "V", () => setViewed(fi, !S.viewed.has(fi))],
+      ...(S.target.id === "wt" ? [[S.git.part === "staged" ? "Unstage file" : "Stage file", "", () => fileChange(fi)]] : []),
       null,
       ["Open in editor", "Ctrl+O", () => say(`Opening ${FILES[fi].path}`)],
       ["Copy path", "", () => { navigator.clipboard?.writeText(FILES[fi].path).catch(() => {}); say("Path copied"); }],
@@ -1294,15 +1339,16 @@ function agentAsks() {
 function setWs(on) { S.ws = on; renderDiff(); renderFlags(); }
 function renderFlags() {
   const f = [];
+  if (S.target.id === "wt" && S.git.part !== "all") f.push(`<button class="tb" data-flag="part" title="Show all changes">${S.git.part === "staged" ? "Staged" : "Unstaged"} changes only</button>`);
   if (S.ws) f.push(`<button class="tb" data-flag="ws" title="Show whitespace changes">Whitespace hidden</button>`);
   if (S.hideViewed) f.push(`<button class="tb" data-flag="viewed" title="Show viewed files">Viewed files hidden</button>`);
   if (S.target.id !== "wt" && S.commits.size < COMMITS.length) f.push(`<button class="tb" data-flag="commits" title="Show all commits">Some commits hidden</button>`);
   $("flags").innerHTML = f.join("");
-  $("flags").querySelectorAll("[data-flag]").forEach((b) => b.onclick = () => ({ ws: () => setWs(false), viewed: () => setHideViewed(false), commits: selectAll })[b.dataset.flag]());
+  $("flags").querySelectorAll("[data-flag]").forEach((b) => b.onclick = () => ({ ws: () => setWs(false), viewed: () => setHideViewed(false), commits: selectAll, part: showAll })[b.dataset.flag]());
 }
 function setHideViewed(on) { S.hideViewed = on; refreshRange(); renderFlags(); }
 function goLine(fi, hi, idx) {
-  if (!diffFiles().includes(fi)) { resetCommits(); renderToolbar(); }
+  if (!diffFiles().includes(fi)) { resetCommits(); S.git.part = "all"; renderToolbar(); renderFlags(); }
   if (S.hideViewed && S.viewed.has(fi)) { S.hideViewed = false; renderFlags(); renderToolbar(); renderLeft(); }
   S.preview = null; S.active = fi; S.collapsed.delete(fi); S.sel = null;
   if (hi != null) S.cursor = { file: fi, hunk: hi, idx };
@@ -1318,7 +1364,7 @@ function anchors() {
   const key = (a) => a.file * 1e6 + (a.hunk ?? -1) * 1e3 + (a.idx ?? -1);
   const a = (isMr() ? THREADS.filter((t) => !S.resolved.has(t.id)).map((t) => ({ file: t.file, hunk: t.hunk, idx: t.idx })) : [])
     .concat(S.drafts.filter((d) => d.file != null).map((d) => ({ file: d.file, hunk: d.hunk, idx: d.end })));
-  return a.filter((x) => diffFiles().includes(x.file)).sort((x, y) => key(x) - key(y)).map((x) => ({ ...x, k: key(x) }));
+  return a.filter((x) => diffFiles().includes(x.file) && (x.hunk == null || hunkShown(x.file, x.hunk))).sort((x, y) => key(x) - key(y)).map((x) => ({ ...x, k: key(x) }));
 }
 function moveThread(dir) {
   const a = anchors(); if (!a.length) return;
@@ -1350,17 +1396,131 @@ function jump(fi) {
   if (!diffFiles().includes(fi)) return;
   if (S.hideViewed && S.viewed.has(fi)) { S.hideViewed = false; renderFlags(); renderToolbar(); renderLeft(); }
   S.active = fi; S.collapsed.delete(fi);
-  S.cursor = { file: fi, hunk: 0, idx: FILES[fi].hunks.length ? Math.max(0, FILES[fi].hunks[0].lines.findIndex(([k]) => k !== " ")) : -1 };
+  const hi = Math.max(0, FILES[fi].hunks.findIndex((_, h) => hunkShown(fi, h)));
+  S.cursor = { file: fi, hunk: hi, idx: FILES[fi].hunks.length ? Math.max(0, FILES[fi].hunks[hi].lines.findIndex(([k]) => k !== " ")) : -1 };
   renderDiff(); renderLeft();
   const el = $("file-" + fi); if (el) $("diff").scrollTop = el.offsetTop;
 }
 function selectSince() { S.commits = new Set(FRESH); refreshRange(); }
 function selectAll() { S.commits = new Set(COMMITS.map((c) => c.sha)); refreshRange(); }
-function refreshRange() { if (S.active >= 0 && !visible().includes(S.active)) S.active = isMr() ? -1 : visible()[0]; renderToolbar(); renderLeft(); renderDiff(); renderFlags(); }
+function refreshRange() {
+  const v = visible();
+  if (S.active >= 0 && !v.includes(S.active)) S.active = isMr() ? -1 : S.target.id !== "wt" ? v[0] : v.find((i) => i > S.active) ?? v.at(-1) ?? -1;
+  renderToolbar(); renderLeft(); renderDiff(); renderFlags();
+}
+
+const baseName = (fi) => FILES[fi].path.split("/").pop();
+const canPush = () => !S.git.detached && S.git.ahead > 0;
+const showAll = () => { S.git.part = "all"; refreshRange(); };
+function renderBox() {
+  const g = S.git, staged = g.staged.size > 0, push = canPush();
+  $("commitBox").hidden = !(S.target.id === "wt" && S.tab === "changes" && !S.empty && S.load !== "failed" && !g.conflicts && (staged || push));
+  $("commitMsg").hidden = $("commitBtn").hidden = !staged;
+  $("commitMsg").placeholder = $("commitBtn").title = g.detached ? "Commit without a branch" : `Commit to ${g.branch}`;
+  $("commitFail").hidden = $("commitOut").hidden = !g.failed;
+  $("commitFail").textContent = g.failed?.text ?? "";
+  $("commitOut").textContent = g.failed?.output ?? "";
+  $("commitWait").hidden = !g.waiting;
+  $("commitWait").textContent = g.work === "push" ? "Waiting for a hook or origin" : "Waiting for a hook or your signing key";
+  $("pushBtn").hidden = !push;
+  $("pushBtn").textContent = g.tracked ? "Push" : `Push to origin/${g.branch}`;
+  $("pushBtn").title = `Push to origin/${g.branch}`;
+  const out = $("commitOut");
+  if (g.failed && !g.failed.scrolled && out.offsetHeight) { out.scrollTop = out.scrollHeight; g.failed.scrolled = true; }
+}
+function refused() {
+  const why = S.git.work || S.load === "loading" ? "Wait for git to finish" : S.git.conflicts ? "Resolve the conflicts first" : "";
+  if (why) say(why);
+  return !!why;
+}
+function moveHunks(from, to, fi) { to.set(fi, [...(to.get(fi) || []), ...from.get(fi)].sort()); from.delete(fi); }
+function stage(fi) {
+  const g = S.git;
+  if (refused()) return;
+  if (fi != null && !g.unstaged.has(fi)) return say(`${baseName(fi)} is already staged`);
+  if (g.part === "staged") return say(fi != null ? `Click ${baseName(fi)} under Unstaged first, to see what you stage` : "Show all changes first, to see what you stage");
+  (fi != null ? [fi] : [...g.unstaged.keys()]).forEach((i) => moveHunks(g.unstaged, g.staged, i));
+  g.failed = null; say(fi != null ? `Staged ${baseName(fi)}` : "Staged all files"); refreshRange();
+}
+function unstage(fi) {
+  const g = S.git;
+  if (refused()) return;
+  (fi != null ? [fi] : [...g.staged.keys()]).forEach((i) => moveHunks(g.staged, g.unstaged, i));
+  g.failed = null; say(fi != null ? `Unstaged ${baseName(fi)}` : "Unstaged all files"); refreshRange();
+}
+const fileChange = (fi) => S.git.part === "staged" ? unstage(fi) : stage(fi);
+function gitRun(kind, slow, done) {
+  const g = S.git;
+  g.work = kind; g.failed = null; renderBox();
+  notify({ key: "git", spin: true, text: kind === "commit" ? "Committing…" : "Pushing…" });
+  const waiting = setTimeout(() => { g.waiting = true; renderBox(); }, 10000);
+  setTimeout(() => {
+    clearTimeout(waiting); g.work = null; g.waiting = false; clearNotice("git");
+    say(done()); refreshRange();
+  }, slow ? 30000 : 1200);
+}
+const gitFail = (text, output) => { S.git.failed = { text, output }; return text; };
+function commit({ slow, hookFails } = {}) {
+  const g = S.git, message = $("commitMsg");
+  if (refused()) return;
+  if (!message.value.trim()) return say("Write a commit message first");
+  gitRun("commit", slow, () => {
+    if (hookFails) return gitFail("Commit failed", HOOK_OUTPUT);
+    g.staged.clear(); g.part = "all"; g.ahead++; message.value = "";
+    return g.detached ? "Committed without a branch" : `Committed to ${g.branch}`;
+  });
+}
+function push({ slow, rejected } = {}) {
+  const g = S.git;
+  if (refused()) return;
+  gitRun("push", slow, () => {
+    if (rejected) return gitFail(`origin/${g.branch} has commits that yours doesn't. Pull them, or force push from a terminal if you rewrote yours`,
+      `To github.com:acme/api.git\n!\trefs/heads/${g.branch}:refs/heads/${g.branch}\t[rejected] (fetch first)\nDone\nerror: failed to push some refs to 'github.com:acme/api.git'`);
+    g.ahead = 0; g.tracked = true;
+    return `Pushed to origin/${g.branch}`;
+  });
+}
+function writeCommit() { S.zen = false; S.left = true; applyPanels(); S.tab = "changes"; renderLeft(); $("commitMsg").focus(); }
+function changeRows() {
+  const g = S.git, fi = S.active >= 0 ? S.active : visible()[0];
+  if (S.target.id !== "wt" || g.conflicts || S.empty || S.load === "failed") return [];
+  return [
+    ...(fi != null && !S.preview ? [[g.part === "staged" ? "Unstage file" : "Stage file", "", () => fileChange(fi)]] : []),
+    ...(g.unstaged.size ? [["Stage all", "", () => stage()]] : []),
+    ...(g.staged.size ? [["Unstage all", "", () => unstage()], ["Commit", "", () => commit()], ["Write commit message", "", () => setTimeout(writeCommit)]] : []),
+    ...(canPush() ? [["Push", "", () => push()]] : []),
+  ];
+}
+
+const HOOK_OUTPUT = ["trim trailing whitespace.................................................Passed",
+  "fix end of files.........................................................Passed",
+  "cargo fmt................................................................Passed",
+  "cargo clippy.............................................................Passed",
+  "cargo test...............................................................Failed",
+  "- hook id: cargo-test", "- exit code: 101", "", "running 4 tests",
+  "test auth::refresh::tests::reuses_fresh_token ... ok",
+  "test auth::refresh::tests::refreshes_before_expiry ... ok",
+  "test auth::refresh::tests::concurrent_callers_share_one_refresh ... FAILED",
+  "test auth::token::tests::expires_in_is_zero_when_expired ... ok", "",
+  "failures:", "", "---- auth::refresh::tests::concurrent_callers_share_one_refresh ----",
+  "assertion `left == right` failed", "  left: 8", " right: 1", "",
+  "test result: FAILED. 3 passed; 1 failed; 0 ignored; finished in 0.31s"].join("\n");
+function toUncommitted() {
+  if (S.target.id !== "wt") { keepComposer(); S.target = BRANCHES[0]; S.active = REFRESH; resetCommits(); }
+  if (!S.git.staged.size && !S.git.unstaged.size) S.git = newGit();
+  Object.assign(S, { empty: null, load: null, preview: null, tab: "changes", left: true, zen: false });
+  renderAll();
+}
+function mockCommit(how) {
+  toUncommitted();
+  if (!S.git.staged.size) moveHunks(S.git.unstaged, S.git.staged, S.git.unstaged.keys().next().value);
+  $("commitMsg").value ||= "Share one refresh between concurrent callers";
+  refreshRange(); commit(how);
+}
 
 function stops() {
   const out = [];
-  diffFiles().forEach((fi) => { if (isCollapsed(fi) || FILES[fi].generated) return; FILES[fi].hunks.forEach((h, hi) => h.lines.forEach(([k], i) => { if (k !== " " && (i === 0 || h.lines[i - 1][0] === " ")) out.push({ file: fi, hunk: hi, idx: i }); })); });
+  diffFiles().forEach((fi) => { if (isCollapsed(fi) || FILES[fi].generated) return; FILES[fi].hunks.forEach((h, hi) => hunkShown(fi, hi) && h.lines.forEach(([k], i) => { if (k !== " " && (i === 0 || h.lines[i - 1][0] === " ")) out.push({ file: fi, hunk: hi, idx: i }); })); });
   return out;
 }
 function moveChange(dir) {
@@ -1372,7 +1532,7 @@ function moveChange(dir) {
 }
 function moveLine(dir) {
   if (!S.cursor) return moveChange(1);
-  const lines = diffFiles().filter((fi) => !isCollapsed(fi)).flatMap((fi) => FILES[fi].hunks.flatMap((h, hi) => h.lines.map((l, idx) => ({ file: fi, hunk: hi, idx }))));
+  const lines = diffFiles().filter((fi) => !isCollapsed(fi)).flatMap((fi) => FILES[fi].hunks.flatMap((h, hi) => hunkShown(fi, hi) ? h.lines.map((l, idx) => ({ file: fi, hunk: hi, idx })) : []));
   const key = (l) => l.file * 1e6 + l.hunk * 1e3 + l.idx, ck = key(S.cursor);
   const next = dir > 0 ? lines.find((l) => key(l) > ck) : lines.findLast((l) => key(l) < ck);
   if (!next) return;
@@ -1617,7 +1777,7 @@ function draftLoc(d) {
 function draftList() {
   return S.drafts.length ? `<div class="dlist">${S.drafts.map((d) => `<button class="opt" data-goto="${d.id}" title="${esc(d.body)}"><span class="title">${esc(d.body)}</span><span class="dmeta">${esc(draftLoc(d).split("/").pop())}${d.outdated ? `<span class="out">Outdated</span>` : ""}</span></button>`).join("")}</div>` : "";
 }
-const goneOf = (d) => !isMr() && !S.load && d.file != null && !diffFiles().includes(d.file);
+const goneOf = (d) => !isMr() && !S.load && (S.target.id !== "wt" || S.git.part === "all") && d.file != null && !diffFiles().includes(d.file);
 function goneList() {
   const gone = S.drafts.filter(goneOf);
   return gone.length ? `<div class="dlist">${gone.map((d) => `<div class="opt drow"><span class="dtxt"><span class="title">${esc(d.body.split("\n")[0])}</span><span class="dmeta">${esc(draftLoc(d).split("/").pop())}<span class="out">Not in this diff</span></span></span><button class="tb" data-gdel="${d.id}">Delete</button></div>`).join("")}</div>` : "";
@@ -1702,6 +1862,7 @@ const ACTIONS = () => [
   ["Refresh the review", "Ctrl+Shift+R", refreshReview],
   ["Open log", "", () => say("Opened ~/.local/state/rever/rever.2026-12-07.log")],
   [isMr() ? "Submit review" : "Export review", "", () => $("submitBtn").click()],
+  ...changeRows(),
   ...(S.empty === "first" ? [] : [["Go to file", "Ctrl+P", () => setTimeout(() => openPalette("files"))], ["Switch review", "", () => setTimeout(() => $("targetPicker").click())]]),
   ["Switch project", "", () => setTimeout(() => $("projectPicker").click())],
   ["Open folder…", "", openFolder],
@@ -1709,6 +1870,13 @@ const ACTIONS = () => [
   ["Settings", "Ctrl+,", () => openSettings()],
   ["Mockup: settings.toml has an error", "", () => { S.sw.notices = [`settings.toml line 3: invalid type: string "big", expected u16`]; openSettings(); }],
   ["Mockup: head moves", "", headMoves],
+  [S.git.conflicts ? "Mockup: conflicts resolved" : "Mockup: conflicts", "", () => { toUncommitted(); S.git.conflicts = !S.git.conflicts; showAll(); }],
+  ["Mockup: hook fails", "", () => mockCommit({ hookFails: true })],
+  ["Mockup: slow hook", "", () => { toUncommitted(); S.git.staged.size || !canPush() ? mockCommit({ slow: true }) : push({ slow: true }); }],
+  ["Mockup: push rejected", "", () => { toUncommitted(); S.git.detached = false; S.git.ahead ||= 1; push({ rejected: true }); }],
+  [S.git.detached ? "Mockup: back on a branch" : "Mockup: detached head", "", () => { toUncommitted(); S.git.detached = !S.git.detached; refreshRange(); }],
+  ["Mockup: nothing staged, something to push", "", () => { toUncommitted(); [...S.git.staged.keys()].forEach((i) => moveHunks(S.git.staged, S.git.unstaged, i)); Object.assign(S.git, { part: "all", detached: false, ahead: S.git.ahead || 1, failed: null }); refreshRange(); }],
+  [S.git.tracked ? "Mockup: long branch name" : "Mockup: branch main", "", () => { toUncommitted(); Object.assign(S.git, S.git.tracked ? { branch: "agent/share-one-refresh-between-concurrent-callers", tracked: false, detached: false, ahead: S.git.ahead || 1 } : { branch: "main", tracked: true }); refreshRange(); }],
   ["Mockup: history rewritten", "", () => notify({ key: "rewrite", text: "History was rewritten, showing the full diff", tip: "Your last reviewed head is no longer in the branch", act: () => clearNotice("rewrite") })],
   [S.offline ? "Mockup: go online" : "Mockup: go offline", "", toggleOffline],
   ["Mockup: token rejected", "", () => notify({ key: "auth", err: true, text: `${host()} rejected the token`, tip: "Open Accounts", act: () => { clearNotice("auth"); openSettings({ scope: "user", page: "accounts" }); } })],
@@ -2016,6 +2184,7 @@ document.addEventListener("keydown", (e) => {
     if (pop) return closePop();
     if (!$("palette").hidden) return void ($("palette").hidden = true);
     if (e.target.closest("#swin")) return closeSettings();
+    if (e.target.id === "commitMsg") return $("diff").focus();
     if (S.composer) return cancelComposer();
     if (S.preview) return closePreview();
     if (S.side != null) return focusSide();
@@ -2054,6 +2223,8 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("contextmenu", (e) => { if (!e.target.closest("input, textarea, .transcript")) e.preventDefault(); });
 
 document.querySelectorAll("[data-tab]").forEach((b) => b.onclick = () => { S.tab = b.dataset.tab; S.exp = null; renderLeft(); });
+$("commitBtn").onclick = () => commit();
+$("pushBtn").onclick = () => push();
 $("sbLeft").onclick = () => togglePanel("left");
 $("newChat").onclick = newChat;
 $("sbRight").onclick = $("closeRight").onclick = () => togglePanel("right");
