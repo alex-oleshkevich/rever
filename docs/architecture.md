@@ -274,7 +274,7 @@ flowchart TD
 | GitHub GraphQL | query strings and serde structs | — | — | `graphql_client`: codegen for about five queries |
 | Storage | JSON files through `serde_json`, replaced atomically with `tempfile` | — | — | `rusqlite`: a database for per-review documents nobody queries across (PLAN D28) |
 | Git | the system `git` CLI (≥ 2.40 here, ≥ 2.30 on remotes); paths as lossy UTF-8, so a non-UTF-8 name shows U+FFFD (bead rever-6eo) | — | — | `gix`: can't serve the ssh path (D5); `gix-attributes`: replaced by `check-attr --source` |
-| Highlighting | `tree-sitter`, one crate per curated grammar (docs/research/crates.md lists the 23) | 0.27.2 | MIT | `tree-sitter-language-pack`: mixed grammar licenses behind one label; `tree-sitter-highlight`: a query cannot be stopped |
+| Highlighting | `tree-sitter`, one crate per curated grammar (docs/research/crates.md lists the 23) | 0.27.2, from `vendor/` (A14) | MIT | `tree-sitter-language-pack`: mixed grammar licenses behind one label; `tree-sitter-highlight`: a query cannot be stopped |
 | Word diff | gpui-component's inline diff; `similar` for draft re-anchoring | similar 2.7 | Apache-2.0 | `similar` 3.2: a second copy next to gpui-component's 2.7 |
 | Agents | `agent-client-protocol` (v1, no `process` feature), `rmcp` (`server`, `transport-async-rw`) | 5.6.1, ≥ 3.12.1 | Apache-2.0 | — |
 | Terminal | `alacritty_terminal`, with its `tty` module for PTY and ConPTY | 0.26.0 | Apache-2.0 | `portable-pty` plus `vte`: two crates and our own grid, scrollback and selection; `wezterm-term`: not published on crates.io |
@@ -324,3 +324,4 @@ flowchart TD
 | A11 | The tokio runtime lives on its own OS thread, started by `Core::start` and joined by `shutdown` |
 | A12 | Rust 1.100.0, pinned in `rust-toolchain.toml`: gpui-kit 0.13 needs `str::trim_prefix`, stable since 1.100 |
 | A13 | Syntax colors reach `Diff` through `with_syntax_highlighter` with the core's `Highlights`, never as span highlights (E0, E7) |
+| A14 | tree-sitter is built from `vendor/tree-sitter`: the published 0.27.2 with one changed line in `src/stack.c`. The parser copies every reading of a text when the text ends and bounds only the unfinished ones, so 6 KB of crafted Kotlin took 900 MB. For a new version copy the release and change the line again; `highlight_memory` fails without it |

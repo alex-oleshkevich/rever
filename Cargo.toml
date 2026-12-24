@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/rever-core", "crates/rever", "crates/rever-model", "crates/rever-testkit", "crates/rever-ui"]
+exclude = ["vendor"]
 resolver = "3"
 
 [workspace.package]
@@ -51,6 +52,10 @@ rever-core = { path = "crates/rever-core" }
 rever-model = { path = "crates/rever-model" }
 rever-testkit = { path = "crates/rever-testkit" }
 rever-ui = { path = "crates/rever-ui" }
+
+# 0.27.2 with one changed line in src/stack.c: finished parses count against the limit, or crafted text takes gigabytes
+[patch.crates-io]
+tree-sitter = { path = "vendor/tree-sitter" }
 
 [profile.dev]
 debug = "line-tables-only"
