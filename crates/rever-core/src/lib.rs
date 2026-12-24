@@ -1,4 +1,5 @@
 mod editor;
+mod forge;
 mod git;
 mod highlight;
 mod keymap;
@@ -7,6 +8,7 @@ mod settings;
 mod spawn;
 mod staging;
 mod store;
+mod tokens;
 
 use std::{
     ffi::OsString,
@@ -17,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{git::Git, runtime::Paths};
+use crate::{git::Git, runtime::Paths, tokens::Tokens};
 use etcetera::{BaseStrategy, HomeDirError, choose_base_strategy};
 use rever_model::{Msg, update};
 use tokio::{
@@ -27,20 +29,22 @@ use tokio::{
 
 pub use highlight::{Highlights, Kind, Spans};
 pub use rever_model::{
-    Anchor, Appearance, Binding, Branch, Change, Commit, Control, DiffView, Draft, DraftId,
-    DraftInput, Entry, FileDiff, FileKind, FileLoad, FileStatus, FileText, Files, GitAction,
-    GitCheck, GitWrite, HunkAction, JobId, Layout, LineRef, LineSide, Listing, Load, Notice,
-    NoticeId, NoticeSource, OpenFile, Page, PanelLayout, Part, Project, ProjectId, ProjectLoad,
-    ProjectSettings, PushTo, REGISTRY, Repo, Review, ReviewId, SavedMessage, Scope, SeenFile,
-    Setting, SettingKey, SettingSpec, Settings, Source, Staging, State, Stored, Target, Theme,
-    UiMsg, WindowLayout, Work, WriteError, active_settings, batch_ssh, blocked, commit_span,
-    is_shown, is_viewed, plain_output, read_status, settings_pages, settings_rows, settings_search,
-    starts_collapsed, target_choices,
+    Account, AccountCheck, AccountError, AccountInput, Anchor, Appearance, Binding, Branch, Change,
+    Commit, Control, DiffView, Draft, DraftId, DraftInput, Entry, FileDiff, FileKind, FileLoad,
+    FileStatus, FileText, Files, GitAction, GitCheck, GitWrite, HunkAction, JobId, Layout, LineRef,
+    LineSide, Listing, Load, Notice, NoticeId, NoticeSource, OpenFile, Page, PanelLayout, Part,
+    Project, ProjectId, ProjectLoad, ProjectSettings, PushTo, REGISTRY, Repo, Review, ReviewId,
+    SavedMessage, Scope, Secret, SeenFile, Setting, SettingKey, SettingSpec, Settings, Source,
+    Staging, State, Stored, Target, Theme, UiMsg, WindowLayout, Work, WriteError, active_settings,
+    batch_ssh, blocked, commit_span, is_shown, is_viewed, plain_output, read_status,
+    settings_pages, settings_rows, settings_search, starts_collapsed, target_choices,
 };
+pub use tokens::OpenKeyring;
 
 const WORKER_THREADS: usize = 2;
 const LOCK_WAIT: Duration = Duration::from_secs(1);
 const LOCK_RETRY: Duration = Duration::from_millis(20);
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
 
 pub struct CoreConfig {
     pub config_dir: PathBuf,
@@ -49,6 +53,7 @@ pub struct CoreConfig {
     pub home_dir: Option<PathBuf>,
     pub visual: Option<OsString>,
     pub editor: Option<OsString>,
+    pub keyring: Option<OpenKeyring>,
 }
 
 impl CoreConfig {
@@ -66,6 +71,7 @@ impl CoreConfig {
             home_dir: Some(strategy.home_dir().to_path_buf()),
             visual: std::env::var_os("VISUAL"),
             editor: std::env::var_os("EDITOR"),
+            keyring: tokens::platform_keyring(),
         })
     }
 }
@@ -154,6 +160,7 @@ impl Core {
             project_settings_path,
             projects_path,
             reviews_dir: config.state_dir.join("reviews"),
+            tokens: Tokens::new(config.state_dir.join("tokens.json"), config.keyring),
             state_dir: config.state_dir,
             search_path,
             visual: config.visual,
@@ -164,6 +171,8 @@ impl Core {
             .spawn(move || {
                 let _lock: File = lock;
                 runtime.block_on(runtime::run(state, state_tx, ui_rx, stop_rx, paths, git));
+                // dropping the runtime would wait forever for a keyring prompt nobody answers
+                runtime.shutdown_timeout(SHUTDOWN_WAIT);
             })?;
         Ok(Core {
             ui: ui_tx,

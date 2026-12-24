@@ -97,6 +97,7 @@ fn the_log_has_the_files_and_no_message() {
         home_dir: None,
         visual: None,
         editor: None,
+        keyring: None,
     })
     .unwrap();
     core.send(UiMsg::OpenProject(Source::Local {

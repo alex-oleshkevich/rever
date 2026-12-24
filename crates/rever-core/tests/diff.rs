@@ -18,6 +18,7 @@ fn start(root: &Path) -> Core {
         home_dir: None,
         visual: None,
         editor: None,
+        keyring: None,
     })
     .unwrap()
 }

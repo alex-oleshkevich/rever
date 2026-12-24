@@ -398,6 +398,8 @@ footer .tb { height: 20px; }
 .srow input[type=checkbox] { cursor: default; }
 .spage .none { padding: 16px 0; color: var(--faint); }
 .spage .err { padding: 10px 0; color: var(--del); font-family: var(--mono); font-size: 12px; }
+#accountForm .field { width: 240px; }
+.spage .err.say { padding: 16px 0 0; font-family: inherit; }
 .spage .foot { display: flex; gap: 6px; padding-top: 16px; max-width: 680px; }
 .commit-box { display: flex; flex-direction: column; gap: 8px; padding: 8px; border-top: 1px solid var(--line); flex: none; }
 .commit-box[hidden] { display: none; }
@@ -722,11 +724,53 @@ const AGENTS = [
   { id: "devbox", name: "Claude on devbox", where: "devbox", cmd: "claude-code-acp", args: "", env: [], opts: CLAUDE_OPTS() },
 ];
 const ACCOUNTS = [
-  { kind: "GitLab", url: "gitlab.com" },
-  { kind: "GitLab", url: "git.acme.internal", ca: "acme-root.pem" },
-  { kind: "GitHub", url: "github.com" },
-  { kind: "Forgejo", url: "codeberg.org" },
+  { url: "gitlab.com", v: "19.6.2", state: "Connected" },
+  { url: "git.acme.internal", ca: "acme-root.pem" },
 ];
+const NO_FORM = () => ({ url: "", token: "", ca: "", err: "", file: false });
+let FORM = NO_FORM(), accountCall = "";
+const accountLine = (a) => [`GitLab${a.v ? " " + a.v : ""}`, a.ca && `CA ${a.ca}`, a.state].filter(Boolean).join(" · ");
+function accountsPage() {
+  const busy = accountCall ? "disabled" : "", ro = accountCall ? "readonly" : "";
+  const input = (id, type, v) => `<input class="field" id="f-${id}" type="${type}" value="${esc(v)}" spellcheck="false" autocomplete="off" ${ro}>`;
+  return `<h3>Accounts</h3>`
+    + (ACCOUNTS.map((a, i) => row(a.url, `f-test${i}`, `<button class="tb" id="f-test${i}" data-atest="${i}" ${busy}>Test</button><button class="tb" data-arm="${i}" ${busy}>Remove</button>`, "", accountLine(a))).join("") || `<div class="none">No accounts</div>`)
+    + `<h4>Add an account</h4><form id="accountForm">`
+    + row("URL", "f-url", input("url", "text", FORM.url), "", "The address of your GitLab, like gitlab.com.")
+    + row("Token", "f-token", input("token", "password", FORM.token), "", "A personal access token with the scope api.")
+    + row("CA certificate", "f-ca", `<button class="tb outline" type="button" id="f-ca" ${busy}>${esc(FORM.ca || "Choose…")}</button>${FORM.ca ? `<button class="ib" type="button" id="f-noca" title="Remove the certificate" aria-label="Remove the certificate" ${busy}>${icon("x")}</button>` : ""}`, "", "For a server whose certificate this computer doesn't trust.")
+    + (FORM.err ? `<div class="err say">${esc(FORM.err)}${FORM.file ? ". The token can go in a file that only your user can read" : ""}</div>` : "")
+    + `<div class="foot"><span class="spacer"></span>${FORM.file && FORM.token ? `<button class="tb outline" type="button" id="f-keep" ${busy}>Keep in a file</button>` : ""}<button class="tb outline" id="f-connect" ${busy}>${accountCall === "connect" ? "Connecting…" : "Connect"}</button></div></form>`;
+}
+function wireAccounts(w) {
+  const run = (call, ms, done) => { ACCOUNTS.forEach((a) => { if (!a.state?.endsWith("…")) Object.assign(a, { v: "", state: "" }); }); accountCall = call; renderSettings(); setTimeout(() => { accountCall = ""; done(); if (S.sw?.page === "accounts" && $("swin")?.innerHTML) renderSettings(); }, ms); };
+  const connect = () => {
+    if (accountCall) return;
+    const url = FORM.url.trim().replace(/^https:\/\//, "").replace(/\/+$/, "");
+    FORM.file = false;
+    FORM.err = /^glpat-/.test(url) || !/[.:]|^localhost/.test(url.split("/")[0]) ? "Enter an address like gitlab.com" : !FORM.token.trim() ? "Enter a token" : "";
+    if (FORM.err) return renderSettings();
+    const a = { url, ca: FORM.ca, v: "19.6.2", state: "Connected" }, at = ACCOUNTS.findIndex((x) => x.url === url);
+    run("connect", 1200, () => { ACCOUNTS.splice(at < 0 ? ACCOUNTS.length : at, at < 0 ? 0 : 1, a); FORM = NO_FORM(); });
+  };
+  w.querySelectorAll("[data-atest]").forEach((b) => b.onclick = () => { const a = ACCOUNTS[+b.dataset.atest]; Object.assign(a, { v: "", state: "Testing…" }); run("test", 900, () => Object.assign(a, { v: "19.6.2", state: "Connected" })); });
+  w.querySelectorAll("[data-arm]").forEach((b) => b.onclick = () => { const a = ACCOUNTS[+b.dataset.arm]; Object.assign(a, { v: "", state: "Removing…" }); run("remove", 500, () => ACCOUNTS.splice(ACCOUNTS.indexOf(a), 1)); });
+  $("f-url").oninput = () => { FORM.url = $("f-url").value; };
+  $("f-token").oninput = () => { FORM.token = $("f-token").value; };
+  $("f-ca").onclick = () => { FORM.ca = "acme-root.pem"; renderSettings(); };
+  $("f-noca")?.addEventListener("click", () => { FORM.ca = ""; renderSettings(); w.querySelector("[data-sq]").focus(); });
+  $("f-keep")?.addEventListener("click", connect);
+  $("accountForm").onsubmit = (e) => { e.preventDefault(); connect(); };
+  if (FORM.err || accountCall === "connect") $("f-connect").scrollIntoView({ block: "nearest" });
+}
+const ACCOUNT_ERRORS = ["gitlab.com rejected the token: it is wrong, expired or revoked", "The token lacks a permission: rever needs the scope api", "Couldn't reach gitlab.com: no answer in 20 s",
+  "This computer doesn't trust the certificate of gitlab.com: UnknownIssuer", "gitlab.com doesn't answer like GitLab"];
+const KEYRING_ERRORS = ["This system has no keyring", "The keyring is locked: unlock it and try again"];
+function mockAccountError(list, file) {
+  const err = list[(list.indexOf(FORM.err) + 1) % list.length];
+  FORM = { url: "gitlab.com", token: "glpat-example", ca: "", err, file };
+  openSettings({ scope: "user", page: "accounts" });
+}
 const REMOTES = [{ host: "devbox", path: "~/work/api" }];
 const REPO = ["Cargo.lock", "Cargo.toml", "README.md", "docs/auth.md", "docs/setup.md", "src/auth/mod.rs", "src/auth/refresh.rs", "src/auth/token.rs",
   "src/http/client.rs", "src/http/retry.rs", "src/lib.rs", "src/main.rs", "tests/auth_refresh.rs", "tests/http.rs",
@@ -1903,6 +1947,11 @@ const ACTIONS = () => [
   ["Toggle theme", "", () => { S.cfg.user.theme = S.theme === "dark" ? "light" : "dark"; setTheme(S.cfg.user.theme); }],
   ["Settings", "Ctrl+,", () => openSettings()],
   ["Mockup: settings.toml has an error", "", () => { S.sw.notices = [`settings.toml line 3: invalid type: string "big", expected u16`]; openSettings(); }],
+  ["Mockup: no accounts", "", () => { ACCOUNTS.length = 0; FORM = NO_FORM(); openSettings({ scope: "user", page: "accounts" }); }],
+  ["Mockup: account connecting", "", () => { FORM = { ...NO_FORM(), url: "gitlab.example.com", token: "glpat-example" }; accountCall = "connect"; openSettings({ scope: "user", page: "accounts" }); }],
+  ["Mockup: account test failed", "", () => { ACCOUNTS.length || ACCOUNTS.push({ url: "gitlab.com" }); Object.assign(ACCOUNTS[0], { v: "", state: ACCOUNT_ERRORS[0] }); openSettings({ scope: "user", page: "accounts" }); }],
+  ["Mockup: account error", "", () => mockAccountError(ACCOUNT_ERRORS, false)],
+  ["Mockup: keyring error", "", () => mockAccountError(KEYRING_ERRORS, true)],
   ["Mockup: head moves", "", headMoves],
   [S.git.conflicts ? "Mockup: conflicts resolved" : "Mockup: conflicts", "", () => { toUncommitted(); S.git.conflicts = !S.git.conflicts; showAll(); }],
   ["Mockup: hook fails", "", () => mockCommit({ hookFails: true })],
@@ -2082,8 +2131,7 @@ function renderSettings() {
     const hits = pages.flatMap((p) => rowsFor(p).filter((x) => `${x[2]}\n${DESC[x[1]]}`.toLowerCase().includes(q)).map(settingRow));
     body = hits.length ? hits.join("") : `<div class="none">No settings match</div>`;
   } else if (pg === "agent") body = agentPage(AGENTS.find((a) => a.id === id) || AGENTS[0]);
-  else if (pg === "accounts") body = `<h3>Accounts</h3>${ACCOUNTS.map((a, i) => `<div class="srow"><span class="k">${esc(a.url)}</span><div class="sctl">${a.ca ? `<span class="muted">CA ${esc(a.ca)}</span>` : ""}<span class="muted">${a.kind}</span><button class="tb" data-rm="${i}">Remove</button></div></div>`).join("")}
-      <form class="foot" id="addForm">${ctl("f-kind", "select", "GitHub", [["GitHub", "GitHub"], ["GitLab", "GitLab"], ["Forgejo", "Forgejo"], ["Gitea", "Gitea"]], 'aria-label="Forge" style="width:120px"')}<input class="field" placeholder="URL" aria-label="URL" required><input class="field" type="password" placeholder="Token" aria-label="Token" required><button class="tb" type="button" data-ca title="Custom CA certificate">CA…</button><button class="tb" type="submit">Add</button></form>`;
+  else if (pg === "accounts") body = accountsPage();
   else if (pg === "remotes") body = `<h3>Remotes</h3>${REMOTES.map((r, i) => `<div class="srow"><span class="k">${esc(r.host)}</span><div class="sctl"><span class="muted">${esc(r.path)}</span><span id="rt${i}"></span><button class="tb" data-test="${i}">Test</button><button class="tb" data-rm="${i}">Remove</button></div></div>`).join("")}
       <form class="foot" id="addForm"><input class="field" placeholder="Host" aria-label="Host" required><input class="field" placeholder="Path" aria-label="Path" required><button class="tb" type="submit">Add</button></form>`;
   else {
@@ -2152,10 +2200,10 @@ function wireSettings(w) {
     AGENTS.push(a); sw.page = "agent:" + a.id; renderSettings(); w.querySelector("#a-cmd").focus();
   });
   w.querySelectorAll("[data-test]").forEach((b) => b.onclick = () => { const r = $("rt" + b.dataset.test); r.textContent = "…"; setTimeout(() => { r.innerHTML = `<span class="ok">Connected</span>`; }, 600); });
-  if (!sw.q.trim() && (sw.page === "accounts" || sw.page === "remotes")) {
-    const list = sw.page === "accounts" ? ACCOUNTS : REMOTES;
-    w.querySelectorAll("[data-rm]").forEach((b) => b.onclick = () => { list.splice(+b.dataset.rm, 1); renderSettings(); });
-    w.querySelector("#addForm").onsubmit = (e) => { e.preventDefault(); const f = e.target; list.push(sw.page === "accounts" ? { kind: f[0].value, url: f[1].value } : { host: f[0].value, path: f[1].value }); renderSettings(); };
+  if (!sw.q.trim() && sw.page === "accounts") wireAccounts(w);
+  if (!sw.q.trim() && sw.page === "remotes") {
+    w.querySelectorAll("[data-rm]").forEach((b) => b.onclick = () => { REMOTES.splice(+b.dataset.rm, 1); renderSettings(); });
+    w.querySelector("#addForm").onsubmit = (e) => { e.preventDefault(); const f = e.target; REMOTES.push({ host: f[0].value, path: f[1].value }); renderSettings(); };
   }
 }
 $("appMenu").onclick = (e) => {

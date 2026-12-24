@@ -187,6 +187,7 @@ async fn launch<R>(
         home_dir: None,
         visual: None,
         editor: None,
+        keyring: None,
     };
     std::fs::create_dir_all(&config.config_dir).unwrap();
     let core = Core::start(config).unwrap();
@@ -4125,6 +4126,7 @@ async fn click_holds_while_the_diff_is_parsed(cx: &mut TestAppContext) {
         home_dir: None,
         visual: None,
         editor: None,
+        keyring: None,
     };
     std::fs::create_dir_all(&config.config_dir).unwrap();
     let core = Core::start(config).unwrap();

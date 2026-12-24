@@ -28,6 +28,7 @@ fn config(root: &Path) -> CoreConfig {
         home_dir: None,
         visual: None,
         editor: None,
+        keyring: None,
     }
 }
 

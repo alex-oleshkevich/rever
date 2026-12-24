@@ -1,0 +1,160 @@
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::{ServerConfig, ServerConnection, StreamOwned};
+
+#[derive(Clone)]
+pub struct Request {
+    pub path: String,
+    pub authorization: Option<String>,
+}
+
+pub struct Answer {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: String,
+}
+
+type Answerer = dyn Fn(&Request) -> Answer + Send + Sync;
+
+pub struct FakeGitLab {
+    pub url: String,
+    requests: Arc<Mutex<Vec<Request>>>,
+}
+
+impl FakeGitLab {
+    pub fn start(answer: impl Fn(&Request) -> Answer + Send + Sync + 'static) -> FakeGitLab {
+        FakeGitLab::start_on(0, false, answer)
+    }
+
+    pub fn start_on(
+        port: u16,
+        tls: bool,
+        answer: impl Fn(&Request) -> Answer + Send + Sync + 'static,
+    ) -> FakeGitLab {
+        let listener = TcpListener::bind(("127.0.0.1", port)).expect("bind the fake GitLab");
+        let port = listener.local_addr().expect("fake GitLab address").port();
+        let scheme = if tls { "https" } else { "http" };
+        let url = format!("{scheme}://127.0.0.1:{port}");
+        let config = tls.then(tls_config);
+        let answer: Arc<Answerer> = Arc::new(answer);
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&requests);
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (config, answer, log) = (config.clone(), Arc::clone(&answer), Arc::clone(&log));
+                thread::spawn(move || serve(stream, config, &log, &*answer));
+            }
+        });
+        FakeGitLab { url, requests }
+    }
+
+    pub fn requests(&self) -> Vec<Request> {
+        self.requests.lock().expect("request log").clone()
+    }
+}
+
+pub fn good(request: &Request) -> Answer {
+    let (status, body) = if request.path.ends_with("/personal_access_tokens/self") {
+        (200, r#"{"scopes":["api"]}"#)
+    } else if request.path.ends_with("/metadata") {
+        (200, r#"{"version":"19.6.2-ee"}"#)
+    } else {
+        (404, "")
+    };
+    Answer {
+        status,
+        headers: vec![("Content-Type".into(), "application/json".into())],
+        body: body.into(),
+    }
+}
+
+pub fn tls_ca() -> PathBuf {
+    tls_dir().join("ca.pem")
+}
+
+fn tls_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/tls")
+}
+
+fn tls_config() -> Arc<ServerConfig> {
+    let chain = CertificateDer::pem_file_iter(tls_dir().join("server.pem"))
+        .expect("server certificate")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("server certificate");
+    let key = PrivateKeyDer::from_pem_file(tls_dir().join("server.key")).expect("server key");
+    let config = ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(chain, key)
+        .expect("server certificate and key");
+    Arc::new(config)
+}
+
+fn serve(
+    stream: TcpStream,
+    config: Option<Arc<ServerConfig>>,
+    log: &Mutex<Vec<Request>>,
+    answer: &Answerer,
+) {
+    match config {
+        None => respond(stream, log, answer),
+        Some(config) => {
+            let conn = ServerConnection::new(config).expect("TLS connection");
+            respond(StreamOwned::new(conn, stream), log, answer);
+        }
+    }
+}
+
+fn respond(mut stream: impl Read + Write, log: &Mutex<Vec<Request>>, answer: &Answerer) {
+    let Some(request) = read_request(&mut stream) else {
+        return;
+    };
+    log.lock().expect("request log").push(request.clone());
+    let reply = answer(&request);
+    let _ = stream.write_all(render(&reply).as_bytes());
+    let _ = stream.flush();
+}
+
+fn read_request(stream: impl Read) -> Option<Request> {
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).ok()?;
+    let path = line.split_whitespace().nth(1)?.to_owned();
+    let mut authorization = None;
+    loop {
+        line.clear();
+        reader.read_line(&mut line).ok()?;
+        let header = line.trim_end();
+        if header.is_empty() {
+            return Some(Request {
+                path,
+                authorization,
+            });
+        }
+        let Some((name, value)) = header.split_once(':') else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("authorization") {
+            authorization = Some(value.trim().to_owned());
+        }
+    }
+}
+
+fn render(reply: &Answer) -> String {
+    let headers: String = reply
+        .headers
+        .iter()
+        .map(|(name, value)| format!("{name}: {value}\r\n"))
+        .collect();
+    format!(
+        "HTTP/1.1 {}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+        reply.status,
+        reply.body.len(),
+        reply.body
+    )
+}

@@ -640,6 +640,7 @@ async fn open_shell(
         home_dir: Some(root.path().join("home")),
         visual: None,
         editor: None,
+        keyring: None,
     };
     fs::create_dir_all(&config.config_dir).unwrap();
     fs::create_dir_all(root.path().join("home")).unwrap();

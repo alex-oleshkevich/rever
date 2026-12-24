@@ -280,13 +280,15 @@ fn get_returns_the_row_key() {
 // GIVEN the registry
 // THEN the user scope has the Appearance and Diff pages
 // AND the project scope has only the Diff page
+// Added 2026-12-24 (E13): the user scope also has Accounts
 #[test]
 fn pages_per_scope() {
     assert_eq!(
         settings_pages(Scope::User),
-        vec![Page::Appearance, Page::Diff]
+        vec![Page::Appearance, Page::Diff, Page::Accounts]
     );
     assert_eq!(settings_pages(Scope::Project), vec![Page::Diff]);
+    assert_eq!(Page::Accounts.title(), "Accounts");
 }
 
 // GIVEN the registry

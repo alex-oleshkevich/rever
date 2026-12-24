@@ -50,6 +50,7 @@ fn config(sandbox: &Path) -> CoreConfig {
         home_dir: None,
         visual: None,
         editor: None,
+        keyring: None,
     }
 }
 

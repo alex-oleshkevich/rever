@@ -37,6 +37,7 @@ fn start_in(root: &Path, search_path: Option<OsString>, home_dir: Option<PathBuf
         home_dir,
         visual: None,
         editor: None,
+        keyring: None,
     })
     .unwrap()
 }

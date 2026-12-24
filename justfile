@@ -37,6 +37,9 @@ spike:
 fixture dir kind="":
     cargo run -p rever-testkit --example fixture -- {{dir}} {{kind}}
 
+fake-gitlab port tls="":
+    cargo run -p rever-testkit --example fake_gitlab -- {{port}} {{tls}}
+
 bench:
     scripts/bench.sh
 

@@ -3,7 +3,7 @@ use std::{
     ffi::OsString,
     fs,
     future::Future,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -17,7 +17,7 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 
-use crate::{editor, git::Git, keymap, settings, store};
+use crate::{editor, forge, git::Git, keymap, settings, store, tokens::Tokens};
 
 const RESULTS_CAPACITY: usize = 64;
 const WRITE_START_SECS: u64 = 3;
@@ -30,6 +30,7 @@ pub(crate) struct Paths {
     pub(crate) projects_path: PathBuf,
     pub(crate) reviews_dir: PathBuf,
     pub(crate) state_dir: PathBuf,
+    pub(crate) tokens: Tokens,
     pub(crate) search_path: Option<OsString>,
     pub(crate) visual: Option<OsString>,
     pub(crate) editor: Option<OsString>,
@@ -144,6 +145,31 @@ async fn effects_task(
                 })
                 .await
             }
+            Effect::Account(call) => {
+                let tokens = paths.tokens.clone();
+                let results = results.clone();
+                tokio::spawn(async move {
+                    let result = forge::run(call, tokens).await;
+                    results.send(Msg::Account(result)).await.ok();
+                });
+                None
+            }
+            Effect::SaveAccount(account) => {
+                let path = paths.settings_path.clone();
+                blocking(move || {
+                    let saved = settings::save_account(&path, &account);
+                    Some(reloaded(&path, saved))
+                })
+                .await
+            }
+            Effect::RemoveAccount(url) => {
+                let path = paths.settings_path.clone();
+                blocking(move || {
+                    let removed = settings::remove_account(&path, &url);
+                    Some(reloaded(&path, removed))
+                })
+                .await
+            }
             Effect::SaveLayout(layout) => {
                 let path = paths.layout_path.clone();
                 blocking(move || {
@@ -251,6 +277,14 @@ async fn effects_task(
     })
     .await
     .ok();
+}
+
+// not SettingsWriteFailed: the reload it asks for removes its own notice
+fn reloaded(path: &Path, saved: Result<(), String>) -> Msg {
+    match saved {
+        Ok(()) => Msg::Settings(settings::load(path)),
+        Err(text) => Msg::ActionFailed(text),
+    }
 }
 
 async fn blocking(work: impl FnOnce() -> Option<Msg> + Send + 'static) -> Option<Msg> {

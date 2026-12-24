@@ -70,6 +70,7 @@ async fn harness_saved<R>(
         home_dir: None,
         visual: None,
         editor: None,
+        keyring: None,
     };
     fs::create_dir_all(&config.config_dir).unwrap();
     if let Some(text) = saved {

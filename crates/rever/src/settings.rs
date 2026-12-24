@@ -1,3 +1,5 @@
+mod accounts;
+
 use std::{collections::BTreeMap, iter, mem::replace, sync::Arc};
 
 use gpui_kit::{
@@ -30,6 +32,7 @@ use rever_ui::{
 };
 
 use crate::{targets::display_text, workspace::opened_project};
+use accounts::AccountsForm;
 
 const WIDTH: f32 = 820.;
 const HEIGHT: f32 = 560.;
@@ -204,6 +207,7 @@ pub struct SettingsView {
     search: Entity<InputState>,
     rows: BTreeMap<SettingKey, Row>,
     scroll: ScrollHandle,
+    accounts: AccountsForm,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -288,7 +292,10 @@ impl SettingsView {
             rows.insert(key, Row { field, focus });
         }
 
-        let this = Self {
+        let (accounts, account_subscriptions) = AccountsForm::new(window, cx);
+        subscriptions.extend(account_subscriptions);
+
+        let mut this = Self {
             core,
             state,
             scope: Scope::User,
@@ -296,9 +303,12 @@ impl SettingsView {
             search,
             rows,
             scroll: ScrollHandle::new(),
+            accounts,
             _subscriptions: subscriptions,
         };
         this.sync(None, window, cx);
+        let old = this.state.clone();
+        this.accounts_changed(&old, window, cx);
         this
     }
 
@@ -323,6 +333,12 @@ impl SettingsView {
         {
             self.sync(Some(&shown), window, cx);
             cx.notify();
+        }
+
+        if old.account_check != self.state.account_check
+            || !Arc::ptr_eq(&old.settings, &self.state.settings)
+        {
+            self.accounts_changed(&old, window, cx);
         }
     }
 
@@ -538,13 +554,18 @@ impl Render for SettingsView {
             .and_then(|project_key| self.state.project_settings.get(&project_key))
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let rows = specs
-            .into_iter()
-            .map(|spec| {
-                let overridden = overrides.iter().any(|setting| setting.key() == spec.key);
-                self.row(spec, shown.get(spec.key), overridden, window, cx)
-            })
-            .collect::<Vec<_>>();
+        let rows = if self.page == Page::Accounts && !searching {
+            self.account_rows(cx)
+        } else {
+            specs
+                .into_iter()
+                .map(|spec| {
+                    let overridden = overrides.iter().any(|setting| setting.key() == spec.key);
+                    self.row(spec, shown.get(spec.key), overridden, window, cx)
+                        .into_any_element()
+                })
+                .collect::<Vec<_>>()
+        };
 
         let title = title_bar(cx).child(
             h_flex()

@@ -4,10 +4,14 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+mod account;
 mod draft;
 mod review;
 mod staging;
 
+pub use account::{
+    Account, AccountCall, AccountCheck, AccountError, AccountInput, AccountReply, Secret,
+};
 pub use draft::{Anchor, Draft, DraftId, DraftInput, LineRef, LineSide, SavedReview, Stored};
 pub use review::{
     Branch, Commit, FileDiff, FileKind, FileLoad, FileStatus, FileText, GitCheck, GitJob,
@@ -70,6 +74,7 @@ pub struct Settings {
     pub hide_whitespace: bool,
     pub context_lines: u16,
     pub collapse_generated: bool,
+    pub accounts: Vec<Account>,
 }
 
 impl Default for Settings {
@@ -86,6 +91,7 @@ impl Default for Settings {
             hide_whitespace: false,
             context_lines: DEFAULT_CONTEXT_LINES,
             collapse_generated: true,
+            accounts: Vec::new(),
         }
     }
 }
@@ -228,6 +234,7 @@ pub enum SettingKey {
 pub enum Page {
     Appearance,
     Diff,
+    Accounts,
 }
 
 impl Page {
@@ -235,6 +242,7 @@ impl Page {
         match self {
             Page::Appearance => "Appearance",
             Page::Diff => "Diff",
+            Page::Accounts => "Accounts",
         }
     }
 }
@@ -380,9 +388,12 @@ pub const REGISTRY: [SettingSpec; 11] = [
 pub type ProjectSettings = BTreeMap<String, Vec<Setting>>;
 
 pub fn settings_pages(scope: Scope) -> Vec<Page> {
-    [Page::Appearance, Page::Diff]
+    [Page::Appearance, Page::Diff, Page::Accounts]
         .into_iter()
-        .filter(|&page| !settings_rows(scope, page).is_empty())
+        .filter(|&page| match page {
+            Page::Accounts => scope == Scope::User,
+            _ => !settings_rows(scope, page).is_empty(),
+        })
         .collect()
 }
 
@@ -447,6 +458,7 @@ pub struct State {
     pub project_settings: Arc<ProjectSettings>,
     pub hide_whitespace: bool,
     pub hide_viewed: bool,
+    pub account_check: AccountCheck,
     next_id: u64,
 }
 
@@ -496,6 +508,9 @@ pub enum UiMsg {
     Write(ReviewId, JobId, Change),
     ShowPart(ReviewId, Part),
     SetMessage(ReviewId, Arc<str>),
+    ConnectAccount(AccountInput),
+    TestAccount(String),
+    RemoveAccount(String),
 }
 
 #[derive(Debug)]
@@ -510,6 +525,7 @@ pub enum Msg {
     Projects(Vec<(Source, Arc<str>)>),
     ReviewState(ReviewId, SavedReview),
     Written(JobId, Result<Arc<str>, WriteError>),
+    Account(Result<AccountReply, AccountError>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -531,6 +547,9 @@ pub enum Effect {
     SaveProjects(Vec<String>),
     Write(JobId, GitWrite),
     SaveMessage(Arc<Path>, SavedMessage),
+    Account(AccountCall),
+    SaveAccount(Account),
+    RemoveAccount(String),
 }
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
@@ -684,7 +703,11 @@ fn step(state: &mut State, msg: Msg) -> Vec<Effect> {
         }
         Msg::Ui(UiMsg::ShowPart(review_id, part)) => review::show_part(state, review_id, part),
         Msg::Ui(UiMsg::SetMessage(review_id, text)) => staging::set_message(state, review_id, text),
+        Msg::Ui(UiMsg::ConnectAccount(input)) => account::connect(state, input),
+        Msg::Ui(UiMsg::TestAccount(url)) => account::test(state, &url),
+        Msg::Ui(UiMsg::RemoveAccount(url)) => account::remove(state, url),
         Msg::Written(job_id, result) => staging::written(state, job_id, result),
+        Msg::Account(result) => account::done(state, result),
         Msg::ActionFailed(text) => {
             show_notice(state, NoticeSource::Action, text);
             Vec::new()

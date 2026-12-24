@@ -70,6 +70,7 @@ pub enum Msg {
     Ui(UiMsg),
     Git(JobId, Result<GitOutput, GitError>),
     Forge(JobId, Result<ForgeReply, ForgeError>),
+    Account(Result<AccountReply, AccountError>),              // the one running account call
     Store(JobId, Result<StoreReply, StoreError>),
     Agent(ChatId, AgentEvent),                                // tokens coalesced in the agent task
     Mcp(McpReqId, McpRequest),
@@ -85,18 +86,21 @@ pub enum UiMsg {
     MarkViewed(ReviewId, Arc<str>, bool), Submit(ReviewId, Verdict, String), Export(PathBuf, Arc<str>),
     ComparePushes(ReviewId, PushIx, PushIx), ExpandFile(ReviewId, Arc<str>),
     StartChat(ReviewId, AgentId), Prompt(ChatId, String, PromptContext), CancelPrompt(ChatId), RefreshAgentOptions(AgentId),
+    ConnectAccount(AccountInput), TestAccount(String), RemoveAccount(String),
     SetSetting(Scope, SettingKey, Value), ReloadSettings, DismissNotice(NoticeId), ClearCache,
     OpenTerminal(ProjectId), TerminalInput(TerminalId, Bytes), ResizeTerminal(TerminalId, Size), CloseTerminal(TerminalId),
 }
 
 pub enum Effect {
     Git(JobId, GitJob), Forge(JobId, ForgeCall), Store(JobId, StoreOp),
+    Account(AccountCall), SaveAccount(Account), RemoveAccount(String),
     Agent(ChatId, AgentCall), McpReply(McpReqId, McpReply), Terminal(TerminalId, TerminalCall), Cancel(JobId),
 }
 
 pub struct State {
     pub core: CoreStatus,                              // running, offline, stopping
-    pub settings: Arc<Settings>,
+    pub settings: Arc<Settings>,                       // with `accounts`; tokens are never in State
+    pub account_check: AccountCheck,                   // the running account call, or how the last one ended
     pub projects: Arc<[Project]>,                      // with `work`: the one stage, commit or push that runs, or how the last one ended
     pub reviews: Arc<BTreeMap<ReviewId, Arc<Review>>>,
     pub chats: Arc<BTreeMap<ChatId, Arc<Chat>>>,       // one per (review, agent)
@@ -141,6 +145,7 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect>;
 | Effect | Runs as | Notes |
 |---|---|---|
 | `Git` | local: `git` run directly, calls in parallel; ssh: one `ssh host sh -s` per batch | ssh batches send the script over stdin and read length-prefixed output blocks (PLAN §5). One spawn helper for every child process |
+| `Account` | `reqwest`, then the keyring in `spawn_blocking` | one at a time; `tokens.json` (`0600`) is read before the keyring |
 | `Forge` | `reqwest` on the runtime | one `Http` client: auth, pagination, `ETag`, GraphQL `errors`, `Retry-After`, backoff |
 | `Store` | `spawn_blocking`: read one JSON file, or replace it atomically (`tempfile`, fsync, rename) | one file per review, project and agent, plus `project-settings.json`, every project's setting overrides keyed by project path; saves to the same file queue on its mutex, and the newest `State` is what gets written (D28) |
 | `Agent` | one task per ACP process (`agent-client-protocol`, v1) | tokens coalesced to one `Msg::Agent` per frame; the permission policy is applied here, before `update` sees anything. Remote agents start as `ssh host sh -s` with a start script on stdin (PLAN §7) |
@@ -258,7 +263,7 @@ flowchart TD
 | UI fence | `cargo tree -e normal` lists no `gpui` for `rever-core` and `rever-model`, and no `tokio` for `rever-model` |
 | Pure update | `rever-model` depends on nothing but `serde`; its `clippy.toml` bans files, processes, sockets, `Instant::now` and `SystemTime::now` |
 | UI never blocks | `clippy.toml` in `rever` bans `std::fs`, `std::process` and blocking network calls |
-| Licenses | `cargo deny check licenses bans advisories sources`. Allow-list: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, CC0-1.0, Unlicense, 0BSD, BSL-1.0. Exceptions, each with its reason: `cbindgen` (MPL-2.0, runs only at build time); `dwrote` and `option-ext` (MPL-2.0, in gpui's font stack: `dwrote` is the Windows font backend, `option-ext` comes through zed-font-kit → `dirs` on Linux and macOS; both shipped unmodified, their source available upstream). Unmaintained-crate advisories in the gpui stack get an `ignore` entry with a reason until gpui-kit moves. Bundled fonts may also be OFL-1.1, with the license text beside the file. `cargo about` writes the notices file |
+| Licenses | `cargo deny check licenses bans advisories sources`, over the three shipped targets. Allow-list: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, CC0-1.0, Unlicense, 0BSD, BSL-1.0. Exceptions, each with its reason: `cbindgen` (MPL-2.0, runs only at build time); `dwrote` and `option-ext` (MPL-2.0, in gpui's font stack: `dwrote` is the Windows font backend, `option-ext` comes through zed-font-kit → `dirs` on Linux and macOS; both shipped unmodified, their source available upstream). Unmaintained-crate advisories in the gpui stack get an `ignore` entry with a reason until gpui-kit moves. Bundled fonts may also be OFL-1.1, with the license text beside the file. `cargo about` writes the notices file |
 | Tests | `cargo nextest run --workspace` on Linux, macOS, Windows |
 
 ## 7. Crates
@@ -270,7 +275,7 @@ flowchart TD
 | Collections | `Arc<BTreeMap>` and `Arc<[T]>` from std | — | — | `rpds`: structural sharing for maps that hold a handful of entries |
 | Runtime | `tokio`, owned by the core | ≥ 1.54.1 | MIT | `gpui_tokio`: not on crates.io, and unneeded |
 | Serialization | `serde`, `serde_json` | 1.0.229, ≥ 1.0.157 | MIT/Apache | — |
-| HTTP | `reqwest` with its default rustls (aws-lc-rs and the platform verifier), `json`, `stream`; custom CAs through `tls_certs_merge` | 0.13.5 | MIT/Apache | `octocrab`, `gitlab`: three auth, retry and error models over about 20 endpoints |
+| HTTP | `reqwest` with its default rustls (aws-lc-rs and the platform verifier), `http2`, `socks`, `system-proxy`; custom CAs through `tls_certs_merge` | 0.13.5 | MIT/Apache | `octocrab`, `gitlab`: three auth, retry and error models over about 20 endpoints |
 | GitHub GraphQL | query strings and serde structs | — | — | `graphql_client`: codegen for about five queries |
 | Storage | JSON files through `serde_json`, replaced atomically with `tempfile` | — | — | `rusqlite`: a database for per-review documents nobody queries across (PLAN D28) |
 | Git | the system `git` CLI (≥ 2.40 here, ≥ 2.30 on remotes); paths as lossy UTF-8, so a non-UTF-8 name shows U+FFFD (bead rever-6eo) | — | — | `gix`: can't serve the ssh path (D5); `gix-attributes`: replaced by `check-attr --source` |
@@ -279,7 +284,7 @@ flowchart TD
 | Agents | `agent-client-protocol` (v1, no `process` feature), `rmcp` (`server`, `transport-async-rw`) | 5.6.1, ≥ 3.12.1 | Apache-2.0 | — |
 | Terminal | `alacritty_terminal`, with its `tty` module for PTY and ConPTY | 0.26.0 | Apache-2.0 | `portable-pty` plus `vte`: two crates and our own grid, scrollback and selection; `wezterm-term`: not published on crates.io |
 | Escape sequences | `vte`, stripping control sequences from agent stderr and remote output | 0.15.0 | Apache-2.0/MIT | `strip-ansi-escapes`: pins a second `vte` |
-| Secrets | `keyring-core` with `zbus-secret-service-keyring-store` (`rt-tokio-crypto-rust`), `apple-native-keyring-store`, `windows-native-keyring-store`; `secrecy` | 1.1.0; 1.0.1, 1.0.3, 1.1.0; 0.10.3 | MIT/Apache | `keyring` 4: a sample wrapper over the same crates, per its README |
+| Secrets | `keyring-core` with `zbus-secret-service-keyring-store` (`rt-tokio-crypto-rust`), `apple-native-keyring-store`, `windows-native-keyring-store` | 1.1.0; 1.0.1, 1.0.3, 1.1.0 | MIT/Apache | `secrecy`: `UiMsg` needs `Eq`, so our own `Secret`; `keyring` 4: a sample wrapper over the same crates, per its README |
 | Settings | `toml_edit` (`serde`), `tempfile` for atomic writes | 0.25.21, 3.27.0 | MIT/Apache | `toml`: drops comments on write; `jsonc-parser`: settings are TOML (PLAN D29); `notify`: a watcher, replaced by re-reading on focus |
 | Commands | `which` for `PATHEXT` on Windows, `shlex` for `$EDITOR` with arguments | 8.0.7, 2.0.1 | MIT, MIT/Apache | — |
 | Fuzzy filter | `frizbee` | 0.13.0 | MIT | `fuzzy-matcher`: unmaintained since 2020; `nucleo-matcher`: MPL-2.0 |

@@ -41,6 +41,7 @@ impl Fixture {
             home_dir: None,
             visual: visual.map(OsString::from),
             editor: editor.map(OsString::from),
+            keyring: None,
         })
         .unwrap();
         core.send(UiMsg::OpenProject(Source::Local {

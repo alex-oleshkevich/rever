@@ -98,6 +98,7 @@ async fn build<R>(
         home_dir: None,
         visual,
         editor: None,
+        keyring: None,
     };
     fs::create_dir_all(&config.config_dir).unwrap();
     if let Some(text) = settings {
@@ -994,6 +995,7 @@ async fn split_with_a_saved_terminal(cx: &mut TestAppContext, height: f32) -> Sp
         home_dir: None,
         visual: None,
         editor: None,
+        keyring: None,
     };
     fs::create_dir_all(&config.config_dir).unwrap();
     let core = Core::start(config).unwrap();

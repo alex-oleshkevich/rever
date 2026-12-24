@@ -90,7 +90,7 @@ Status: design approved for planning. Reviewed by Gemini 4 Neon twice on 2026-12
     - "Draft comment" on an answer opens the composer at the cursor with the answer's text. Only you can turn it into a draft or post it; the agent never posts.
 13. **Settings window**
     - A separate window, laid out like Zed's: User / project scope, search, pages for Appearance, Diff, Assistant, Accounts, Remotes, Terminal, and one page per agent.
-    - User values live in `settings.toml`, which you can also edit by hand; project values live in rever's state directory; tokens and secret environment values live in the OS keyring.
+    - User values live in `settings.toml`, which you can also edit by hand; project values live in rever's state directory; tokens and secret environment values live in the OS keyring (a token also in a file, when the keyring can't store it, §6).
 14. **Keyboard first**
     - A command palette and keys for navigation, commenting and marking files viewed.
     - `?` opens the shortcut list. A Diff setting turns off single-key shortcuts for people who prefer only modified keys.
@@ -227,14 +227,14 @@ The Diff keys that are a single letter or bracket work while the sidebar has the
 
 ### Settings window
 
-`Ctrl+,` or the app menu opens settings in a separate, non-modal window with its own title bar, in the manner of Zed's settings window (and the sibling rest-client app). Under the title bar, a bar holds the User / project scope switch (only while a project is open) and the search field. Notices sit in a strip below it, each with Dismiss. On the left is the list of pages with "Edit in settings.toml" at its bottom, on the right the selected page. Each row has a label, one line of description and its control on the right. Search shows the matching rows of every page in the scope. In project scope, a row whose project value overrides the user value shows "Set for this project" instead of its description, and a button that goes back to the user value. User values live in `settings.toml` in the platform config directory, re-read when a rever window regains focus; project values live in rever's state directory, keyed by project, never in your repository.
+`Ctrl+,` or the app menu opens settings in a separate, non-modal window with its own title bar, in the manner of Zed's settings window (and the sibling rest-client app). Under the title bar, a bar holds the User / project scope switch (only while a project is open) and the search field. Notices sit in a strip below it, each with Dismiss. On the left is the list of pages with "Edit in settings.toml" at its bottom, on the right the selected page. Each row has a label, one line of description and its control on the right. Search shows the matching rows of every page in the scope (accounts aren't searched). In project scope, a row whose project value overrides the user value shows "Set for this project" instead of its description, and a button that goes back to the user value. User values live in `settings.toml` in the platform config directory, re-read when a rever window regains focus; project values live in rever's state directory, keyed by project, never in your repository.
 
 | Page | Scope | Contents |
 |---|---|---|
 | Appearance | user | Theme (System, Dark, Light; System follows the desktop and is the default), UI font and code font (System or an installed one) with their sizes, status bar |
 | Diff | user, project | Diff view, hide whitespace, context lines, collapse generated files; single-key shortcuts (user only, applied at once) |
 | Assistant | user, project | Agent. In project scope also the agent's session options (model, effort), overriding the agent page |
-| Accounts | user | Forge accounts: kind, URL, token (keyring), custom CA certificate |
+| Accounts | user | GitLab accounts: URL, token (keyring), custom CA certificate, Test, Remove |
 | Remotes | user | ssh hosts and repo paths, Test |
 | Terminal | user | Shell and its arguments; empty means the login shell (`$SHELL`), or PowerShell on Windows |
 | Agents → *each agent* | user | Name, Run on (this computer or a remote), Command, Arguments, Environment (secret values go to the keyring), then the agent's session options with Refresh (see §7). Remove agent |
@@ -417,8 +417,9 @@ Rever's drafts are local until Submit, so "Comment now" never collides with a re
 ### Auth and TLS
 
 - Tokens live in the OS keyring: Secret Service on Linux, Keychain on macOS, Credential Manager on Windows.
-- **Linux without Secret Service** (minimal window managers, headless sessions): fall back to an environment variable `REVER_TOKEN_<HOST>`, or, after a warning, a `0600` file.
-- Fallbacks are the `gh auth token` and `glab` configs.
+- When the keyring can't store a token (there is none, it is locked, or it fails), rever says so and offers a file that only your user can read: `tokens.json` in the state directory, mode `0600`. `REVER_TOKEN_<HOST>`, `gh` and `glab` as token sources come with GitHub (E29).
+- GitLab: a personal access token with the scope `api`, or a fine-grained one with at least Metadata: Read.
+- One account per URL; connecting it again replaces token and CA. `http://` only to this computer and never through a proxy; redirects aren't followed.
 - Tokens never go in `settings.toml`.
 - A token that lacks a scope fails with an error naming the scopes rever needs.
 - TLS uses reqwest's rustls with the platform verifier, which trusts the OS store. Each account can add a custom CA for self-managed instances.
@@ -575,7 +576,8 @@ Each milestone groups epics from FEATURES.md and produces something you can use.
 |---|---|---|
 | M0 | E0 | **gpui spike, about 2 weeks, go/no-go.** Unsigned builds on all three OSes that render the stress fixture: unified and split, sticky headers, text selection, the inline composer with IME input, highlighting of both sides. The diff is gpui-component's `Diff` fed from a stub of `rever-core` state, so the spike also proves the core/UI seam and the component's scale; the frame bench runs on this real diff. If gpui fails here, we know before writing forge, ssh or ACP code |
 | M1 | E1–E12, E25 | Local review: uncommitted changes, branch, commit or range; stage, commit and push; file tree, viewed marks, drafts, export, command palette, open in editor, the CI bench |
-| M2 | E13–E18 | GitHub and GitLab: accounts, MR picker, overview, threads, comment now, re-anchoring, submit, "since last review", push compare |
+| M2 | E13–E18 | GitLab: accounts, MR picker, overview, threads, comment now, re-anchoring, submit, "since last review", push compare |
+| M2b | E29 | GitHub: the same steps as M2 |
 | M3 | E19 | Remote sources over ssh |
 | M4 | E21, E22 | Assistant: ACP agents, agent settings pages with session options, MCP tools, remote agents, permission policy |
 | M5 | E20, E23, E24 | Forgejo/Codeberg (Gitea best effort), terminal panel, packaging: AppImage and tarball on Linux, a notarized `.dmg` on macOS, a signed MSI on Windows |
@@ -634,6 +636,7 @@ Each milestone groups epics from FEATURES.md and produces something you can use.
 | D29 | Settings and the keymap are TOML (`settings.toml`, `keymap.toml`), edited in place with comments kept; `toml_edit` approved |
 | D30 | A project is a repository folder you open, as in Zed, on this computer or over ssh; there are no forge-only projects and no managed cache. An MR review is a detached worktree of the MR head, fetched into the project's repository under `refs/rever/mr/<N>/` and diffed like a branch; hooks are off on checkout; the worktree is removed when the review closes (user, 2026-12-08) |
 | D31 | Staging works on files and hunks, and only on text rever has shown: if the branch, the index or the file changed since, rever refuses and shows the new diff. Commit and push run your git with your hooks, signing and credentials; rever never asks for a password. A hook or another program can still change a commit while it is made; rever then says so. A push sends the current branch to the same name on its configured remote, and sets the upstream when there is none. Single lines, amend, discard, force push, pull, merge, rebase and new branches stay in the terminal (user, 2026-12-22) |
+| D32 | GitLab first: E13 to E18 are built for GitLab, then the same steps for GitHub (E29), then Forgejo and Gitea (E20) (user, 2026-12-24) |
 
 ## 14. Review log
 

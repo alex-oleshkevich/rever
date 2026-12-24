@@ -18,6 +18,7 @@ fn dirs() -> (TempDir, CoreConfig) {
         home_dir: None,
         visual: None,
         editor: None,
+        keyring: None,
     };
     (root, config)
 }
@@ -30,6 +31,7 @@ fn config_again(config: &CoreConfig) -> CoreConfig {
         home_dir: None,
         visual: None,
         editor: None,
+        keyring: None,
     }
 }
 

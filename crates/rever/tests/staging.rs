@@ -75,6 +75,7 @@ fn config(root: &Path) -> CoreConfig {
         home_dir: Some(root.join("home")),
         visual: None,
         editor: None,
+        keyring: None,
     };
     fs::create_dir_all(&config.config_dir).unwrap();
     fs::create_dir_all(root.join("home")).unwrap();

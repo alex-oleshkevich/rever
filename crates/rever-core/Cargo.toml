@@ -6,6 +6,8 @@ publish.workspace = true
 
 [dependencies]
 etcetera.workspace = true
+keyring-core.workspace = true
+reqwest.workspace = true
 rever-model.workspace = true
 serde_json.workspace = true
 shlex.workspace = true
@@ -40,7 +42,17 @@ tree-sitter-typescript.workspace = true
 tree-sitter-yaml.workspace = true
 which.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus-secret-service-keyring-store.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store.workspace = true
+
 [dev-dependencies]
 rever-testkit.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["time"] }
+tracing-subscriber.workspace = true

@@ -250,6 +250,7 @@ impl Shell {
             home_dir: None,
             visual: None,
             editor: None,
+            keyring: None,
         };
         fs::create_dir_all(&config.config_dir).unwrap();
         let core = Core::start(config).unwrap();

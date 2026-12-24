@@ -17,7 +17,9 @@ key there lands in the user's session. The wayland-mcp tools are deferred; load 
    `env: {"REVER_TIMINGS": "1"}`, the target, `wait_ms: 3000`. `scripts/run.sh` (what `just run`
    calls) builds the release binary and runs it with scratch `XDG_*` dirs under `var/xdg`. Run that
    script, not `just run` with `XDG_CONFIG_HOME` redirected around it, which breaks `mise`; pass
-   `REVER_SCRATCH` in `env` for a fresh scratch dir. The diff on the stress fixture is the E0 spike:
+   `REVER_SCRATCH` in `env` for a fresh scratch dir. The script gives rever no D-Bus session;
+   `REVER_KEYRING=scratch` starts one with an empty keyring (password `test`), for accounts and file
+   dialogs. The diff on the stress fixture is the E0 spike:
    `argv: ["just", "spike"]`.
 3. **Wait for it.** `app_logs` shows the build. The app logs to
    `<scratch>/state/rever/rever.<date>.log` (`rever started`, `settings applied`); the spike prints

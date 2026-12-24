@@ -57,6 +57,7 @@ async fn harness_with_layout<R>(
         home_dir: None,
         visual: None,
         editor: None,
+        keyring: None,
     };
     fs::create_dir_all(&config.config_dir).unwrap();
     if let Some(text) = settings {

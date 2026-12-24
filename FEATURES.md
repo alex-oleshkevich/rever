@@ -204,13 +204,13 @@ Keep it fast as features land. Needs: E7.
 
 ## E13. Forge accounts (M)
 
-Connect to forges safely. Needs: E4.
+Connect to GitLab safely. Needs: E4.
 
-- 📋 Accounts page: kind, URL, token, custom CA
-- 📋 Tokens in the OS keyring through `keyring-core`, with env and `0600` file fallbacks on Linux; `gh` and `glab` configs read
-- 📋 TLS through the OS store; custom CAs merged per account
-- 📋 Instance version read on connect; capabilities switched off instead of failing
-- 📋 401/403, missing scopes, GraphQL `errors` and 429 handled as in PLAN §9
+- ✅ Accounts page: URL, token, custom CA; Test and Remove
+- ✅ Tokens in the OS keyring through `keyring-core`, or in a `0600` file when that fails
+- ✅ TLS through the OS store; custom CAs merged per account
+- ✅ Instance version read on connect
+- ✅ Wrong, expired and too narrow tokens, rate limits, certificates and wrong addresses explained
 
 ## E14. MR picker and checkout (L)
 
@@ -267,6 +267,13 @@ Follow a change across pushes, including force-pushes. Needs: E17.
 - 📋 Every push recorded; History lists pushes above commits
 - 📋 Compare any two pushes through `git merge-tree --write-tree`, hiding changes that come only from a rebase (right-click to show them); a conflicting replay shows the plain diff and says so
 - 📋 Force push that breaks "since last review" falls back to the full diff and says so
+
+## E29. GitHub (L)
+
+The steps of E13 to E18 for GitHub (D32). Needs: E18.
+
+- 📋 Accounts with a kind; `gh`, `glab` and `REVER_TOKEN_<HOST>` as token sources; GraphQL `errors`
+- 📋 The GitHub lines of E14 to E17, moved here when each of them is planned
 
 ## E19. Remote over ssh (L)
 
