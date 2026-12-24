@@ -112,6 +112,9 @@ impl Cli {
                 Stop::Git { reason, output } => (reason, output),
             };
             let lock = lock_left(&output);
+            // a hook or a server can quote git's lock error too; git's own comes first, with 128
+            let own_lock = job.code.is_none()
+                || job.code == Some(128) && output.starts_with("fatal: Unable to create '");
             let text = match &action {
                 GitAction::Stage(..) => lock
                     .clone()
@@ -128,8 +131,7 @@ impl Cli {
             };
             WriteError {
                 text: text.into(),
-                // a write that ran may only have quoted git's lock error, as a hook can
-                output: lock.filter(|_| job.code.is_none()).unwrap_or(output).into(),
+                output: lock.filter(|_| own_lock).unwrap_or(output).into(),
             }
         })
     }
