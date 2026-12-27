@@ -1,6 +1,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
+use crate::draft::move_drafts;
 use crate::review::{
     JobId, Load, ProjectId, Remote, Repo, Target, active_settings, load_job, open_review,
     ready_repo, repo_path, review_mut, take_id,
@@ -8,7 +11,7 @@ use crate::review::{
 use crate::thread::{MrInfo, ThreadList, load_threads};
 use crate::{Account, Effect, NoticeSource, State, retain_notices, show_notice};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiffRefs {
     pub base_sha: Arc<str>,
     pub start_sha: Arc<str>,
@@ -60,6 +63,13 @@ pub enum ForgeCall {
         number: u64,
         diff_refs: DiffRefs,
     },
+    Refresh {
+        repo: Arc<Path>,
+        from: ForgeProject,
+        number: u64,
+        shown: DiffRefs,
+        fetch: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +77,8 @@ pub enum ForgeReply {
     Opened(DiffRefs, MrInfo),
     Mrs(MrGroups),
     Threads(ThreadList),
+    // no list: another version than the one shown, and no fetch was asked
+    Refreshed(DiffRefs, MrInfo, Option<ThreadList>),
 }
 
 enum RemoteUrl<'a> {
@@ -354,7 +366,7 @@ pub(crate) fn forge_done(
                 list.load = Load::Ready;
                 list.groups = Some(Arc::new(groups));
             }
-            Ok(ForgeReply::Opened(..) | ForgeReply::Threads(_)) => {}
+            Ok(ForgeReply::Opened(..) | ForgeReply::Threads(_) | ForgeReply::Refreshed(..)) => {}
             Err(text) => {
                 list.load = Load::Failed(text.into());
             }
@@ -372,7 +384,7 @@ pub(crate) fn forge_done(
                 threads.load = Load::Ready;
                 threads.found = Some(found);
             }
-            Ok(ForgeReply::Opened(..) | ForgeReply::Mrs(_)) => {}
+            Ok(ForgeReply::Opened(..) | ForgeReply::Mrs(_) | ForgeReply::Refreshed(..)) => {}
             Err(text) => threads.load = Load::Failed(text.into()),
         }
         return Vec::new();
@@ -404,9 +416,11 @@ pub(crate) fn forge_done(
                 None => Vec::new(),
             };
             effects.extend(load_threads(state, review_id));
+            effects.extend(move_drafts(state));
+            state.newer = None;
             effects
         }
-        Ok(ForgeReply::Mrs(_) | ForgeReply::Threads(_)) => Vec::new(),
+        Ok(ForgeReply::Mrs(_) | ForgeReply::Threads(_) | ForgeReply::Refreshed(..)) => Vec::new(),
         Err(text) => {
             review.load = Load::Failed(text.into());
             Vec::new()

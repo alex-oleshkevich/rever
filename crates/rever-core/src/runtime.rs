@@ -86,7 +86,8 @@ async fn effects_task(
                     GitJob::LoadReview { target, .. } => Some(target.clone()),
                     GitJob::OpenRepo { .. }
                     | GitJob::ListFiles { .. }
-                    | GitJob::ReadFile { .. } => None,
+                    | GitJob::ReadFile { .. }
+                    | GitJob::MoveDrafts { .. } => None,
                 };
                 let work = git_task(job_id, target, git.job(job), results.clone());
                 let handle = tokio::spawn(work);
@@ -377,6 +378,13 @@ async fn git_task(
             "files listed"
         ),
         Ok(GitOutput::File(_)) => info!(job_id = job_id.0, elapsed_ms, "file read"),
+        Ok(GitOutput::Moved { moves, .. }) => info!(
+            job_id = job_id.0,
+            drafts = moves.len(),
+            outdated = moves.iter().filter(|(_, anchor)| anchor.is_none()).count(),
+            elapsed_ms,
+            "drafts moved"
+        ),
         Err(error) => warn!(job_id = job_id.0, error = ?error, "git job failed"),
     }
     results.send(Msg::Git(job_id, result)).await.ok();

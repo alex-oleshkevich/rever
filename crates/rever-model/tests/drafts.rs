@@ -107,6 +107,7 @@ fn input(draft_id: Option<DraftId>, body: &str) -> DraftInput {
         anchor: anchor(),
         quote: "+a".into(),
         body: body.into(),
+        at: None,
     }
 }
 
@@ -117,6 +118,8 @@ fn stored_draft(body: &str) -> Draft {
         quote: "+a".into(),
         body: body.into(),
         sent: None,
+        at: None,
+        outdated: false,
     }
 }
 

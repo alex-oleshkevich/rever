@@ -169,6 +169,7 @@ fn readme_draft(body: &str) -> DraftInput {
         anchor: readme_anchor(),
         quote: "+more".into(),
         body: body.into(),
+        at: None,
     }
 }
 
@@ -556,7 +557,17 @@ async fn a_file_that_turns_unreadable_while_running_is_set_aside() {
 
     core.send(UiMsg::SaveDraft(review.review_id, readme_draft("a")));
     review_where(&core, |review| review.drafts.len() == 1).await;
-    settle().await;
+    timeout(Duration::from_secs(WAIT_SECS), async {
+        while !state_dir.join("reviews").exists()
+            || !review_files(&state_dir)
+                .iter()
+                .any(|path| path.extension().is_some_and(|ext| ext == "json"))
+        {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
     fs::write(json_file(&state_dir), "{").unwrap();
 
     core.send(UiMsg::SaveDraft(review.review_id, readme_draft("b")));

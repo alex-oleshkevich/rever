@@ -14,8 +14,8 @@ use std::{
 };
 
 use rever_core::{
-    Anchor, Core, CoreConfig, DraftInput, ForgeWrite, LineRef, LineSide, Load, PostState,
-    ProjectId, Review, ReviewId, Source, Spot, State, Stored, Target, Thread, UiMsg,
+    Anchor, Core, CoreConfig, DiffRefs, Draft, DraftInput, ForgeWrite, LineRef, LineSide, Load,
+    PostState, ProjectId, Review, ReviewId, Source, Spot, State, Stored, Target, Thread, UiMsg,
 };
 use rever_testkit::{Answer, FakeGitLab, MrOrigin, Request, build_mr_origin, own_git};
 use serde_json::{Value, json};
@@ -104,6 +104,7 @@ impl Session {
             anchor,
             quote: "".into(),
             body: body.into(),
+            at: None,
         };
         self.core.send(UiMsg::PostNow(review_id, input));
     }
@@ -1072,4 +1073,381 @@ async fn only_a_comment_may_have_arrived() {
     let notice = s.failure(review_id, edit, "Twice?").await;
 
     assert_eq!(notice, format!("{error}{ARRIVED}"));
+}
+
+fn version(base: &str, start: &str, head: &str) -> DiffRefs {
+    DiffRefs {
+        base_sha: base.into(),
+        start_sha: start.into(),
+        head_sha: head.into(),
+    }
+}
+
+fn new_line(line: u32) -> LineRef {
+    LineRef {
+        side: LineSide::New,
+        line,
+    }
+}
+
+fn old_line(line: u32) -> LineRef {
+    LineRef {
+        side: LineSide::Old,
+        line,
+    }
+}
+
+fn lines(path: &str, start: LineRef, end: LineRef) -> Anchor {
+    Anchor::Line {
+        path: path.into(),
+        start,
+        end,
+    }
+}
+
+fn on_new(path: &str, line: u32) -> Anchor {
+    lines(path, new_line(line), new_line(line))
+}
+
+fn drafts(state: &State) -> Vec<Draft> {
+    current_review(state).unwrap().drafts.to_vec()
+}
+
+fn places(state: &State) -> Vec<(Anchor, Option<DiffRefs>, bool)> {
+    drafts(state)
+        .into_iter()
+        .map(|draft| (draft.anchor, draft.at, draft.outdated))
+        .collect()
+}
+
+async fn keep(
+    s: &Session,
+    review_id: ReviewId,
+    anchor: Anchor,
+    quote: &str,
+    body: &str,
+    at: DiffRefs,
+) {
+    let input = DraftInput {
+        draft_id: None,
+        anchor,
+        quote: quote.into(),
+        body: body.into(),
+        at: Some(at),
+    };
+    s.core.send(UiMsg::SaveDraft(review_id, input));
+    wait_for(&s.core, |state| {
+        draft_bodies(state).iter().any(|kept| kept == body)
+    })
+    .await;
+}
+
+async fn open_pushed(s: &Session, number: u64, head: &str) -> (ReviewId, Arc<State>) {
+    s.core.send(UiMsg::OpenMr(s.project, format!("!{number}")));
+    let state = wait_for(&s.core, |state| {
+        current_review(state).is_some_and(|review| {
+            review
+                .diff_refs
+                .as_ref()
+                .is_some_and(|refs| *refs.head_sha == *head)
+                && review.load == Load::Ready
+                && review.stored == Stored::Loaded
+                && review.threads.load == Load::Ready
+                && review.threads.found.is_some()
+                && review.drafts.iter().all(|draft| {
+                    draft.outdated || draft.at.as_ref().is_some_and(|at| *at.head_sha == *head)
+                })
+        })
+    })
+    .await;
+    (current_review(&state).unwrap().review_id, state)
+}
+
+async fn pushed_drafts(origin: &MrOrigin, attributes: &str) -> (Session, ReviewId, Arc<State>) {
+    let s = Session::start(origin, FakeGitLab::start(origin.answer(TOKEN))).await;
+    let review_id = s.open_mr(482).await;
+    let v1 = version(&origin.base, &origin.start, &origin.head);
+    let file = Anchor::File {
+        path: "src/log.rs".into(),
+    };
+    let token = on_new("src/token.rs", 2);
+    let log = on_new("src/log.rs", 1);
+    keep(&s, review_id, token, "+    retry();", "Once?", v1.clone()).await;
+    keep(
+        &s,
+        review_id,
+        log,
+        "+pub fn refreshed() {}",
+        "Log what?",
+        v1.clone(),
+    )
+    .await;
+    keep(&s, review_id, file, "", "Split it", v1).await;
+
+    fs::write(s.repo.join(".git/info/attributes"), attributes).unwrap();
+    origin.push();
+    let (review_id, state) = open_pushed(&s, 482, &origin.next_head).await;
+    (s, review_id, state)
+}
+
+// AC 12
+// GIVEN !482 with drafts on src/token.rs new 2, src/log.rs new 1 and the file src/log.rs
+// WHEN the author pushes and the MR is opened again
+// THEN the first is on new 3 at v2
+// AND the second stays on new 1 at v1 and is outdated
+// AND the file draft is at v2
+// WHEN rever restarts and opens the MR
+// THEN it is the same
+// WHEN the same happens in a clone that marks src/log.rs as binary
+// THEN the places are the same
+#[tokio::test]
+async fn drafts_follow_their_lines_after_a_push() {
+    let (_dir, origin) = fixture();
+    let v1 = version(&origin.base, &origin.start, &origin.head);
+    let v2 = version(&origin.base, &origin.start, &origin.next_head);
+    let file = Anchor::File {
+        path: "src/log.rs".into(),
+    };
+    let expected = [
+        (on_new("src/token.rs", 3), Some(v2.clone()), false),
+        (on_new("src/log.rs", 1), Some(v1), true),
+        (file, Some(v2), false),
+    ];
+
+    let (mut s, _, state) = pushed_drafts(&origin, "").await;
+
+    assert_eq!(places(&state), expected);
+
+    s.restart().await;
+    s.open_mr(482).await;
+
+    let state = s.core.state().borrow().clone();
+    assert_eq!(places(&state), expected);
+    assert_eq!(draft_bodies(&state), ["Once?", "Log what?", "Split it"]);
+
+    let (_dir, origin) = fixture();
+    let (_s, _, state) = pushed_drafts(&origin, "src/log.rs -diff\n").await;
+
+    assert_eq!(places(&state), expected);
+}
+
+// AC 15
+// GIVEN the outdated draft of AC 12 on src/log.rs new 1
+// WHEN it is posted with PostNow
+// THEN there is one POST with the position of new 1 on v1
+// AND the draft is gone and the thread is outdated
+#[tokio::test]
+async fn an_outdated_draft_is_posted_on_its_version() {
+    let (_dir, origin) = fixture();
+    let (s, review_id, state) = pushed_drafts(&origin, "").await;
+    let lost = drafts(&state)[1].clone();
+    let input = DraftInput {
+        draft_id: Some(lost.draft_id),
+        anchor: lost.anchor,
+        quote: lost.quote,
+        body: lost.body,
+        at: None,
+    };
+
+    s.core.send(UiMsg::PostNow(review_id, input));
+    let posted = |state: &State| {
+        current_review(state)
+            .and_then(|review| review.threads.found.as_ref())
+            .and_then(|found| {
+                found
+                    .threads
+                    .iter()
+                    .find(|thread| &*thread.notes[0].body == "Log what?")
+                    .cloned()
+            })
+    };
+    let state = wait_for(&s.core, |state| {
+        state.posts.is_empty() && posted(state).is_some()
+    })
+    .await;
+
+    let sent = s.sent();
+    assert_eq!(sent.len(), 1);
+    let body: Value = serde_json::from_slice(&sent[0].body).unwrap();
+    assert_eq!(
+        body,
+        json!({"body": "Log what?", "position": {
+            "position_type": "text",
+            "base_sha": origin.base,
+            "start_sha": origin.start,
+            "head_sha": origin.head,
+            "old_path": "src/log.rs",
+            "new_path": "src/log.rs",
+            "new_line": 1,
+        }})
+    );
+    assert_eq!(draft_bodies(&state), ["Once?", "Split it"]);
+    let spot = posted(&state).unwrap().spot.clone();
+    assert!(matches!(spot, Spot::Outdated(_)), "{spot:?}");
+}
+
+// AC 13
+// GIVEN !490 with drafts on src/http.rs new 6, new 6 to new 7 and old 2
+// WHEN the author pushes and the MR is opened again
+// THEN they are on src/net.rs new 7, new 7 to new 8 and old 3
+// AND none is outdated
+#[tokio::test]
+async fn drafts_follow_a_rename_and_a_rebase() {
+    let (_dir, origin) = fixture();
+    let s = Session::start(&origin, FakeGitLab::start(origin.answer(TOKEN))).await;
+    let review_id = s.open_mr(490).await;
+    let v1 = version(&origin.base, &origin.start, &origin.renamed_head);
+    let v2 = version(
+        &origin.rebased_base,
+        &origin.rebased_base,
+        &origin.rebased_head,
+    );
+    let range = lines("src/http.rs", new_line(6), new_line(7));
+    let removed = lines("src/http.rs", old_line(2), old_line(2));
+    let one = on_new("src/http.rs", 6);
+    keep(&s, review_id, one, "+// new a", "One", v1.clone()).await;
+    keep(
+        &s,
+        review_id,
+        range,
+        "+// new a\n+// new b",
+        "Two",
+        v1.clone(),
+    )
+    .await;
+    keep(&s, review_id, removed, "-// 2", "Gone", v1).await;
+
+    origin.push();
+    let (_, state) = open_pushed(&s, 490, &origin.rebased_head).await;
+
+    let expected = [
+        on_new("src/net.rs", 7),
+        lines("src/net.rs", new_line(7), new_line(8)),
+        lines("src/net.rs", old_line(3), old_line(3)),
+    ]
+    .map(|anchor| (anchor, Some(v2.clone()), false));
+    assert_eq!(places(&state), expected);
+}
+
+// AC 14
+// GIVEN !471 opened, then !482
+// AND drafts whose version has the head 40 times "f", "--output=x" and the merged head,
+//     the last on src/session.rs new 1 and on that file, and one at v1
+// WHEN the author pushes and !482 is opened again
+// THEN the first four are outdated with their text, and the last is on new 3 at v2
+// WHEN the second is posted
+// THEN the notice is "git: not a commit id", there is no POST and the draft stays
+// AND git's log never holds "--output=x"
+#[tokio::test]
+async fn a_version_git_lacks_leaves_the_draft_outdated() {
+    let (_dir, origin) = fixture();
+    let s = Session::start(&origin, FakeGitLab::start(origin.answer(TOKEN))).await;
+    s.open_mr(471).await;
+    let review_id = s.open_mr(482).await;
+    let at = |head: &str| version(&origin.base, &origin.start, head);
+    let unknown = at(&"f".repeat(40));
+    let option = at("--output=x");
+    let merged = at(&origin.merged_head);
+    let token = || on_new("src/token.rs", 2);
+    let session = on_new("src/session.rs", 1);
+    let session_file = Anchor::File {
+        path: "src/session.rs".into(),
+    };
+    keep(
+        &s,
+        review_id,
+        token(),
+        "+    retry();",
+        "Unknown",
+        unknown.clone(),
+    )
+    .await;
+    keep(
+        &s,
+        review_id,
+        token(),
+        "+    retry();",
+        "Option",
+        option.clone(),
+    )
+    .await;
+    keep(
+        &s,
+        review_id,
+        session.clone(),
+        "+pub struct Session;",
+        "Deleted",
+        merged.clone(),
+    )
+    .await;
+    keep(
+        &s,
+        review_id,
+        session_file.clone(),
+        "",
+        "File",
+        merged.clone(),
+    )
+    .await;
+    keep(
+        &s,
+        review_id,
+        token(),
+        "+    retry();",
+        "Good",
+        at(&origin.head),
+    )
+    .await;
+
+    origin.push();
+    let (review_id, state) = open_pushed(&s, 482, &origin.next_head).await;
+
+    assert_eq!(
+        places(&state),
+        [
+            (token(), Some(unknown), true),
+            (token(), Some(option), true),
+            (session, Some(merged.clone()), true),
+            (session_file, Some(merged), true),
+            (
+                on_new("src/token.rs", 3),
+                Some(at(&origin.next_head)),
+                false
+            ),
+        ]
+    );
+    assert_eq!(
+        draft_bodies(&state),
+        ["Unknown", "Option", "Deleted", "File", "Good"]
+    );
+
+    let again = |draft: &Draft| DraftInput {
+        draft_id: Some(draft.draft_id),
+        anchor: draft.anchor.clone(),
+        quote: draft.quote.clone(),
+        body: draft.body.clone(),
+        at: None,
+    };
+    let kept = drafts(&state);
+    s.core.send(UiMsg::PostNow(review_id, again(&kept[1])));
+    let state = wait_for(&s.core, |state| has_failed(state, "Option")).await;
+
+    let notice = &state.notices.last().expect("a notice").text;
+    assert_eq!(&**notice, "git: not a commit id");
+    assert!(s.sent().is_empty());
+    assert_eq!(
+        draft_bodies(&state),
+        ["Unknown", "Option", "Deleted", "File", "Good"]
+    );
+
+    // a POST is seen when there is one
+    s.core.send(UiMsg::PostNow(review_id, again(&kept[4])));
+    wait_for(&s.core, |state| draft_bodies(state).len() == 4).await;
+    assert_eq!(s.sent().len(), 1);
+
+    let log = fs::read_to_string(s.sandbox.path().join("bin/log")).unwrap();
+    let compared =
+        |line: &str| line.contains("--name-status") && line.contains(&origin.merged_head);
+    assert!(log.lines().any(compared), "no diff in the log");
+    assert!(!log.contains("--output=x"), "{log}");
 }

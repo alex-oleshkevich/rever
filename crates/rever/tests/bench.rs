@@ -460,6 +460,7 @@ async fn review_suite(cx: &mut TestAppContext) {
         "[review pane] {}",
         Stats(toggles).line("mode toggle (unified/split)")
     );
+    refresh_in_place(cx, handle, &pane, &review);
     println!("[review pane] peak RSS {:.0} MB", rss_mb("VmHWM"));
 
     let motions: [(&str, DiffMode, Motion); 4] = [
@@ -492,6 +493,53 @@ async fn review_suite(cx: &mut TestAppContext) {
 
     cx.update_window(handle.into(), |_, window, _| window.remove_window())
         .unwrap();
+    cx.run_until_parked();
+}
+
+// AC 44
+// GIVEN the stress fixture in the review pane
+// WHEN it is shown again with the same review_id and one changed file
+// THEN the time until the diff is ready and its longest frame are printed
+fn refresh_in_place(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<gpui_kit::component::Root>,
+    pane: &Entity<ReviewPane>,
+    review: &Review,
+) {
+    let mut files = review.files.to_vec();
+    let file = Arc::make_mut(&mut files[TYPICAL_FIRST]);
+    let (header, hunks) = file.patch.split_at(file.patch.find("\n@@").unwrap());
+    file.patch = format!("{header}{}", hunks.replacen("\n+", "\n+// ", 1)).into();
+    file.blob = "changed".into();
+    let changed = Review {
+        files: files.into(),
+        load_id: JobId(1),
+        ..review.clone()
+    };
+
+    let started = Instant::now();
+    let show = timed(cx, handle, |window, cx| {
+        pane.update(cx, |p, cx| {
+            p.show(&changed, &Settings::default(), false, false, window, cx)
+        })
+    });
+    let install = loop {
+        let tick = Instant::now();
+        let ran = cx.executor().tick();
+        let tick = tick.elapsed();
+        if cx.read_entity(pane, |p, _| p.shown() == Some(changed.load_id)) {
+            break tick + timed(cx, handle, |_, _| {});
+        }
+        assert!(started.elapsed() < LOAD_TIMEOUT, "refresh timed out");
+        if !ran {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    println!(
+        "[review pane] refresh in place: {:.0} ms to ready, longest frame {:.1} ms",
+        started.elapsed().as_secs_f64() * 1000.,
+        show.max(install).as_secs_f64() * 1000.
+    );
     cx.run_until_parked();
 }
 
@@ -689,6 +737,8 @@ fn drafts_of(fixture: &[FixtureFile]) -> Vec<Draft> {
                 quote: format!("+{text}").into(),
                 body: "Why?".into(),
                 sent: None,
+                at: None,
+                outdated: false,
             }
         })
         .collect()

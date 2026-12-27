@@ -86,6 +86,7 @@ fn draft(path: &str, line: u32, quote: &str, body: &str) -> DraftInput {
         },
         quote: quote.into(),
         body: body.into(),
+        at: None,
     }
 }
 
@@ -1514,6 +1515,7 @@ fn gone_range() -> DraftInput {
         },
         quote: "-a\n+b".into(),
         body: "Stale\nand more".into(),
+        at: None,
     }
 }
 

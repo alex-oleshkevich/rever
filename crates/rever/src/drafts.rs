@@ -75,7 +75,18 @@ pub fn place_drafts(files: &[Arc<FileDiff>], drafts: &[Draft]) -> Arc<[PlacedDra
     let mut placed: Vec<PlacedDraft> = drafts
         .iter()
         .map(|draft| {
-            let (place, order) = locate(files, &draft.anchor, Some(&draft.quote), &mut parsed);
+            let (place, order) = if draft.outdated {
+                let file = match &draft.anchor {
+                    Anchor::Line { path, .. } => Anchor::File { path: path.clone() },
+                    anchor => anchor.clone(),
+                };
+                match locate(files, &file, None, &mut parsed) {
+                    (Place::Gone, order) => (Place::Overview, order),
+                    found => found,
+                }
+            } else {
+                locate(files, &draft.anchor, Some(&draft.quote), &mut parsed)
+            };
             PlacedDraft {
                 draft: draft.clone(),
                 place,
@@ -182,6 +193,7 @@ pub fn restore_input(draft: &Draft) -> DraftInput {
         anchor: draft.anchor.clone(),
         quote: draft.quote.clone(),
         body: draft.body.clone(),
+        at: draft.at.clone(),
     }
 }
 

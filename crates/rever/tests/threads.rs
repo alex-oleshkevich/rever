@@ -321,6 +321,7 @@ fn save_draft<R>(cx: &mut TestAppContext, env: &Env<R>, review_id: ReviewId) {
         },
         quote: "+pub fn refresh() {".into(),
         body: "Check this".into(),
+        at: None,
     };
     pane(cx, env).update(cx, |_, cx| cx.emit(UiMsg::SaveDraft(review_id, draft)));
 }
@@ -2034,6 +2035,7 @@ fn new_draft(anchor: Anchor, body: &str) -> DraftInput {
         anchor,
         quote: "".into(),
         body: body.into(),
+        at: None,
     }
 }
 
@@ -3053,4 +3055,412 @@ async fn delete_by_keyboard(cx: &mut TestAppContext) {
 
     wait_state!(cx, env, |s| !has_note(s, 1130));
     assert_eq!(*sent.lock().unwrap(), [write_to_1130("DELETE")]);
+}
+
+fn draft_at(state: &State, body: &str) -> Option<Option<DiffRefs>> {
+    let review = active_review(state)?;
+    let draft = review.drafts.iter().find(|draft| &*draft.body == body)?;
+    Some(draft.at.clone())
+}
+
+// AC 16
+// GIVEN the uncommitted changes and !482
+// WHEN "Local" is written on the uncommitted changes
+// THEN its draft has no version
+// WHEN "Narrow" is written on new 2 of src/token.rs with the newest commit unchecked
+// THEN its draft has no version
+// WHEN "All" is written there with all commits checked
+// THEN its draft has the version of the MR
+// WHEN "File" is written on src/token.rs from the menu of its header
+// THEN its draft has it too
+#[gpui_kit::test]
+async fn a_comment_on_the_mr_keeps_its_version(cx: &mut TestAppContext) {
+    let mut env = start(cx, fixture_server, Core::state).await;
+
+    press(cx, env.window, "c");
+    input(cx, env.window, "Local");
+    keystrokes(cx, env.window, "secondary-enter");
+    wait_state!(cx, env, |s| draft_at(s, "Local").is_some());
+    assert_eq!(draft_at(&env.state.borrow(), "Local"), Some(None));
+
+    open_loaded!(cx, env, "!482");
+    let version = active_review(&env.state.borrow())
+        .unwrap()
+        .diff_refs
+        .clone();
+    assert!(version.is_some());
+    click(cx, env.window, "sidebar-tab-history");
+    let newest = format!("check-{}", env.origin.head);
+
+    click(cx, env.window, newest.clone());
+    wait_state!(cx, env, |s| narrowed_to_token(s));
+    wait_ready(cx, &env).await;
+    press(cx, env.window, "]");
+    let at = label_bounds(cx, env.window, "Select Modified line 2").center();
+    click_point(cx, env.window, at);
+    press(cx, env.window, "c");
+    input(cx, env.window, "Narrow");
+    keystrokes(cx, env.window, "secondary-enter");
+    wait_state!(cx, env, |s| draft_at(s, "Narrow").is_some());
+    assert_eq!(draft_at(&env.state.borrow(), "Narrow"), Some(None));
+
+    click(cx, env.window, newest);
+    wait_state!(cx, env, |s| active_review(s).is_some_and(|review| {
+        review.target == review.history && review.load == Load::Ready
+    }));
+    wait_ready(cx, &env).await;
+    if on_overview(cx, &env) {
+        press(cx, env.window, "]");
+    }
+    let at = label_bounds(cx, env.window, "Select Modified line 2").center();
+    click_point(cx, env.window, at);
+    press(cx, env.window, "c");
+    input(cx, env.window, "All");
+    keystrokes(cx, env.window, "secondary-enter");
+    wait_state!(cx, env, |s| draft_at(s, "All").is_some());
+    assert_eq!(draft_at(&env.state.borrow(), "All"), Some(version.clone()));
+
+    let header = found(cx, env.window, "token.rs")
+        .into_iter()
+        .max_by_key(|bounds| bounds.left())
+        .unwrap();
+    press_button(cx, env.window, header.center(), MouseButton::Right);
+    let row = label_bounds(cx, env.window, "Comment on file").center();
+    click_point(cx, env.window, row);
+    input(cx, env.window, "File");
+    keystrokes(cx, env.window, "secondary-enter");
+    wait_state!(cx, env, |s| draft_at(s, "File").is_some());
+    assert_eq!(draft_at(&env.state.borrow(), "File"), Some(version));
+}
+
+fn pushed(state: &State, head: &str, drafts: usize) -> bool {
+    threads_loaded(state)
+        && active_review(state).is_some_and(|review| {
+            review
+                .diff_refs
+                .as_ref()
+                .is_some_and(|refs| *refs.head_sha == *head)
+                && review.drafts.len() == drafts
+                && review.drafts.iter().all(|draft| {
+                    draft.outdated || draft.at.as_ref().is_some_and(|at| *at.head_sha == *head)
+                })
+        })
+}
+
+fn under_the_push<'a>(on_log: &[&'a str]) -> Vec<(Anchor, &'static str, &'a str)> {
+    let new_line = |path: &str, line| {
+        let line = LineRef {
+            side: LineSide::New,
+            line,
+        };
+        Anchor::Line {
+            path: path.into(),
+            start: line,
+            end: line,
+        }
+    };
+    let file = Anchor::File {
+        path: "src/log.rs".into(),
+    };
+    let mut written = vec![
+        (new_line("src/token.rs", 2), "+    retry();", "Once?"),
+        (file, "", "Split it"),
+    ];
+    for &body in on_log {
+        written.push((new_line("src/log.rs", 1), "+pub fn refreshed() {}", body));
+    }
+    written
+}
+
+macro_rules! push_under_drafts {
+    ($cx:expr, $env:expr, $on_log:expr) => {{
+        open_loaded!($cx, $env, "!482");
+        let review = active_review(&$env.state.borrow()).unwrap().clone();
+        let version = review.diff_refs.clone().unwrap();
+        let written = under_the_push($on_log);
+        let count = written.len();
+        for (anchor, quote, body) in written {
+            let draft = DraftInput {
+                quote: quote.into(),
+                at: Some(version.clone()),
+                ..new_draft(anchor, body)
+            };
+            send($cx, &$env, UiMsg::SaveDraft(review.review_id, draft));
+        }
+        wait_state!($cx, $env, |s| drafts_of(s).len() == count);
+
+        $env.origin.push();
+        let head = $env.origin.next_head.clone();
+        open_mr($cx, $env.window, "!482");
+        wait_state!($cx, $env, |s| pushed(s, &head, count));
+        version
+    }};
+}
+
+fn outdated_at(state: &State, body: &str) -> Option<Option<DiffRefs>> {
+    let review = active_review(state)?;
+    let draft = review
+        .drafts
+        .iter()
+        .find(|draft| draft.outdated && &*draft.body == body)?;
+    Some(draft.at.clone())
+}
+
+// AC 17
+// GIVEN !482 with drafts on src/token.rs new 2, src/log.rs new 1 and the file src/log.rs
+// WHEN the author pushes and the MR is opened again
+// THEN "1 draft is outdated" shows
+// AND "Outdated" and "log.rs:1" stand at the header of src/log.rs
+// AND "Pending" stands under new 3 of src/token.rs
+// WHEN the outdated draft is deleted and "Draft deleted" is clicked
+// THEN it is back and outdated again
+// WHEN the uncommitted changes and then !482 are opened, so the drafts come from disk
+// THEN "Outdated" shows without a message
+#[gpui_kit::test]
+async fn a_push_shows_which_draft_is_outdated(cx: &mut TestAppContext) {
+    let mut env = start(cx, fixture_server, Core::state).await;
+
+    let version = push_under_drafts!(cx, env, &["Log what?"]);
+
+    assert_eq!(
+        label(cx, env.window, "status-message").as_deref(),
+        Some("1 draft is outdated")
+    );
+    wait_ready(cx, &env).await;
+    if on_overview(cx, &env) {
+        press(cx, env.window, "]");
+    }
+    let log_header = top_in_body(cx, env.window, "log.rs");
+    let token_header = top_in_body(cx, env.window, "token.rs");
+    for text in ["Outdated", "log.rs:1"] {
+        let top = top_of(cx, env.window, text);
+        assert!(log_header < top && top < token_header, "{text}");
+    }
+    let line_three = label_bounds(cx, env.window, "Select Modified line 3");
+    let line_four = label_bounds(cx, env.window, "Select Modified line 4");
+    let under_three = found(cx, env.window, "Pending").iter().any(|bounds| {
+        bounds.top() >= line_three.bottom() - TOLERANCE && bounds.top() < line_four.top()
+    });
+    assert!(under_three);
+
+    let lost = active_review(&env.state.borrow())
+        .unwrap()
+        .drafts
+        .iter()
+        .find(|draft| &*draft.body == "Log what?")
+        .unwrap()
+        .draft_id
+        .0;
+    click(cx, env.window, ("delete-draft", lost));
+    wait_state!(cx, env, |s| drafts_of(s).len() == 2);
+    wait_gone(cx, env.window, "Outdated").await;
+    assert_eq!(
+        label(cx, env.window, "undo-comment").as_deref(),
+        Some("Draft deleted")
+    );
+
+    click(cx, env.window, "undo-comment");
+
+    wait_state!(cx, env, |s| outdated_at(s, "Log what?").is_some());
+    assert_eq!(
+        outdated_at(&env.state.borrow(), "Log what?"),
+        Some(Some(version))
+    );
+    wait_for_text(cx, env.window, "Outdated").await;
+
+    cx.executor().advance_clock(Duration::from_secs(5));
+    settle(cx, env.window);
+    assert_eq!(label(cx, env.window, "status-message"), None);
+    let project_id = active_review(&env.state.borrow()).unwrap().project_id;
+    send(cx, &env, UiMsg::OpenReview(project_id, Target::WorkingTree));
+    wait_state!(cx, env, |s| active_review(s).is_some_and(|review| {
+        review.target == Target::WorkingTree && review.load == Load::Ready
+    }));
+    open_loaded!(cx, env, "!482");
+    let head = env.origin.next_head.clone();
+    wait_state!(cx, env, |s| pushed(s, &head, 3)
+        && outdated_at(s, "Log what?").is_some());
+
+    assert_eq!(label(cx, env.window, "status-message"), None);
+    if on_overview(cx, &env) {
+        press(cx, env.window, "]");
+    }
+    wait_for_text(cx, env.window, "Outdated").await;
+}
+
+// AC 17
+// GIVEN !482 with two drafts on src/log.rs new 1
+// WHEN the author pushes and the MR is opened again
+// THEN "2 drafts are outdated" shows
+#[gpui_kit::test]
+async fn two_outdated_drafts_are_counted(cx: &mut TestAppContext) {
+    let mut env = start(cx, fixture_server, Core::state).await;
+
+    push_under_drafts!(cx, env, &["Log what?", "And why?"]);
+
+    assert_eq!(
+        label(cx, env.window, "status-message").as_deref(),
+        Some("2 drafts are outdated")
+    );
+}
+
+fn listed_as_outdated(state: &State, body: &str) -> bool {
+    active_review(state)
+        .and_then(|review| review.threads.found.as_ref())
+        .is_some_and(|found| {
+            found.threads.iter().any(|thread| {
+                matches!(thread.spot, Spot::Outdated(_)) && &*thread.notes[0].body == body
+            })
+        })
+}
+
+// AC 17a
+// GIVEN the outdated draft "Log what?" of AC 17
+// WHEN its "Edit" is clicked
+// THEN "Comment now" is enabled
+// WHEN "Comment now" is clicked
+// THEN "Outdated comments go to the Overview" shows
+// AND the draft is gone
+// AND GitLab lists it as outdated
+// WHEN the Overview is scrolled to its end
+// THEN "src/log.rs:1" and "Log what?" show
+#[gpui_kit::test]
+async fn an_outdated_draft_can_be_posted(cx: &mut TestAppContext) {
+    let mut env = start(cx, fixture_server, Core::state).await;
+    push_under_drafts!(cx, env, &["Log what?"]);
+    wait_ready(cx, &env).await;
+    if on_overview(cx, &env) {
+        press(cx, env.window, "]");
+    }
+
+    let lost = active_review(&env.state.borrow())
+        .unwrap()
+        .drafts
+        .iter()
+        .find(|draft| draft.outdated)
+        .unwrap()
+        .draft_id
+        .0;
+    click(cx, env.window, ("edit-draft", lost));
+    let disabled = cx
+        .update_window(env.window, |_, window, _| {
+            window.find_by_label("Comment now").disabled()
+        })
+        .unwrap();
+    assert_ne!(disabled, Some(true));
+    let at = label_bounds(cx, env.window, "Comment now").center();
+    click_point(cx, env.window, at);
+
+    assert_eq!(
+        label(cx, env.window, "status-message").as_deref(),
+        Some("Outdated comments go to the Overview")
+    );
+    wait_state!(cx, env, |s| drafts_of(s).len() == 2);
+    wait_state!(cx, env, |s| listed_as_outdated(s, "Log what?"));
+    click(cx, env.window, "change-/overview");
+    keystrokes(cx, env.window, "end");
+    wait_for_text(cx, env.window, "Log what?").await;
+    assert!(top_of(cx, env.window, "src/log.rs:1") < top_of(cx, env.window, "Log what?"));
+}
+
+// AC 17b
+// GIVEN !482 with "Keep it?" on src/gone.rs new 1, written on a version git doesn't have
+// WHEN the diff still loads and there are no files yet
+// THEN the Overview doesn't list it
+// WHEN the diff is there
+// THEN the Overview shows "Outdated", "src/gone.rs:1" and "Keep it?" at its end
+// AND the popover of "Export review" shows no "Not in this diff"
+// WHEN its "Edit" is clicked and the text becomes "Keep it? Please."
+// THEN it is saved, still outdated
+#[gpui_kit::test]
+async fn an_outdated_draft_without_a_file_is_on_the_overview(cx: &mut TestAppContext) {
+    let mut env = start(cx, fixture_server, Core::state).await;
+    open_loaded!(cx, env, "!482");
+    let review = active_review(&env.state.borrow()).unwrap().clone();
+    let version = DiffRefs {
+        head_sha: "f".repeat(40).into(),
+        ..review.diff_refs.clone().unwrap()
+    };
+    let gone = DraftInput {
+        quote: "+x".into(),
+        at: Some(version.clone()),
+        ..new_draft(lines_of("src/gone.rs", LineSide::New, 1, 1), "Keep it?")
+    };
+
+    send(cx, &env, UiMsg::SaveDraft(review.review_id, gone));
+    wait_state!(cx, env, |s| outdated_at(s, "Keep it?").is_some());
+
+    let mut loading = active_review(&env.state.borrow()).unwrap().as_ref().clone();
+    let draft_id = loading.drafts[0].draft_id;
+    let last = |review: &Review| overview_items(review, &place_threads(review)).pop();
+    assert_eq!(last(&loading), Some(OverviewItem::Draft(draft_id)));
+    loading.load = Load::Loading { job_id: JobId(1) };
+    loading.files = Arc::from([]);
+    assert_ne!(last(&loading), Some(OverviewItem::Draft(draft_id)));
+
+    click(cx, env.window, "change-/overview");
+    press(cx, env.window, "end");
+    wait_for_text(cx, env.window, "Keep it?").await;
+    for text in ["Outdated", "src/gone.rs:1"] {
+        assert!(
+            top_of(cx, env.window, text) < top_of(cx, env.window, "Keep it?"),
+            "{text}"
+        );
+    }
+    click(cx, env.window, "export-review");
+    label_bounds(cx, env.window, "Review markdown");
+    assert!(!shows(cx, env.window, "Not in this diff"));
+    keystrokes(cx, env.window, "escape");
+
+    click(cx, env.window, ("edit-draft", draft_id.0));
+    input(cx, env.window, " Please.");
+    keystrokes(cx, env.window, "secondary-enter");
+    wait_state!(cx, env, |s| outdated_at(s, "Keep it? Please.").is_some());
+    assert_eq!(
+        outdated_at(&env.state.borrow(), "Keep it? Please."),
+        Some(Some(version))
+    );
+}
+
+// AC 40e
+// GIVEN !482 with "Keep it?" outdated on src/gone.rs
+// AND the thread on src/token.rs "Not in this diff", since the files don't have src/token.rs
+// WHEN the review loads and still has its files
+// THEN overview_items lists the draft and the thread
+// WHEN it loads and has no files
+// THEN it lists neither
+#[gpui_kit::test]
+async fn a_reload_keeps_the_rows_that_are_not_in_the_diff(cx: &mut TestAppContext) {
+    let mut env = start(cx, fixture_server, Core::state).await;
+    open_loaded!(cx, env, "!482");
+    let review = active_review(&env.state.borrow()).unwrap().clone();
+    let gone = DraftInput {
+        quote: "+x".into(),
+        at: Some(DiffRefs {
+            head_sha: "f".repeat(40).into(),
+            ..review.diff_refs.clone().unwrap()
+        }),
+        ..new_draft(lines_of("src/gone.rs", LineSide::New, 1, 1), "Keep it?")
+    };
+    send(cx, &env, UiMsg::SaveDraft(review.review_id, gone));
+    wait_state!(cx, env, |s| outdated_at(s, "Keep it?").is_some());
+
+    let mut loading = active_review(&env.state.borrow()).unwrap().as_ref().clone();
+    let draft = OverviewItem::Draft(loading.drafts[0].draft_id);
+    let thread = OverviewItem::Thread("3".repeat(40).into());
+    loading.files = loading
+        .files
+        .iter()
+        .filter(|file| &*file.new_path != "src/token.rs")
+        .cloned()
+        .collect();
+    loading.load = Load::Loading { job_id: JobId(1) };
+    let items = overview_items(&loading, &place_threads(&loading));
+    assert!(items.contains(&draft), "{items:?}");
+    assert!(items.contains(&thread), "{items:?}");
+
+    loading.files = Arc::from([]);
+    let items = overview_items(&loading, &place_threads(&loading));
+    assert!(!items.contains(&draft), "{items:?}");
+    assert!(!items.contains(&thread), "{items:?}");
 }

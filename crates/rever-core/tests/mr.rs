@@ -1085,6 +1085,7 @@ async fn drafts_belong_to_one_mr() {
             },
             quote: "".into(),
             body: "Keep the log".into(),
+            at: None,
         },
     ));
     wait_saved(&s.sandbox.path().join("state"), "Keep the log").await;

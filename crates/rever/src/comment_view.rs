@@ -98,6 +98,7 @@ pub(crate) fn draft_content(
     let (status, status_color) = match &placed.draft.anchor {
         Anchor::Edit { .. } if posting => ("Saving…", palette.muted),
         _ if posting => ("Posting…", palette.muted),
+        _ if placed.draft.outdated => ("Outdated", palette.modified),
         _ => ("Pending", palette.modified),
     };
     let head = h_flex()
@@ -337,6 +338,9 @@ pub(crate) fn lost_line(anchor: &Anchor, place: &Place) -> Option<SharedString> 
             let whole = location(anchor);
             let name = whole.rsplit_once('/').map_or(&*whole, |(_, name)| name);
             Some(display_text(name))
+        }
+        (Anchor::Line { .. } | Anchor::File { .. }, Place::Overview) => {
+            Some(display_text(&location(anchor)))
         }
         // asked for a block of its own only: in its thread an edit stands at its note
         (Anchor::Edit { .. }, Place::Thread(_)) => Some(location(anchor).into()),

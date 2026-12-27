@@ -1,4 +1,8 @@
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::{
     Action, Anchor, AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, ClipboardItem,
@@ -25,7 +29,7 @@ use gpui_kit::{
 };
 use rever_core::{
     Anchor as DraftAnchor, Appearance, Change, Core, DiffView, DraftId, Files, GitCheck, JobId,
-    Layout, Listing, Load, PanelLayout, Part, Project, ProjectLoad, Repo, Review, Setting,
+    Layout, Listing, Load, PanelLayout, Part, Project, ProjectLoad, Refresh, Repo, Review, Setting,
     Settings, Source, State, Target, Theme, UiMsg, WindowLayout, Work, active_settings, blocked,
     is_shown, reads_as_mr, target_choices,
 };
@@ -68,6 +72,7 @@ use crate::{
 const MESSAGE_SECONDS: u64 = 4;
 const LOADING_DELAY_MS: u64 = 150;
 const PORTAL_WAIT_MS: u64 = 1000;
+const LOOK_EVERY: Duration = Duration::from_secs(30);
 const OPEN_FOLDER_ROW: usize = 0;
 // the target picker's sections: uncommitted, three of MRs, branches, the typed MR
 const BRANCH_SECTION: usize = 4;
@@ -133,6 +138,7 @@ gpui_kit::actions!(
         WriteCommit,
         Commit,
         Push,
+        RefreshReview,
         Quit
     ]
 );
@@ -200,8 +206,9 @@ fn running_job(state: &State) -> Option<JobId> {
         return Some(job_id);
     }
     let review = active_review(state)?;
-    match (&review.load, &review.threads.load) {
-        (Load::Loading { job_id }, _) | (_, Load::Loading { job_id }) => Some(*job_id),
+    match (&review.load, &review.threads.load, state.refresh) {
+        (Load::Loading { job_id }, ..) | (_, Load::Loading { job_id }, _) => Some(*job_id),
+        (.., Refresh::Running(job_id)) => Some(job_id),
         _ => None,
     }
 }
@@ -309,6 +316,7 @@ pub struct Workspace {
     export: Option<Export>,
     copy_focus: FocusHandle,
     undo: Option<(&'static str, UiMsg)>,
+    looked: Option<Instant>,
     editor_watch: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -361,10 +369,11 @@ impl Workspace {
                     appearance: this.state.layout.appearance,
                 }));
             }),
-            cx.observe_window_activation(window, |this, window, _| {
+            cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.core.send(UiMsg::ReloadSettings);
                     this.core.send(UiMsg::ReloadKeymap);
+                    this.look(cx);
                 }
             }),
             cx.observe_window_bounds(window, |this, window, _| {
@@ -598,6 +607,7 @@ impl Workspace {
             export: None,
             copy_focus: cx.focus_handle(),
             undo: None,
+            looked: None,
             editor_watch: None,
             _subscriptions: subscriptions,
         };
@@ -686,6 +696,28 @@ impl Workspace {
                     .text
                     .update(cx, |text, cx| text.set_value(value, window, cx));
             }
+
+            let before = active_review(old);
+            let newly_outdated = review.map_or(0, |review| {
+                review
+                    .drafts
+                    .iter()
+                    .filter(|draft| {
+                        draft.outdated
+                            && before.is_some_and(|before| {
+                                before
+                                    .drafts
+                                    .iter()
+                                    .any(|kept| kept.draft_id == draft.draft_id && !kept.outdated)
+                            })
+                    })
+                    .count()
+            });
+            if newly_outdated == 1 {
+                self.say("1 draft is outdated", cx);
+            } else if newly_outdated > 1 {
+                self.say(format!("{newly_outdated} drafts are outdated"), cx);
+            }
         }
 
         let threads_changed = match (active_review(old), review) {
@@ -726,6 +758,9 @@ impl Workspace {
         if new_notice {
             self.message = None;
             self.message_task = None;
+        }
+        if matches!(state.refresh, Refresh::Done(_)) && old.refresh != state.refresh {
+            self.say("Up to date", cx);
         }
 
         for project in state.projects.iter() {
@@ -1014,6 +1049,35 @@ impl Workspace {
 
     fn stop_writing(&mut self, cx: &mut Context<Self>) {
         self.review_pane.update(cx, |pane, _| pane.stop_writing());
+    }
+
+    fn look(&mut self, cx: &App) {
+        // an MR that is still opening takes no look, so it must not start the wait
+        let Some(review) = active_review(&self.state).filter(|review| {
+            matches!(review.history, Target::Mr { .. }) && review.diff_refs.is_some()
+        }) else {
+            return;
+        };
+        let now = cx.background_executor().now();
+        if self
+            .looked
+            .is_some_and(|at| now.duration_since(at) < LOOK_EVERY)
+        {
+            return;
+        }
+        self.looked = Some(now);
+        self.core.send(UiMsg::Look(review.review_id));
+    }
+
+    fn refresh_review(&mut self, cx: &mut Context<Self>) {
+        let Some(review) = active_review(&self.state) else {
+            return;
+        };
+        let message = match review.load {
+            Load::Failed(_) => UiMsg::OpenReview(review.project_id, review.target.clone()),
+            _ => UiMsg::Refresh(review.review_id),
+        };
+        self.send(message, cx);
     }
 
     fn send(&mut self, message: UiMsg, cx: &mut Context<Self>) {
@@ -1415,7 +1479,16 @@ impl Workspace {
         let project = active_project(&self.state)?;
         let what = match &project.load {
             ProjectLoad::Loading { .. } => display_text(&project.name).to_string(),
-            _ => target_label(&active_review(&self.state)?.target),
+            _ => {
+                let review = active_review(&self.state)?;
+                // a refresh is of the whole MR, whatever is narrowed on screen
+                let refreshing = matches!(self.state.refresh, Refresh::Running(_));
+                target_label(if refreshing {
+                    &review.history
+                } else {
+                    &review.target
+                })
+            }
         };
         Some(format!("Loading {what}…"))
     }
@@ -2137,6 +2210,18 @@ impl Render for Workspace {
                     .child(button)
             })
             .collect::<Vec<_>>();
+        let newer_note = active_review(&self.state)
+            .filter(|review| self.state.newer.as_ref() == Some(&review.history))
+            .map(|_| {
+                notice_button(
+                    "newer-head",
+                    "New push: refresh to see it",
+                    palette.muted,
+                    cx,
+                )
+                .tooltip(hint("Refresh the review", &RefreshReview, cx))
+                .on_click(cx.listener(|this, _, _, cx| this.refresh_review(cx)))
+            });
         let note = self.loading_text(cx).map(|text| status_note(text, cx));
         let blocker = self.blocker(cx);
         let workbench_visible = blocker.is_none();
@@ -2296,6 +2381,7 @@ impl Render for Workspace {
                     .update(cx, |commit_box, cx| commit_box.commit(cx));
             }))
             .on_action(cx.listener(|this, _: &Push, _, cx| this.change(Change::Push, cx)))
+            .on_action(cx.listener(|this, _: &RefreshReview, _, cx| this.refresh_review(cx)))
             .on_action(cx.listener(|this, _: &MarkViewedAndNext, window, cx| {
                 if this.diff_on_screen() {
                     let highlighted = this.highlighted_file(window, cx);
@@ -2434,6 +2520,7 @@ impl Render for Workspace {
                                     .when_some(split_note, |row, note| row.child(note))
                                     .when_some(note, |row, note| row.child(note))
                                     .when_some(work_note, |row, note| row.child(note))
+                                    .when_some(newer_note, |row, note| row.child(note))
                                     .children(notices),
                             )
                             .when_some(self.message.clone(), |bar, message| {

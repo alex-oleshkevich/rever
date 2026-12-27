@@ -8,6 +8,7 @@ mod account;
 mod draft;
 mod forge;
 mod post;
+mod refresh;
 mod review;
 mod staging;
 mod thread;
@@ -15,9 +16,14 @@ mod thread;
 pub use account::{
     Account, AccountCall, AccountCheck, AccountError, AccountInput, AccountReply, Secret,
 };
-pub use draft::{Anchor, Draft, DraftId, DraftInput, LineRef, LineSide, SavedReview, Stored};
+pub use draft::{
+    Anchor, Draft, DraftId, DraftInput, Hunk, LineRef, LineSide, SavedReview, Stored, counterpart,
+    move_anchor,
+};
 pub use forge::{DiffRefs, ForgeCall, ForgeProject, ForgeReply, Mr, MrGroups, MrList, reads_as_mr};
 pub use post::{ForgeWrite, Outcome, Post, PostCall, PostReply, PostState, outgoing};
+use refresh::Next;
+pub use refresh::Refresh;
 pub use review::{
     Branch, Commit, FileDiff, FileKind, FileLoad, FileStatus, FileText, GitCheck, GitJob,
     GitOutput, JobId, Listing, Load, OpenFile, Project, ProjectId, ProjectLoad, Remote, Repo,
@@ -469,6 +475,10 @@ pub struct State {
     pub account_check: AccountCheck,
     pub mr_lists: Arc<BTreeMap<ProjectId, MrList>>,
     pub posts: Arc<BTreeMap<JobId, Post>>,
+    pub refresh: Refresh,
+    // the history whose shown version is behind
+    pub newer: Option<Target>,
+    next: Option<Next>,
     // the refs the thread list on screen was read against
     listed_refs: Option<DiffRefs>,
     next_id: u64,
@@ -504,6 +514,8 @@ pub enum UiMsg {
     OpenMr(ProjectId, String),
     ListMrs(ProjectId),
     LoadThreads(ReviewId),
+    Look(ReviewId),
+    Refresh(ReviewId),
     PostNow(ReviewId, DraftInput),
     Resolve(ReviewId, Arc<str>, bool),
     DeleteNote(ReviewId, Arc<str>, u64),
@@ -674,7 +686,14 @@ fn step(state: &mut State, msg: Msg) -> Vec<Effect> {
         Msg::Ui(UiMsg::ExpandFile(review_id, path)) => review::expand_file(state, review_id, path),
         Msg::Ui(UiMsg::CheckGit) => vec![Effect::CheckGit],
         Msg::Git(job_id, result) => review::git_done(state, job_id, result),
-        Msg::Forge(job_id, result) => thread::forge_answered(state, job_id, result),
+        Msg::Ui(UiMsg::Look(review_id)) => refresh::look(state, review_id),
+        Msg::Ui(UiMsg::Refresh(review_id)) => refresh::refresh(state, review_id),
+        Msg::Forge(job_id, result) => match state.refresh {
+            Refresh::Looking(job) | Refresh::Running(job) if job == job_id => {
+                refresh::refreshed(state, result)
+            }
+            _ => thread::forge_answered(state, job_id, result),
+        },
         Msg::Posted(job_id, reply) => post::posted(state, job_id, reply),
         Msg::Ui(UiMsg::PostNow(review_id, input)) => post::post_now(state, review_id, input),
         Msg::Ui(UiMsg::Resolve(review_id, thread_id, on)) => {
@@ -685,7 +704,7 @@ fn step(state: &mut State, msg: Msg) -> Vec<Effect> {
         }
         Msg::Ui(UiMsg::DismissPost(job_id)) => {
             Arc::make_mut(&mut state.posts).remove(&job_id);
-            Vec::new()
+            draft::move_drafts(state)
         }
         Msg::ReviewState(review_id, saved) => review::review_state_loaded(state, review_id, saved),
         Msg::Ui(UiMsg::MarkViewed(review_id, path, on)) => {

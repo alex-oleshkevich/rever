@@ -80,7 +80,7 @@ pub enum Msg {
 }
 
 pub enum UiMsg {
-    OpenProject(Source), OpenReview(ProjectId, Target), OpenMr(ProjectId, String), ListMrs(ProjectId), CloseReview(ReviewId), Refresh(ReviewId),
+    OpenProject(Source), OpenReview(ProjectId, Target), OpenMr(ProjectId, String), ListMrs(ProjectId), CloseReview(ReviewId), Look(ReviewId), Refresh(ReviewId),
     SaveDraft(ReviewId, DraftInput), DeleteDraft(ReviewId, DraftId), PostNow(ReviewId, DraftInput), DismissPost(JobId),   // a reply is a PostNow with the anchor Reply
     Resolve(ReviewId, Arc<str>, bool), DeleteNote(ReviewId, Arc<str>, u64),   // an edit is a PostNow with the anchor Edit
     MarkViewed(ReviewId, Arc<str>, bool), Submit(ReviewId, Verdict, String), Export(PathBuf, Arc<str>),
@@ -119,7 +119,7 @@ pub struct Review {
     pub files: Arc<[Arc<FileDiff>]>,
     pub threads: Threads,                              // their own `Load`, and what the last list found: none before one arrived
     pub drafts: Arc<[Draft]>, pub viewed: Arc<BTreeMap<Arc<str>, Arc<str>>>,  // path to blob sha
-    pub load: Load,                                    // loading, ready, failed(error), stale(new head)
+    pub load: Load,                                    // loading, ready, failed(error); a newer version on the forge is State.newer
     pub submit: SubmitState,                           // idle, sending, failed(error); disabled while offline
     pub pending_review_id: Option<String>,             // GitHub pending review being filled, for resume
     pub staging: Arc<Staging>, pub part: Part,         // uncommitted changes: what `git status` lists as staged and unstaged; the group on screen
@@ -131,7 +131,7 @@ pub enum Source { Local { path }, Ssh { host, path }, Forge { account_id, repo }
 pub enum Target { WorkingTree, Branch { base, head }, Mr { project, number }, Commit { sha }, Range { from, to } }
 pub struct FileDiff { old_path: Arc<str>, new_path: Arc<str>, status, old_mode: u32, new_mode: u32, kind /* text|binary|symlink|submodule|lfs */, added: u32, removed: u32, patch: Arc<str>, generated: bool, full_context: bool }
 pub enum Anchor { Line { path, start: LineRef, end: LineRef }, File { path }, Reply { thread_id }, Edit { thread_id, note_id }, General }   // LineRef { side, line }: a range can start on the old side
-pub struct Draft { draft_id, anchor: Anchor, quote: Arc<str>, body: Arc<str>, sent: Option<u64> }   // quote: the patch lines as they were; sent: the newest note when it was posted, so a list can tell that it arrived; E16 and E17 add anchor_head_sha, remote_id and outdated
+pub struct Draft { draft_id, anchor: Anchor, quote: Arc<str>, body: Arc<str>, sent: Option<u64>, at: Option<DiffRefs>, outdated: bool }   // quote: the patch lines as they were; sent: the newest note when it was posted, so a list can tell that it arrived; at: the version its line numbers belong to; E17 adds remote_id
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<Effect>;
 ```
@@ -148,7 +148,7 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect>;
 |---|---|---|
 | `Git` | local: `git` run directly, calls in parallel; ssh: one `ssh host sh -s` per batch | ssh batches send the script over stdin and read length-prefixed output blocks (PLAN §5). One spawn helper for every child process |
 | `Account` | `reqwest`, then the keyring in `spawn_blocking` | one at a time; `tokens.json` (`0600`) is read before the keyring |
-| `Forge` | `reqwest` on the runtime | one `Http` client: auth, pagination, `ETag`, GraphQL `errors`, `Retry-After`, backoff |
+| `Forge` | `reqwest` on the runtime | one `Http` client: auth, pagination, GitHub's `ETag`, GraphQL `errors`, `Retry-After`, backoff |
 | `Store` | `spawn_blocking`: read one JSON file, or replace it atomically (`tempfile`, fsync, rename) | one file per review, project and agent, plus `project-settings.json`, every project's setting overrides keyed by project path; saves to the same file queue on its mutex, and the newest `State` is what gets written (D28) |
 | `Agent` | one task per ACP process (`agent-client-protocol`, v1) | tokens coalesced to one `Msg::Agent` per frame; the permission policy is applied here, before `update` sees anything. Remote agents start as `ssh host sh -s` with a start script on stdin (PLAN §7) |
 | MCP | `rmcp` server over `transport-async-rw` on a `127.0.0.1` TCP listener | the `rever-cli mcp` bridge connects and presents the session token; each tool call becomes `Msg::Mcp`, each answer an `Effect::McpReply` |
@@ -283,7 +283,7 @@ flowchart TD
 | Git | the system `git` CLI (≥ 2.40 here, ≥ 2.30 on remotes); paths as lossy UTF-8, so a non-UTF-8 name shows U+FFFD (bead rever-6eo) | — | — | `gix`: can't serve the ssh path (D5); `gix-attributes`: replaced by `check-attr --source` |
 | Highlighting | `tree-sitter`, one crate per curated grammar (docs/research/crates.md lists the 23) | 0.27.2, from `vendor/` (A14) | MIT | `tree-sitter-language-pack`: mixed grammar licenses behind one label; `tree-sitter-highlight`: a query cannot be stopped |
 | Markdown depth and images | `markdown`, the parser the kit draws with, used in the core to measure nesting and to find images | 1.0.0 | MIT | a scanner of our own: 4 KB of `*` count as depth 1 for it and nest 1,003 deep in the kit |
-| Word diff | gpui-component's inline diff; `similar` for draft re-anchoring | similar 2.7 | Apache-2.0 | `similar` 3.2: a second copy next to gpui-component's 2.7 |
+| Word diff | gpui-component's inline diff | - | - | `similar` for moving drafts: git's line diff already does it |
 | Agents | `agent-client-protocol` (v1, no `process` feature), `rmcp` (`server`, `transport-async-rw`) | 5.6.1, ≥ 3.12.1 | Apache-2.0 | — |
 | Terminal | `alacritty_terminal`, with its `tty` module for PTY and ConPTY | 0.26.0 | Apache-2.0 | `portable-pty` plus `vte`: two crates and our own grid, scrollback and selection; `wezterm-term`: not published on crates.io |
 | Escape sequences | `vte`, stripping control sequences from agent stderr and remote output | 0.15.0 | Apache-2.0/MIT | `strip-ansi-escapes`: pins a second `vte` |

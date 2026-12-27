@@ -2,13 +2,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::draft::{
-    Draft, DraftInput, LineRef, LineSide, Stored, draft_id_for, put_draft, set_drafts,
+    Draft, DraftInput, LineRef, LineSide, Stored, draft_from, keep_draft, put_draft, set_drafts,
 };
 use crate::forge::{DiffRefs, ForgeProject, account_project, host_of, no_account};
+use crate::refresh::{posted_meanwhile, take_newer_list};
 use crate::review::{
     JobId, Load, Review, ReviewId, Target, ready_repo, repo_path, review_mut, take_id,
 };
-use crate::thread::{Note, Spot, Thread, ThreadList, load_threads, take_list};
+use crate::thread::{Note, Spot, Thread, ThreadList, load_threads};
 use crate::{Anchor, Effect, NoticeSource, State, retain_notices, show_notice};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,14 +157,15 @@ pub(crate) fn post_now(state: &mut State, review_id: ReviewId, input: DraftInput
     if input.body.trim().is_empty() {
         return Vec::new();
     }
+    let draft = draft_from(state, review_id, input);
     let Some(review) = state.reviews.get(&review_id) else {
         return Vec::new();
     };
-    if on_its_way(state, review, &input.anchor, &input.body) {
+    if on_its_way(state, review, &draft.anchor, &draft.body) {
         return Vec::new();
     }
 
-    let (on_code, old_path) = match &input.anchor {
+    let (on_code, old_path) = match &draft.anchor {
         Anchor::Line { path, .. } | Anchor::File { path } => {
             let file = review.files.iter().find(|file| file.new_path == *path);
             (true, file.map(|file| file.old_path.clone()))
@@ -182,23 +184,24 @@ pub(crate) fn post_now(state: &mut State, review_id: ReviewId, input: DraftInput
     // a draft that isn't sent gets no mark, or an equal comment would remove it
     let newest = route.as_ref().and(highest_listed);
     let draft = Draft {
-        draft_id: draft_id_for(state, review_id, input.draft_id),
-        anchor: input.anchor,
-        quote: input.quote,
-        body: input.body,
         sent: newest,
+        ..draft
     };
-    let saved = put_draft(state, review_id, draft.clone());
 
     match route {
-        // the post saves the drafts itself, and sends nothing if that fails
-        Some(route) => start(
-            state,
-            review_id,
-            route,
-            ForgeWrite::Comment { draft, old_path },
-        ),
-        None => saved,
+        Some(route) => {
+            // the post saves the drafts itself, and sends nothing if that fails
+            put_draft(state, review_id, draft.clone());
+            // posted on the version it was written for: GitLab traces it to the newest one
+            let diff_refs = draft.at.clone().unwrap_or(route.diff_refs);
+            start(
+                state,
+                review_id,
+                Route { diff_refs, ..route },
+                ForgeWrite::Comment { draft, old_path },
+            )
+        }
+        None => keep_draft(state, review_id, draft),
     }
 }
 
@@ -292,14 +295,7 @@ pub(crate) fn posted(state: &mut State, job_id: JobId, reply: PostReply) -> Vec<
         match reply.threads.filter(|_| same_version) {
             Some(Ok(found)) => {
                 newest = newest.max(Some(highest(&found)));
-                if let Some(review) = state.reviews.get(&review_id) {
-                    // this list is newer than the one a running load asked for
-                    if let Load::Loading { job_id } = review.threads.load {
-                        effects.push(Effect::Cancel(job_id));
-                    }
-                    let old = review.threads.found.clone();
-                    take_list(state, review_id, old, found);
-                }
+                effects.extend(take_newer_list(state, review_id, found));
             }
             Some(Err(text)) => {
                 if let Some(review) = review_mut(state, review_id)
@@ -309,8 +305,20 @@ pub(crate) fn posted(state: &mut State, job_id: JobId, reply: PostReply) -> Vec<
                 }
                 read_error = Some(text);
             }
-            None if !same_version => effects.extend(load_threads(state, review_id)),
+            None if !same_version => {
+                // a running load can have been answered before this comment was there
+                if let Some(review) = review_mut(state, review_id)
+                    && let Load::Loading { job_id } = review.threads.load
+                {
+                    review.threads.load = Load::Ready;
+                    effects.push(Effect::Cancel(job_id));
+                }
+                effects.extend(load_threads(state, review_id));
+            }
             None => {}
+        }
+        if !matches!(reply.outcome, Outcome::Refused(_)) {
+            effects.extend(posted_meanwhile(state, review_id));
         }
         effects.extend(settle_post(
             state,

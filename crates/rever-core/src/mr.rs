@@ -9,6 +9,7 @@ use std::{
 use reqwest::Url;
 use rever_model::{
     AccountError, DiffRefs, ForgeCall, ForgeProject, ForgeReply, Mr, MrGroups, MrInfo, MrState,
+    Secret,
 };
 use serde_json::Value;
 use tokio::task::spawn_blocking;
@@ -34,6 +35,15 @@ pub(crate) async fn run(call: ForgeCall, git: Git, tokens: Tokens) -> Result<For
         ForgeCall::OpenMr { from, number, .. } => ("open", from.clone(), Some(*number)),
         ForgeCall::ListMrs { from } => ("list", from.clone(), None),
         ForgeCall::Threads { from, number, .. } => ("threads", from.clone(), Some(*number)),
+        ForgeCall::Refresh {
+            from,
+            number,
+            fetch,
+            ..
+        } => {
+            let action = if *fetch { "refresh" } else { "look" };
+            (action, from.clone(), Some(*number))
+        }
     };
     let started = Instant::now();
 
@@ -52,6 +62,13 @@ pub(crate) async fn run(call: ForgeCall, git: Git, tokens: Tokens) -> Result<For
         }
         .await
         .map(ForgeReply::Threads),
+        ForgeCall::Refresh {
+            repo,
+            from,
+            number,
+            shown,
+            fetch,
+        } => refresh(&repo, &from, number, &shown, fetch, git, tokens).await,
     };
 
     let error = result.as_ref().err().map(String::as_str);
@@ -82,13 +99,15 @@ pub(crate) fn log_call(
     }
 }
 
-async fn open(
-    repo: &Path,
-    from: &ForgeProject,
-    number: u64,
-    git: Git,
-    tokens: Tokens,
-) -> Result<(DiffRefs, MrInfo), String> {
+struct Current {
+    url: Url,
+    token: Secret,
+    http: Http,
+    diff_refs: DiffRefs,
+    mr: MrInfo,
+}
+
+async fn read_mr(from: &ForgeProject, number: u64, tokens: Tokens) -> Result<Current, String> {
     let url = address(&from.account.url).map_err(text)?;
     let token = find_token(&url, &tokens).await.map_err(text)?;
     let http = Http::open(&url, token.clone(), from.account.ca.clone())
@@ -116,6 +135,37 @@ async fn open(
         return Err(text(not_gitlab(&host(&url))));
     }
 
+    let diff_refs = DiffRefs {
+        base_sha: base_sha.into(),
+        start_sha: start_sha.into(),
+        head_sha: head_sha.into(),
+    };
+    let project_url = format!("{}/{project}", account_url(&url));
+    let mr = mr_info(&mr, project_url.into()).await;
+    Ok(Current {
+        url,
+        token,
+        http,
+        diff_refs,
+        mr,
+    })
+}
+
+async fn fetch_head(
+    repo: &Path,
+    from: &ForgeProject,
+    number: u64,
+    current: &Current,
+    git: Git,
+) -> Result<(), String> {
+    let Current {
+        url,
+        token,
+        diff_refs,
+        ..
+    } = current;
+    let project = &from.project;
+    let head_sha = &diff_refs.head_sha;
     let cli = git.cli().ok_or("git not found")?;
     let mut command = cli.remote_command(repo).await?;
     // hooks a config defines ignore hooksPath and would see the token
@@ -130,8 +180,8 @@ async fn open(
     let remote = match &from.ssh {
         Some(ssh) => ssh.to_string(),
         None => {
-            let remote = format!("{}/{project}.git", account_url(&url));
-            let server = format!("{}://{}", url.scheme(), host(&url));
+            let remote = format!("{}/{project}.git", account_url(url));
+            let server = format!("{}://{}", url.scheme(), host(url));
             let helper = format!(
                 r#"credential.{server}.helper=!f() {{ test "$1" = get && echo username=oauth2 && echo "password=$REVER_TOKEN"; }}; f"#
             );
@@ -174,15 +224,49 @@ async fn open(
 
     let (status, _, stderr) = cli.output(command, repo, args, None).await?;
     if !status.success() {
-        return Err(explain(&stderr, status, &host(&url), number));
+        return Err(explain(&stderr, status, &host(url), number));
     }
-    let diff_refs = DiffRefs {
-        base_sha: base_sha.into(),
-        start_sha: start_sha.into(),
-        head_sha: head_sha.into(),
+    Ok(())
+}
+
+async fn open(
+    repo: &Path,
+    from: &ForgeProject,
+    number: u64,
+    git: Git,
+    tokens: Tokens,
+) -> Result<(DiffRefs, MrInfo), String> {
+    let current = read_mr(from, number, tokens).await?;
+    fetch_head(repo, from, number, &current, git).await?;
+    Ok((current.diff_refs, current.mr))
+}
+
+async fn refresh(
+    repo: &Path,
+    from: &ForgeProject,
+    number: u64,
+    shown: &DiffRefs,
+    fetch: bool,
+    git: Git,
+    tokens: Tokens,
+) -> Result<ForgeReply, String> {
+    let current = read_mr(from, number, tokens).await?;
+    let same_version = current.diff_refs == *shown;
+    if fetch && !same_version {
+        fetch_head(repo, from, number, &current, git).await?;
+    }
+
+    let threads = if fetch || same_version {
+        let found = threads::load(&current.http, &from.project, number, &current.diff_refs).await?;
+        Some(found)
+    } else {
+        None
     };
-    let project_url = format!("{}/{project}", account_url(&url));
-    Ok((diff_refs, mr_info(&mr, project_url.into()).await))
+    Ok(ForgeReply::Refreshed(
+        current.diff_refs,
+        current.mr,
+        threads,
+    ))
 }
 
 async fn mr_info(mr: &Value, project_url: Arc<str>) -> MrInfo {

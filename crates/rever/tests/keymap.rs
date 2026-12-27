@@ -9,8 +9,8 @@ use rever::review_pane::{
 use rever::settings::{CloseSettings, OpenSettings};
 use rever::workspace::{
     CloseFile, ClosePalette, Commit, FocusSidebar, GoToFile, MarkViewedAndNext, OpenCommandPalette,
-    ShowKeyboardShortcuts, StageFile, ToggleAssistant, ToggleCommit, ToggleDiffMode, ToggleSidebar,
-    ToggleTerminal, ToggleZen, WriteCommit, bind_keys,
+    RefreshReview, ShowKeyboardShortcuts, StageFile, ToggleAssistant, ToggleCommit, ToggleDiffMode,
+    ToggleSidebar, ToggleTerminal, ToggleZen, WriteCommit, bind_keys,
 };
 use rever_core::Binding;
 use rever_ui::key_text;
@@ -48,11 +48,12 @@ fn start(cx: &mut TestAppContext) {
 // Superseded 2026-12-23 (E11): THEN each of the 28 default rows has a key binding
 // Superseded 2026-12-24 (E25b): THEN each of the 33 default rows has a key binding
 // Superseded 2026-12-24 (E15, step 2): THEN each of the 34 default rows has a key binding
+// Superseded 2026-12-25 (E16, step 2): THEN each of the 35 default rows has a key binding
 #[gpui_kit::test]
 fn defaults_bind_cleanly(cx: &mut TestAppContext) {
     start(cx);
 
-    let defaults: [&dyn Action; 34] = [
+    let defaults: [&dyn Action; 35] = [
         &ToggleSidebar,
         &ToggleAssistant,
         &ToggleTerminal,
@@ -87,6 +88,7 @@ fn defaults_bind_cleanly(cx: &mut TestAppContext) {
         &StageHunkAndPrevious,
         &WriteCommit,
         &Commit,
+        &RefreshReview,
     ];
 
     cx.update(|cx| {

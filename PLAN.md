@@ -70,7 +70,7 @@ Status: design approved for planning. Reviewed by Gemini 4 Neon twice on 2026-12
    - In a thread's reply field, `Enter` replies now and `Ctrl+Enter` adds the reply to your review. A pending reply is edited in the normal composer, where `Enter` is a new line.
    - Drafts look different from posted comments, survive a crash and work offline.
    - Only Cancel and `Esc` throw away what you typed, and the status bar offers it back. Every other way out of the composer (another line, another target, closing the window) keeps the text as a draft.
-   - The Submit button shows how many drafts are pending. The Submit popover lists every draft with its location; clicking one jumps to it. Outdated drafts are flagged there and can be posted as a general comment, with their file and line quoted, or deleted; Submit never posts them silently.
+   - The Submit button shows how many drafts are pending. The Submit popover lists every draft with its location; clicking one jumps to it. Outdated drafts are flagged there; Submit never posts them silently.
    - Submit shows "Submitting…" and keeps the summary and verdict if you close the popover or the submit fails. While the forge is offline, Submit is disabled and the drafts wait.
    - Non-MR targets have only drafts, which go to Export review.
 9. **Viewed marks**
@@ -262,7 +262,7 @@ The full design is in [docs/architecture.md](docs/architecture.md), including th
 | Module | Responsibility |
 |---|---|
 | `git` | Runs git directly for local sources and as `sh -s` batches over ssh (§5). Parses `--raw -z`, `--numstat` and unified patches, including renames, modes, symlinks, submodules and LFS pointers |
-| `diff` | `FileDiff` and hunks from git's patches, which lines take comments, per-file patch text for the GUI's `Diff`. Re-anchors drafts across heads with `similar` |
+| `diff` | `FileDiff` and hunks from git's patches, which lines take comments, per-file patch text for the GUI's `Diff`. Git's own line diff moves drafts to a new version |
 | `forge` | `enum Forge { GitHub, GitLab, Forgejo }` with a `Capabilities` struct per instance. HTTP calls go through `reqwest` with pagination, conditional requests and rate-limit backoff. GitHub uses REST plus GraphQL |
 | `review` | `State`, `Msg`, `Effect` and the pure `update`: target, pushes, SHAs, files, threads, drafts, pending posts, submit state, viewed marks |
 | `store` | JSON files in the state directory, one per review, project and agent, each replaced atomically: drafts, remote draft ids, viewed marks, last reviewed head, seen pushes, agent options. Plus `layout.json` (panels and window bounds), `projects.json` (the projects' paths, the latest opened first, at most 50) and `project-settings.json` (project setting overrides, keyed by project path). No database (D28) |
@@ -352,8 +352,10 @@ flowchart LR
 
 ### When the head moves
 
-- Drafts are re-anchored by mapping their lines through `git diff <old head> <new head>`.
-- A line that can't be mapped makes its draft **outdated**. The user then posts it as a general comment, with its file and line quoted, or deletes it.
+- The shown diff stays until the user asks for the new version with a click on `New push: refresh to see it` or with `Ctrl+Shift+R`, as on GitHub and GitLab. The refresh keeps the file and line at the top, the cursor and an open comment box, and checks all commits again.
+- Every draft on a line or a file remembers the version it was written for. A refresh moves it: new and unchanged lines through `git diff <old head> <new head>`, removed lines through `git diff <old base> <new base>`.
+- A draft whose line, or any line of its range, changed is **outdated**. It stands at its file's header with its text and its old place, or at the end of the Overview when the diff has no such file any more. It can still be edited, deleted, exported and posted: it goes to the version it was written for, and the forge lists it as an outdated thread. The status bar then says `Outdated comments go to the Overview`.
+- A draft without a version (written while some commits were unchecked) never moves.
 - Submit always uses the current head.
 
 ### Comparing two pushes
@@ -403,9 +405,9 @@ Rever's drafts are local until Submit, so "Comment now" never collides with a re
 
 ### Refreshing
 
-- Rever refreshes the open review when its window regains focus, on "Refresh" (`Ctrl+Shift+R`), and right before Submit. It never polls in the background, so idle costs nothing.
-- Requests send `If-None-Match` with the last `ETag`; an unchanged answer costs no rate limit on GitHub.
-- A refresh that finds a new head handles it as in §5, "When the head moves".
+- Rever looks at the open MR when its window regains focus, at most every 30 seconds: new comments appear, a new push only shows a note. "Refresh" (`Ctrl+Shift+R`) and Submit load the new version. It never polls in the background, so idle costs nothing.
+- GitHub requests send `If-None-Match` with the last `ETag`; an unchanged answer costs no rate limit there. GitLab counts a 304 like any other answer, so its requests send none.
+- A look that fails says nothing. A refresh that fails says why, and the diff stays.
 
 ### HTTP behavior
 
@@ -537,7 +539,7 @@ Memory: ≤ 150 MB idle on a typical MR (a guess until measured), ≤ 1 GB on th
 | GitHub: a pending review already exists | Rever shows its comments and lets you include them or discard it |
 | The MR is merged or closed | The Overview header says so; only Comment is offered |
 | GitLab: no `diff_refs` yet, or the fork's branch is gone | The review shows "Couldn't load" with the forge's reason and Retry |
-| The head moves during a review | The status bar says so and History marks the new commits. Drafts are re-anchored, and unmappable drafts are marked outdated (§5) |
+| The head moves during a review | The status bar offers the new version, the diff stays until the click. Then drafts move with their lines, and those whose line changed are marked outdated (§5) |
 | Force push breaks "since last review" | The last reviewed head is no longer an ancestor, so rever shows the full diff and the status bar says the history was rewritten |
 | Comment now or reply now fails | The text goes back into the composer or reply field, and the forge's error shows in the status bar. Nothing is lost |
 | Agent exits | The chat shows the exit code and the end of stderr, with a Restart button. The transcript stays |
@@ -558,9 +560,9 @@ Memory: ≤ 150 MB idle on a typical MR (a guess until measured), ≤ 1 GB on th
 | Layer | How |
 |---|---|
 | `git`, `diff` | Fixture repositories built by a script into a temp dir. Golden snapshots (`insta`) of rows for unified and split mode, renames, modes, symlinks, submodules, LFS pointers, CRLF, binary and huge files, untracked files and a repository with no commits |
-| Re-anchoring | Property tests: a draft whose line survives a random edit must map to the same text |
+| Moving drafts | Every edit of a five-line file: a draft moves exactly if all its lines survive, and then holds the same text |
 | Push compare | Fixture repositories with a rebase onto a newer base, with and without conflicts |
-| `forge` | `httpmock` with recorded JSON per forge and version, covering pagination, 429, GraphQL `errors`, `ETag`, the pending-review conflict, a resumed GitHub submit and GitLab's remote drafts. Anchor positions are checked against the forge documentation examples |
+| `forge` | `httpmock` with recorded JSON per forge and version, covering pagination, 429, GraphQL `errors`, GitHub's `ETag`, the pending-review conflict, a resumed GitHub submit and GitLab's remote drafts. Anchor positions are checked against the forge documentation examples |
 | ssh | The batch script and framing are tested by piping them into a local `sh -s` on Linux and macOS. One optional test runs against a real sshd container |
 | `agent` | A small fake ACP agent built as a test binary. It checks the handshake, prompt, streaming, cancel, MCP tool calls, the remote start script and that edit/execute permission requests are denied |
 | `update` | Pure tests: feed messages, assert state and effects, with no runtime. Most domain behavior is tested here |
@@ -591,7 +593,6 @@ Each milestone groups epics from FEATURES.md and produces something you can use.
 | HTTP | `reqwest` 0.13 with its default rustls, which includes the platform verifier | MIT/Apache |
 | Storage | JSON files through `serde_json`, no database (D28) | MIT/Apache |
 | Syntax highlighting | `tree-sitter`, with 23 curated MIT/Apache grammars. Highlight queries come from the grammar crates or nvim-treesitter (Apache-2.0), **not** from Zed | MIT, Apache-2.0 |
-| Diff | `similar` 2.7, the copy gpui-component already uses | Apache-2.0 |
 | Agents | `agent-client-protocol` (v1) and `rmcp` | Apache-2.0 |
 | Terminal | `alacritty_terminal` 0.26 (PTY, ConPTY and VT parsing) | Apache-2.0 |
 | Keyring | `keyring-core` with one store crate per OS (pure-Rust D-Bus on Linux) | MIT/Apache |
@@ -622,7 +623,7 @@ Each milestone groups epics from FEATURES.md and produces something you can use.
 | D15 | A terminal panel with tabs under the diff, one shell per tab, opened in the project (over ssh for remote sources). Not shared with the assistant, not restored after a restart |
 | D16 | Comments only on lines inside the forge's hunks, on every forge; expanded context is read-only |
 | D17 | GitHub reviews submit through GraphQL as a pending review that resumes after a failure |
-| D18 | No background polling: a review refreshes on window focus, on Refresh and before Submit, with `ETag` |
+| D18 | No background polling: a review looks for news on window focus, and refreshes on Refresh and before Submit; `ETag` where the forge doesn't count a 304 (GitHub) |
 | D19 | Rever speaks ACP v1 only. Agent options are cached from real sessions and refreshed on request, never by opening a settings page |
 | D20 | MCP runs on `127.0.0.1` with a session token, reached through the `rever-cli mcp` stdio bridge on every OS |
 | D21 | git ≥ 2.40 on this computer, ≥ 2.30 on remote hosts |
@@ -676,7 +677,6 @@ Each milestone groups epics from FEATURES.md and produces something you can use.
 | Raw HTML and images in markdown | Shown as text, images not loaded (D22) |
 | ACP v2 | v1 only (D19) |
 | New crates | Approved: `gpui-kit`, `serde`, `serde_json`, `anyhow`, `tracing-subscriber`, `tracing-appender`, `tempfile`, `which`, `shlex`, `keyring-core` and its three store crates, `vte`, `alacritty_terminal`, and `cargo-packager` as a build tool. `keyring`, `rpds` and the separate `rustls-platform-verifier` entry are dropped |
-| `similar` | 2.7, shared with gpui-component |
 | Terminal editors | Open in a terminal tab (§2.15) |
 | Native crash dumps | No; panics are logged (D25) |
 | Zed's queries | Removed from §1 |

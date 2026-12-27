@@ -26,7 +26,7 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 
-use crate::spawn;
+use crate::{moves::moves, spawn};
 
 const CHECK_TIMEOUT_SECS: u64 = 5;
 const CONTEXT_LINES: u32 = 3;
@@ -162,6 +162,10 @@ impl Git {
                 GitJob::ListFiles { repo, target } => cli.list_files(&repo, &target).await,
                 GitJob::ReadFile { repo, target, path } => {
                     cli.read_file(&repo, &target, &path).await
+                }
+                GitJob::MoveDrafts { repo, to, drafts } => {
+                    let moves = moves(&cli, &repo, &to, drafts).await;
+                    Ok(GitOutput::Moved { to, moves })
                 }
             }
         }

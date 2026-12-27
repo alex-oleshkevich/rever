@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
@@ -29,6 +29,10 @@ pub struct MrOrigin {
     pub merged_head: String,
     pub renamed_head: String,
     pub start: String,
+    pub next_head: String,
+    pub rebased_base: String,
+    pub rebased_head: String,
+    pushed: Arc<AtomicBool>,
 }
 
 pub fn build_mr_origin(dir: &Path) -> MrOrigin {
@@ -42,7 +46,8 @@ pub fn build_mr_origin(dir: &Path) -> MrOrigin {
     g.write("src/limit.rs", "pub const LIMIT: u32 = 3;\n");
     let client: String = (1..=12).map(|line| format!("// {line}\n")).collect();
     // git's diff methods pair the last lines differently
-    g.write("src/client.rs", client + "// c\n// b\n// b\n");
+    let client = client + "// c\n// b\n// b\n";
+    g.write("src/client.rs", &client);
     g.git(&["add", "-A"]);
     g.commit("2026-01-01T00:00:00Z", "Add the client");
     let base = g.git(&["rev-parse", "HEAD"]);
@@ -103,14 +108,38 @@ pub fn build_mr_origin(dir: &Path) -> MrOrigin {
 
     g.git(&["checkout", "-q", "-b", "rename", &base]);
     g.git(&["mv", "src/client.rs", "src/http.rs"]);
-    g.write(
-        "src/http.rs",
-        "// 1\n// 3\n// 4\n// 5\n// 6\n// new a\n// new b\n// 7\n// 8\n// 9\n// 10\n// 11, changed\n// 12\n// b\n// c\n// a\n// b\n",
-    );
+    let http = "// 1\n// 3\n// 4\n// 5\n// 6\n// new a\n// new b\n// 7\n// 8\n// 9\n// 10\n// 11, changed\n// 12\n// b\n// c\n// a\n// b\n";
+    g.write("src/http.rs", http);
     g.git(&["add", "-A"]);
     g.commit("2026-01-06T00:00:00Z", "Rename the client");
     let renamed_head = g.git(&["rev-parse", "HEAD"]);
     g.git(&["push", "-q", "origin", "HEAD:refs/merge-requests/490/head"]);
+
+    // the second versions, each commit under a ref: dumb http finds only what info/refs lists
+    g.git(&["checkout", "-q", "retry"]);
+    g.write(
+        "src/token.rs",
+        "// Retries once.\npub fn refresh() {\n    retry();\n}\n",
+    );
+    g.write("src/log.rs", "pub fn refreshed() { log(); }\n");
+    g.git(&["add", "-A"]);
+    g.commit("2026-01-07T00:00:00Z", "Count the retries");
+    let next_head = g.git(&["rev-parse", "HEAD"]);
+    g.git(&["push", "-q", "origin", "HEAD:refs/keep-around/482-next"]);
+
+    g.git(&["checkout", "-q", "-b", "rebased", &start]);
+    g.write("src/client.rs", format!("// 0\n{client}"));
+    g.git(&["add", "-A"]);
+    g.commit("2026-01-08T00:00:00Z", "Number from zero");
+    let rebased_base = g.git(&["rev-parse", "HEAD"]);
+    g.git(&["push", "-q", "origin", "HEAD:refs/keep-around/490-base"]);
+
+    g.git(&["mv", "src/client.rs", "src/net.rs"]);
+    g.write("src/net.rs", format!("// 0\n{http}"));
+    g.git(&["add", "-A"]);
+    g.commit("2026-01-09T00:00:00Z", "Rename the client");
+    let rebased_head = g.git(&["rev-parse", "HEAD"]);
+    g.git(&["push", "-q", "origin", "HEAD:refs/keep-around/490-next"]);
     origin.git(&["update-server-info"]);
 
     MrOrigin {
@@ -121,10 +150,18 @@ pub fn build_mr_origin(dir: &Path) -> MrOrigin {
         merged_head,
         renamed_head,
         start,
+        next_head,
+        rebased_base,
+        rebased_head,
+        pushed: Arc::default(),
     }
 }
 
 impl MrOrigin {
+    pub fn push(&self) {
+        self.pushed.store(true, Ordering::SeqCst);
+    }
+
     pub fn set_origin(&self, url: &str) {
         self.git(&["remote", "set-url", "origin", url]);
     }
@@ -187,6 +224,13 @@ impl MrOrigin {
             &self.renamed_head,
             r#""title":"Rename the client","description":"","draft":false,"author":{"id":9,"username":"devbot","name":"devbot"}"#,
         );
+        let opened_next = opened.replace(&self.head, &self.next_head);
+        let renamed_next = renamed
+            .replace(&self.renamed_head, &self.rebased_head)
+            .replace(&self.base, &self.rebased_base)
+            .replace(&self.start, &self.rebased_base);
+        let (head, next_head) = (self.head.clone(), self.next_head.clone());
+        let pushed = Arc::clone(&self.pushed);
         // the discussions of !482, which the writes change
         let discussions = Mutex::new(self.discussions());
         let next_note_id = AtomicU64::new(FIRST_NEW_NOTE_ID);
@@ -203,6 +247,11 @@ impl MrOrigin {
                 .split_once('?')
                 .unwrap_or((request.path.as_str(), ""));
             let sent = request.authorization.as_deref();
+            if request.method == "POST" && path == "/push" {
+                pushed.store(true, Ordering::SeqCst);
+                return json(200, "{}");
+            }
+            let pushed = pushed.load(Ordering::SeqCst);
             if path.starts_with("/api/v4/") {
                 if sent != Some(bearer.as_str()) {
                     return json(401, r#"{"message":"401 Unauthorized"}"#);
@@ -236,11 +285,14 @@ impl MrOrigin {
                     return write(request, below, query, threads, &next_note_id);
                 }
                 return match below {
-                    Some("482") => json(200, &opened),
+                    Some("482") => json(200, if pushed { &opened_next } else { &opened }),
                     Some("471") => json(200, &merged),
-                    Some("490") => json(200, &renamed),
+                    Some("490") => json(200, if pushed { &renamed_next } else { &renamed }),
                     Some("482/discussions") => {
-                        let threads = discussions.lock().expect("discussions");
+                        let mut threads = discussions.lock().expect("discussions").clone();
+                        if pushed {
+                            move_positions(&mut threads, &head, &next_head);
+                        }
                         let (first, last) = threads.split_at(FIRST_PAGE.min(threads.len()));
                         let body = |threads: &[Value]| Value::from(threads.to_vec()).to_string();
                         if asks("page=2") {
@@ -414,6 +466,33 @@ impl MrOrigin {
             home: &home,
         }
         .git(args);
+    }
+}
+
+// GitLab calls a position outdated when its file changed, and moves the other lines
+fn move_positions(threads: &mut [Value], head: &str, next_head: &str) {
+    for thread in threads {
+        for note in thread["notes"].as_array_mut().into_iter().flatten() {
+            let position = &mut note["position"];
+            if position["head_sha"] != head
+                || position["new_path"] != "src/token.rs"
+                || position["position_type"] != "text"
+            {
+                continue;
+            }
+            position["head_sha"] = next_head.into();
+            for pointer in [
+                "/new_line",
+                "/line_range/start/new_line",
+                "/line_range/end/new_line",
+            ] {
+                if let Some(line) = position.pointer_mut(pointer)
+                    && let Some(number) = line.as_u64()
+                {
+                    *line = (number + 1).into();
+                }
+            }
+        }
     }
 }
 

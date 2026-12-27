@@ -21,9 +21,9 @@ use crate::targets::{display_text, text_tooltip};
 use crate::thread_view::first_line;
 use crate::workspace::{
     Commit, ExportReview, FocusSidebar, GoToFile, GoToThread, MarkViewedAndNext,
-    OpenCommandPalette, OpenFolder, ShowKeyboardShortcuts, StageFile, SwitchProject, SwitchReview,
-    ToggleAssistant, ToggleDiffMode, ToggleFileTree, ToggleSidebar, ToggleTerminal, ToggleTheme,
-    ToggleViewedHidden, ToggleWhitespace, ToggleZen, WriteCommit,
+    OpenCommandPalette, OpenFolder, RefreshReview, ShowKeyboardShortcuts, StageFile, SwitchProject,
+    SwitchReview, ToggleAssistant, ToggleDiffMode, ToggleFileTree, ToggleSidebar, ToggleTerminal,
+    ToggleTheme, ToggleViewedHidden, ToggleWhitespace, ToggleZen, WriteCommit,
 };
 
 type KeyPair = (&'static str, Box<dyn Action>, Box<dyn Action>);
@@ -136,6 +136,8 @@ pub fn view(
                 .map(|_| command_item("Mark viewed and go to next", Box::new(MarkViewedAndNext)));
             let file_tree = whitespace
                 .map(|_| command_item("Show files as tree or list", Box::new(ToggleFileTree)));
+            let refresh =
+                whitespace.map(|_| command_item("Refresh the review", Box::new(RefreshReview)));
             let go_to_file = whitespace.map(|_| command_item("Go to file", Box::new(GoToFile)));
             let switch_review =
                 whitespace.map(|_| command_item("Switch review", Box::new(SwitchReview)));
@@ -163,6 +165,7 @@ pub fn view(
                 )])
                 .chain(mark_viewed)
                 .chain(file_tree)
+                .chain(refresh)
                 .chain(go_to_file)
                 .chain(switch_review)
                 .chain([command_item("Switch project", Box::new(SwitchProject))])
@@ -211,8 +214,9 @@ pub fn view(
             palette_footer(command, "Open")
         }
         Overlay::Shortcuts(_) => {
-            let rows: [(&'static str, Box<dyn Action>); 8] = [
+            let rows: [(&'static str, Box<dyn Action>); 9] = [
                 ("Command palette", Box::new(OpenCommandPalette)),
+                ("Refresh the review", Box::new(RefreshReview)),
                 ("Files panel", Box::new(ToggleSidebar)),
                 ("Focus files panel", Box::new(FocusSidebar)),
                 ("Assistant panel", Box::new(ToggleAssistant)),

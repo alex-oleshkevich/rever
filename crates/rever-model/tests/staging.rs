@@ -298,6 +298,7 @@ fn draft_input(body: &str) -> DraftInput {
         },
         quote: "+a".into(),
         body: body.into(),
+        at: None,
     }
 }
 

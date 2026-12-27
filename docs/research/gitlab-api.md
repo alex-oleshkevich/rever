@@ -303,7 +303,7 @@ The web URL of an upload may need a session cookie; only the API form takes a to
 1. Comments outside hunks and multi-line ranges: API accepts, web shows, on the oldest supported version.
 2. `line_code` on added and removed lines, renamed files, and drafts (non-null `line_code`).
 3. ~~Fetch by SHA after the head ref is deleted.~~ Works (tried 2026-12-24, anonymously, on `gitlab-org/cli` at gitlab.com): of 40 merged MRs from the autumn 33 had no head ref left; the three tried (!4517 to !4519) still came by `head_sha`, `base_sha` was an ancestor of the head in each of four others. `GET .../versions` answers 401 without a token, even on a public project.
-4. Which responses carry `ETag`, and whether a 304 counts against the limit.
+4. ~~Which responses carry `ETag`, and whether a 304 counts against the limit.~~ A merge request has a weak `ETag` and answers 304, but the 304 counts against the limit and takes as long (tried 2026-12-24, anonymously, on a public MR at gitlab.com).
 5. Request changes on Free with another reviewer assigned; `bulk_publish` summary notifications; older versions ignoring new parameters.
 6. Quick action escaping.
 7. Error JSON for a bad position and for fine-grained 403.

@@ -581,6 +581,7 @@ fn save(draft_id: Option<u64>, anchor: Anchor, quote: &str, body: &str) -> UiMsg
             anchor,
             quote: quote.into(),
             body: body.into(),
+            at: None,
         },
     )
 }
@@ -596,6 +597,8 @@ fn draft(draft_id: u64, line: u32, quote: &str, body: &str) -> Draft {
         quote: quote.into(),
         body: body.into(),
         sent: None,
+        at: None,
+        outdated: false,
     }
 }
 
@@ -878,6 +881,8 @@ async fn a_range_is_commented_under_its_last_line(cx: &mut TestAppContext) {
         quote: quote.into(),
         body: "x".into(),
         sent: None,
+        at: None,
+        outdated: false,
     };
     harness.show_drafts(cx, &review, &[saved]);
 

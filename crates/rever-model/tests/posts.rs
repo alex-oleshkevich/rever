@@ -254,6 +254,10 @@ fn file(path: &str) -> Arc<FileDiff> {
 
 // !482 asked for and answered: the diff and the threads are both still on their way
 fn opening() -> (State, JobId, JobId) {
+    opening_at(refs())
+}
+
+fn opening_at(diff_refs: DiffRefs) -> (State, JobId, JobId) {
     let mut state = State::default();
     settings(&mut state, &[GITLAB]);
     open_repo(&mut state);
@@ -262,7 +266,7 @@ fn opening() -> (State, JobId, JobId) {
     let job_id = forge_calls(&effects).first().expect("an OpenMr call").0;
     let effects = update(
         &mut state,
-        Msg::Forge(job_id, Ok(ForgeReply::Opened(refs(), info()))),
+        Msg::Forge(job_id, Ok(ForgeReply::Opened(diff_refs, info()))),
     );
     let threads_id = forge_calls(&effects).first().expect("a Threads call").0;
     (state, job_id, threads_id)
@@ -322,6 +326,7 @@ fn input(anchor: Anchor, body: &str) -> DraftInput {
         anchor,
         quote: "".into(),
         body: body.into(),
+        at: None,
     }
 }
 
@@ -401,6 +406,8 @@ fn outgoing_text() {
             quote: "".into(),
             body: body.into(),
             sent: None,
+            at: None,
+            outdated: false,
         })
     };
     let cases = [
@@ -467,6 +474,8 @@ fn a_comment_is_marked_and_sent() {
         quote: "".into(),
         body: "Why?".into(),
         sent: Some(1136),
+        at: None,
+        outdated: false,
     };
     assert_eq!(*sent, *slice::from_ref(&draft));
     let write = ForgeWrite::Comment {
@@ -705,6 +714,8 @@ fn sent_drafts_are_settled_when_the_mr_opens() {
         quote: "".into(),
         body: "/a".into(),
         sent,
+        at: None,
+        outdated: false,
     };
     let reply = stored(
         Anchor::Reply {
@@ -1223,6 +1234,8 @@ fn a_post_waits_for_the_mr() {
         quote: "".into(),
         body: "Yes".into(),
         sent: None,
+        at: None,
+        outdated: false,
     };
     assert_eq!(*drafts(&state), *slice::from_ref(&draft));
     assert!(
@@ -1307,6 +1320,8 @@ fn an_edit_is_a_draft() {
         quote: "".into(),
         body: "/close".into(),
         sent: Some(1136),
+        at: None,
+        outdated: false,
     };
     assert_eq!(*sent, *slice::from_ref(&draft));
     assert_eq!(
@@ -1403,6 +1418,8 @@ fn an_edit_arrives_only_in_its_note() {
         quote: "Should this retry more than once?".into(),
         body: "Twice?".into(),
         sent: Some(1136),
+        at: None,
+        outdated: false,
     };
     let replied = list_with_notes_of_3(|notes| notes.push(note(1200, 7, "Twice?")));
     let edited = list_with_notes_of_3(|notes| notes[0] = note(1130, 7, "Twice?"));
@@ -1526,4 +1543,507 @@ fn a_change_whose_list_failed_says_so() {
         notices(&state),
         ["The comment is deleted, but the comments couldn't be loaded: x"]
     );
+}
+
+fn v2() -> DiffRefs {
+    DiffRefs {
+        head_sha: "n".repeat(40).into(),
+        ..refs()
+    }
+}
+
+fn written(anchor: Anchor, body: &str, at: Option<DiffRefs>) -> Draft {
+    Draft {
+        draft_id: DraftId::default(),
+        anchor,
+        quote: "+a".into(),
+        body: body.into(),
+        sent: None,
+        at,
+        outdated: false,
+    }
+}
+
+fn on_token() -> Draft {
+    written(on_line("src/token.rs", 2), "Why?", Some(refs()))
+}
+
+fn kept_at(diff_refs: DiffRefs, on_disk: &[Draft]) -> State {
+    let (mut state, job_id, threads_id) = opening_at(diff_refs);
+    diff_arrives(&mut state, job_id);
+    threads_arrive(&mut state, threads_id, list());
+    drafts_read(&mut state, on_disk);
+    state
+}
+
+fn opened_again(state: &mut State, diff_refs: DiffRefs) -> (Vec<Effect>, JobId) {
+    let project_id = review(state).project_id;
+    let effects = ui(state, UiMsg::OpenMr(project_id, "!482".into()));
+    let open_id = forge_calls(&effects).first().expect("an OpenMr call").0;
+    let effects = update(
+        state,
+        Msg::Forge(open_id, Ok(ForgeReply::Opened(diff_refs, info()))),
+    );
+    let threads_id = forge_calls(&effects).first().expect("a Threads call").0;
+    (effects, threads_id)
+}
+
+fn move_jobs(effects: &[Effect]) -> Vec<(JobId, DiffRefs, Vec<Draft>)> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Git(job_id, GitJob::MoveDrafts { repo, to, drafts }) => {
+                assert_eq!(&**repo, Path::new("/r"));
+                Some((*job_id, to.clone(), drafts.to_vec()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn the_move(effects: &[Effect], to: DiffRefs, sent: &[Draft]) -> JobId {
+    let mut jobs = move_jobs(effects);
+    assert_eq!(jobs.len(), 1, "{effects:?}");
+    let (job_id, found_to, found) = jobs.remove(0);
+    assert_eq!((found_to, &found[..]), (to, sent));
+    job_id
+}
+
+fn moved(
+    state: &mut State,
+    job_id: JobId,
+    to: DiffRefs,
+    moves: Vec<(Draft, Option<Anchor>)>,
+) -> Vec<Effect> {
+    update(state, Msg::Git(job_id, Ok(GitOutput::Moved { to, moves })))
+}
+
+// AC 3
+// GIVEN !482 at V1 with a draft on src/token.rs new 2 at V1, one there without a version
+//       and a general one
+// WHEN it is opened again and answered with V2
+// THEN there is one MoveDrafts for /r to V2 with the first draft
+// WHEN it is answered with V1 instead
+// THEN there is none
+#[test]
+fn a_push_moves_the_drafts_of_the_old_version() {
+    let on_disk = [
+        on_token(),
+        written(on_line("src/token.rs", 2), "Again?", None),
+        written(Anchor::General, "Thanks", None),
+    ];
+    let mut state = kept_at(refs(), &on_disk);
+    let first = drafts(&state)[0].clone();
+
+    let (effects, _) = opened_again(&mut state, v2());
+
+    the_move(&effects, v2(), &[first]);
+
+    let mut state = kept_at(refs(), &on_disk);
+    let (effects, _) = opened_again(&mut state, refs());
+
+    assert!(move_jobs(&effects).is_empty(), "{effects:?}");
+}
+
+// AC 4
+// GIVEN !482 answered with V2 and its drafts not read yet
+// WHEN the drafts of AC 3 arrive with ReviewState
+// THEN there is the same one MoveDrafts
+#[test]
+fn drafts_read_after_the_push_are_moved() {
+    let (mut state, ..) = opening_at(v2());
+
+    let effects = drafts_read(
+        &mut state,
+        &[
+            on_token(),
+            written(on_line("src/token.rs", 2), "Again?", None),
+            written(Anchor::General, "Thanks", None),
+        ],
+    );
+
+    the_move(&effects, v2(), &drafts(&state)[..1]);
+}
+
+// AC 5
+// GIVEN the MoveDrafts to V2 for the draft on new 2
+// WHEN the answer is new 3
+// THEN the draft is on new 3 at V2, not outdated, with its id, quote and body, and saved once
+// WHEN the answer is None
+// THEN anchor and version stay, it is outdated and saved once
+// WHEN git answers Err("x")
+// THEN nothing changes, with no effect and no notice
+#[test]
+fn an_answer_moves_the_draft_or_marks_it() {
+    let asked = || {
+        let mut state = kept_at(refs(), &[on_token()]);
+        let draft = drafts(&state)[0].clone();
+        let (effects, _) = opened_again(&mut state, v2());
+        let job_id = the_move(&effects, v2(), slice::from_ref(&draft));
+        (state, job_id, draft)
+    };
+    let cases = [Some(on_line("src/token.rs", 3)), None];
+
+    for found in cases {
+        let (mut state, job_id, draft) = asked();
+        let expected = match &found {
+            Some(anchor) => Draft {
+                anchor: anchor.clone(),
+                at: Some(v2()),
+                ..draft.clone()
+            },
+            None => Draft {
+                outdated: true,
+                ..draft.clone()
+            },
+        };
+
+        let effects = moved(&mut state, job_id, v2(), vec![(draft, found)]);
+
+        assert_eq!(*drafts(&state), *slice::from_ref(&expected));
+        assert_eq!(effects, [saves(&state, slice::from_ref(&expected))]);
+    }
+
+    let (mut state, job_id, draft) = asked();
+
+    let effects = update(&mut state, Msg::Git(job_id, Err("x".into())));
+
+    assert_eq!(drafts(&state), [draft]);
+    assert!(effects.is_empty(), "{effects:?}");
+    assert!(notices(&state).is_empty(), "{:?}", notices(&state));
+}
+
+// AC 5a
+// GIVEN an outdated draft on new 2 at V1
+// WHEN !482 is opened again and answered with V1
+// THEN there is one MoveDrafts to V1 with it
+// WHEN the answer is new 2
+// THEN it is not outdated
+#[test]
+fn an_outdated_draft_is_looked_for_again() {
+    let lost = Draft {
+        outdated: true,
+        ..on_token()
+    };
+    let mut state = kept_at(refs(), &[lost]);
+    let draft = drafts(&state)[0].clone();
+
+    let (effects, _) = opened_again(&mut state, refs());
+
+    let job_id = the_move(&effects, refs(), slice::from_ref(&draft));
+
+    let found = Some(on_line("src/token.rs", 2));
+    moved(&mut state, job_id, refs(), vec![(draft.clone(), found)]);
+
+    assert_eq!(
+        drafts(&state),
+        [Draft {
+            outdated: false,
+            ..draft
+        }]
+    );
+}
+
+// AC 6
+// GIVEN the MoveDrafts to V2 for the draft on new 2, not answered
+// WHEN its text is changed to "Why not?" and the answer is new 3
+// THEN the new text is on new 3
+// WHEN it is deleted and the answer comes
+// THEN there is no draft and no effect
+// WHEN !482 is opened again and answered with V3, and the answer to V2 comes
+// THEN nothing changes
+// AND the answer of the job to V3 moves it to new 4
+// GIVEN two MoveDrafts to V2 for the draft, the first answered with new 3
+// WHEN the second is answered None
+// THEN the draft stays on new 3, not outdated
+#[test]
+fn an_answer_for_a_draft_that_changed_is_dropped() {
+    let asked = || {
+        let mut state = kept_at(refs(), &[on_token()]);
+        let draft = drafts(&state)[0].clone();
+        let (effects, _) = opened_again(&mut state, v2());
+        let job_id = the_move(&effects, v2(), slice::from_ref(&draft));
+        (state, job_id, draft)
+    };
+    let new_three = |draft: &Draft| vec![(draft.clone(), Some(on_line("src/token.rs", 3)))];
+
+    let (mut state, job_id, draft) = asked();
+    let review_id = review(&state).review_id;
+    let edited = DraftInput {
+        draft_id: Some(draft.draft_id),
+        ..input(draft.anchor.clone(), "Why not?")
+    };
+    ui(&mut state, UiMsg::SaveDraft(review_id, edited));
+    moved(&mut state, job_id, v2(), new_three(&draft));
+
+    let found = drafts(&state);
+    assert_eq!(
+        (&*found[0].body, &found[0].anchor),
+        ("Why not?", &on_line("src/token.rs", 3))
+    );
+
+    let (mut state, job_id, draft) = asked();
+    let review_id = review(&state).review_id;
+    ui(&mut state, UiMsg::DeleteDraft(review_id, draft.draft_id));
+
+    let effects = moved(&mut state, job_id, v2(), new_three(&draft));
+
+    assert!(drafts(&state).is_empty());
+    assert!(effects.is_empty(), "{effects:?}");
+
+    let (mut state, job_id, draft) = asked();
+    let v3 = DiffRefs {
+        head_sha: "m".repeat(40).into(),
+        ..refs()
+    };
+    let (effects, _) = opened_again(&mut state, v3.clone());
+    let newer_id = the_move(&effects, v3.clone(), slice::from_ref(&draft));
+
+    let effects = moved(&mut state, job_id, v2(), new_three(&draft));
+
+    assert_eq!(drafts(&state), slice::from_ref(&draft));
+    assert!(effects.is_empty(), "{effects:?}");
+
+    let found = Some(on_line("src/token.rs", 4));
+    moved(&mut state, newer_id, v3.clone(), vec![(draft, found)]);
+
+    let found = drafts(&state);
+    assert_eq!(
+        (&found[0].anchor, &found[0].at),
+        (&on_line("src/token.rs", 4), &Some(v3))
+    );
+
+    let (mut state, first_id, draft) = asked();
+    let (effects, _) = opened_again(&mut state, v2());
+    let second_id = the_move(&effects, v2(), slice::from_ref(&draft));
+    moved(&mut state, first_id, v2(), new_three(&draft));
+    let kept = drafts(&state);
+
+    let effects = moved(&mut state, second_id, v2(), vec![(draft, None)]);
+
+    assert_eq!(drafts(&state), kept);
+    assert_eq!(kept[0].anchor, on_line("src/token.rs", 3));
+    assert!(!kept[0].outdated);
+    assert!(effects.is_empty(), "{effects:?}");
+}
+
+// AC 7
+// GIVEN the draft on new 2 at V1 on its way as a post
+// WHEN V2 opens, and the post is Refused("x")
+// THEN there is no MoveDrafts
+// WHEN DismissPost comes
+// THEN there is one with the draft
+// GIVEN drafts on src/token.rs and src/log.rs with a MoveDrafts to V2 under way
+// WHEN a post of the first starts and the answer comes
+// THEN the first stays as it is, and the other has moved
+#[test]
+fn a_draft_on_its_way_is_not_moved() {
+    let mut state = kept_at(refs(), &[on_token()]);
+    let review_id = review(&state).review_id;
+    let again = |draft: &Draft| DraftInput {
+        draft_id: Some(draft.draft_id),
+        ..input(draft.anchor.clone(), &draft.body)
+    };
+    let message = UiMsg::PostNow(review_id, again(&drafts(&state)[0]));
+    let (job_id, ..) = the_post(&ui(&mut state, message));
+
+    let (effects, _) = opened_again(&mut state, v2());
+    assert!(move_jobs(&effects).is_empty(), "{effects:?}");
+    let effects = posted(&mut state, job_id, Outcome::Refused("x".into()), None);
+    assert!(move_jobs(&effects).is_empty(), "{effects:?}");
+
+    let effects = ui(&mut state, UiMsg::DismissPost(job_id));
+
+    the_move(&effects, v2(), &drafts(&state));
+
+    let other = written(on_line("src/log.rs", 1), "And here?", Some(refs()));
+    let mut state = kept_at(refs(), &[on_token(), other]);
+    let sent = drafts(&state);
+    let (effects, _) = opened_again(&mut state, v2());
+    let move_id = the_move(&effects, v2(), &sent);
+    let review_id = review(&state).review_id;
+    the_post(&ui(&mut state, UiMsg::PostNow(review_id, again(&sent[0]))));
+
+    let moves = vec![
+        (sent[0].clone(), Some(on_line("src/token.rs", 3))),
+        (sent[1].clone(), Some(on_line("src/log.rs", 2))),
+    ];
+    moved(&mut state, move_id, v2(), moves);
+
+    let found = drafts(&state);
+    assert_eq!(
+        (&found[0].anchor, &found[0].at, found[0].outdated),
+        (&sent[0].anchor, &sent[0].at, false)
+    );
+    assert_eq!(
+        (&found[1].anchor, &found[1].at),
+        (&on_line("src/log.rs", 2), &Some(v2()))
+    );
+}
+
+// AC 8
+// GIVEN the draft "Why?" on new 2 at V1 with sent 1136
+// AND the list of V2 has your note 2000 "Why?" on new 3
+// WHEN the answer moves the draft to new 3
+// THEN there is no draft, and that is saved
+#[test]
+fn a_moved_draft_is_found_in_the_list() {
+    let lost_answer = Draft {
+        sent: Some(1136),
+        ..on_token()
+    };
+    let mut state = kept_at(refs(), &[lost_answer]);
+    let draft = drafts(&state)[0].clone();
+    let (effects, threads_id) = opened_again(&mut state, v2());
+    let job_id = the_move(&effects, v2(), slice::from_ref(&draft));
+    let arrived = new_thread(2000, Spot::Diff(on_line("src/token.rs", 3)), "Why?");
+    threads_arrive(&mut state, threads_id, list_with(arrived));
+    assert_eq!(drafts(&state), slice::from_ref(&draft));
+
+    let found = Some(on_line("src/token.rs", 3));
+    let effects = moved(&mut state, job_id, v2(), vec![(draft, found)]);
+
+    assert!(drafts(&state).is_empty());
+    assert!(effects.contains(&saves(&state, &[])), "{effects:?}");
+}
+
+// AC 9
+// GIVEN an outdated draft on new 2 at V1 with sent 1136
+// WHEN SaveDraft comes with its id, src/log.rs new 9, the quote "x", no version and "new"
+// THEN the draft has the body "new" and no sent, all else as before
+#[test]
+fn an_edit_keeps_the_place_of_the_draft() {
+    let lost = Draft {
+        sent: Some(1136),
+        outdated: true,
+        ..on_token()
+    };
+    let mut state = kept_at(refs(), &[lost]);
+    let draft = drafts(&state)[0].clone();
+    let review_id = review(&state).review_id;
+    let edited = DraftInput {
+        draft_id: Some(draft.draft_id),
+        quote: "x".into(),
+        ..input(on_line("src/log.rs", 9), "new")
+    };
+
+    ui(&mut state, UiMsg::SaveDraft(review_id, edited));
+
+    assert_eq!(
+        drafts(&state),
+        [Draft {
+            body: "new".into(),
+            sent: None,
+            ..draft
+        }]
+    );
+}
+
+// AC 10
+// GIVEN !482 at V2
+// WHEN PostNow is sent with a new comment written at V1
+// THEN the call has V1
+// WHEN it is sent with the id of an outdated draft of V1
+// THEN the call has V1
+// WHEN it is sent with a new comment without a version
+// THEN the call has V2
+#[test]
+fn a_comment_is_posted_on_its_own_version() {
+    let lost = Draft {
+        outdated: true,
+        ..on_token()
+    };
+    let version_of = |state: &mut State, input: DraftInput| {
+        let review_id = review(state).review_id;
+        let effects = ui(state, UiMsg::PostNow(review_id, input));
+        the_post(&effects).1.diff_refs
+    };
+
+    let mut state = kept_at(v2(), &[]);
+    let written_before = DraftInput {
+        at: Some(refs()),
+        ..input(on_line("src/token.rs", 2), "Why?")
+    };
+    assert_eq!(version_of(&mut state, written_before), refs());
+
+    let mut state = kept_at(v2(), &[lost]);
+    let known = DraftInput {
+        draft_id: Some(drafts(&state)[0].draft_id),
+        ..input(on_line("src/token.rs", 2), "Why?")
+    };
+    assert_eq!(version_of(&mut state, known), refs());
+
+    let mut state = kept_at(v2(), &[]);
+    let new = input(on_line("src/token.rs", 2), "Why?");
+    assert_eq!(version_of(&mut state, new), v2());
+}
+
+// AC 10a
+// GIVEN !482 at V2 whose threads still load, and an outdated draft of V1 on its way
+// WHEN its post is Done(2000) with a list read for V1
+// THEN the running load is cancelled and one new call Threads has V2
+// WHEN the cancelled load answers all the same
+// THEN no threads are shown
+#[test]
+fn a_comment_on_an_old_version_is_read_again() {
+    let (mut state, job_id, threads_id) = opening_at(v2());
+    diff_arrives(&mut state, job_id);
+    drafts_read(
+        &mut state,
+        &[Draft {
+            outdated: true,
+            ..on_token()
+        }],
+    );
+    let known = DraftInput {
+        draft_id: Some(drafts(&state)[0].draft_id),
+        ..input(on_line("src/token.rs", 2), "Why?")
+    };
+    let review_id = review(&state).review_id;
+    let effects = ui(&mut state, UiMsg::PostNow(review_id, known));
+    let (post_id, call, _) = the_post(&effects);
+    assert_eq!(call.diff_refs, refs());
+
+    let done = Outcome::Done(Some(2000));
+    let effects = posted(&mut state, post_id, done, Some(Ok(list())));
+
+    assert!(effects.contains(&Effect::Cancel(threads_id)), "{effects:?}");
+    let calls = forge_calls(&effects);
+    assert_eq!(calls.len(), 1, "{effects:?}");
+    assert_eq!(
+        calls[0].1,
+        ForgeCall::Threads {
+            from: from(),
+            number: 482,
+            diff_refs: v2(),
+        }
+    );
+
+    threads_arrive(&mut state, threads_id, list());
+
+    assert_eq!(review(&state).threads.found, None);
+}
+
+// AC 11
+// GIVEN !482 at V2
+// WHEN SaveDraft comes with a new comment written at V1
+// THEN the draft keeps V1
+// AND the effects are SaveDrafts and MoveDrafts to V2 with it
+#[test]
+fn a_draft_saved_late_is_moved() {
+    let mut state = kept_at(v2(), &[]);
+    let review_id = review(&state).review_id;
+    let late = DraftInput {
+        at: Some(refs()),
+        ..input(on_line("src/token.rs", 2), "Why?")
+    };
+
+    let effects = ui(&mut state, UiMsg::SaveDraft(review_id, late));
+
+    let kept = drafts(&state);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].at, Some(refs()));
+    assert_eq!(effects.len(), 2, "{effects:?}");
+    assert!(effects.contains(&saves(&state, &kept)), "{effects:?}");
+    the_move(&effects, v2(), &kept);
 }

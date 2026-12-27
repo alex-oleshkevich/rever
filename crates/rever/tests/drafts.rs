@@ -58,6 +58,8 @@ fn draft(id: u64, anchor: Anchor, quote: &str, body: &str) -> Draft {
         quote: quote.into(),
         body: body.into(),
         sent: None,
+        at: None,
+        outdated: false,
     }
 }
 
@@ -539,4 +541,30 @@ fn export_heading_has_no_newline_from_the_path() {
         export_markdown("t", &drafts),
         "# Review: t\n\n## ab.rs:1\n\n```\n+x\n```\n\nWhy?\n"
     );
+}
+
+// AC 18
+// GIVEN a draft on new 2 with the quote "+TWO", the text now on new 2 of P
+// WHEN it is outdated and placed on P
+// THEN the place is File, not the line
+// WHEN it is placed on a diff without P
+// THEN the place is Overview, and that of the draft that isn't outdated is Gone
+#[test]
+fn an_outdated_draft_stands_at_its_file() {
+    let kept = draft(1, anchor(new_ref(2), new_ref(2)), "+TWO", "Why?");
+    let lost = Draft {
+        outdated: true,
+        ..kept.clone()
+    };
+
+    let place = |files: &[Arc<FileDiff>], draft: &Draft| {
+        place_drafts(files, std::slice::from_ref(draft))[0]
+            .place
+            .clone()
+    };
+
+    assert_eq!(place(&[file(P)], &kept), Place::Line(modified(2)));
+    assert_eq!(place(&[file(P)], &lost), Place::File("src/a.rs".into()));
+    assert_eq!(place(&[], &kept), Place::Gone);
+    assert_eq!(place(&[], &lost), Place::Overview);
 }

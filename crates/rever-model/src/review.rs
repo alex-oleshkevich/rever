@@ -2,9 +2,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::draft::{Draft, DraftId, SavedReview, Stored};
+use crate::draft::{Anchor, Draft, DraftId, SavedReview, Stored, drafts_moved, move_drafts};
 use crate::forge::{self, DiffRefs};
 use crate::post::settle;
+use crate::refresh::{Refresh, show_next, stop};
 use crate::staging::{Part, SavedMessage, Staging, Work, drop_landed};
 use crate::thread::{MrInfo, Threads, load_threads};
 use crate::{Effect, NoticeSource, Settings, State, show_notice};
@@ -149,6 +150,15 @@ pub struct Review {
     pub message: SavedMessage,
 }
 
+impl Review {
+    // with commits unchecked the line numbers belong to another diff
+    pub fn shown_version(&self) -> Option<DiffRefs> {
+        self.diff_refs
+            .clone()
+            .filter(|_| self.target == self.history)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Listing {
     #[default]
@@ -238,6 +248,11 @@ pub enum GitJob {
         target: Target,
         path: Arc<str>,
     },
+    MoveDrafts {
+        repo: Arc<Path>,
+        to: DiffRefs,
+        drafts: Vec<Draft>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -250,6 +265,10 @@ pub enum GitOutput {
     },
     Paths(Arc<[Arc<str>]>),
     File(FileText),
+    Moved {
+        to: DiffRefs,
+        moves: Vec<(Draft, Option<Anchor>)>,
+    },
 }
 
 pub fn tree_order(path: &str) -> Vec<(bool, String, String)> {
@@ -557,6 +576,12 @@ pub(crate) fn git_done(
     job_id: JobId,
     result: Result<GitOutput, String>,
 ) -> Vec<Effect> {
+    // no job id is kept: the answer names the version it was made for
+    let result = match result {
+        Ok(GitOutput::Moved { to, moves }) => return drafts_moved(state, &to, moves),
+        other => other,
+    };
+
     if let Some(index) = state
         .projects
         .iter()
@@ -571,6 +596,7 @@ pub(crate) fn git_done(
     {
         let review = Arc::make_mut(review);
         let review_id = review.review_id;
+        let mut changed = false;
         match result {
             Ok(GitOutput::Review {
                 files,
@@ -578,7 +604,6 @@ pub(crate) fn git_done(
                 staging,
             }) => {
                 review.load = Load::Ready;
-                let mut changed = false;
                 if review.files != files {
                     review.files = files;
                     changed = true;
@@ -602,12 +627,30 @@ pub(crate) fn git_done(
                     review.part = Part::All;
                 }
             }
-            Ok(GitOutput::Repo(_) | GitOutput::Paths(_) | GitOutput::File(_)) => {
+            Ok(
+                GitOutput::Repo(_)
+                | GitOutput::Paths(_)
+                | GitOutput::File(_)
+                | GitOutput::Moved { .. },
+            ) => {
                 review.load = Load::Failed("git: unexpected output".into());
             }
             Err(text) => review.load = Load::Failed(text.into()),
         }
-        return drop_landed(state, review_id);
+        let failed = matches!(review.load, Load::Failed(_));
+        let next = state.next.take().filter(|_| !failed);
+        if state.refresh == Refresh::Running(job_id) {
+            state.refresh = if failed || changed || next.is_some() {
+                Refresh::Idle
+            } else {
+                Refresh::Done(job_id)
+            };
+        }
+        let mut effects = next
+            .map(|next| show_next(state, review_id, next))
+            .unwrap_or_default();
+        effects.extend(drop_landed(state, review_id));
+        return effects;
     }
 
     if let Some(review) = Arc::make_mut(&mut state.reviews)
@@ -616,9 +659,12 @@ pub(crate) fn git_done(
     {
         Arc::make_mut(review).listing = match result {
             Ok(GitOutput::Paths(paths)) => Listing::Ready(paths),
-            Ok(GitOutput::Repo(_) | GitOutput::Review { .. } | GitOutput::File(_)) => {
-                Listing::Failed("git: unexpected output".into())
-            }
+            Ok(
+                GitOutput::Repo(_)
+                | GitOutput::Review { .. }
+                | GitOutput::File(_)
+                | GitOutput::Moved { .. },
+            ) => Listing::Failed("git: unexpected output".into()),
             Err(text) => Listing::Failed(text.into()),
         };
         return Vec::new();
@@ -636,9 +682,12 @@ pub(crate) fn git_done(
     {
         open.load = match result {
             Ok(GitOutput::File(text)) => FileLoad::Ready(text),
-            Ok(GitOutput::Repo(_) | GitOutput::Review { .. } | GitOutput::Paths(_)) => {
-                FileLoad::Failed("git: unexpected output".into())
-            }
+            Ok(
+                GitOutput::Repo(_)
+                | GitOutput::Review { .. }
+                | GitOutput::Paths(_)
+                | GitOutput::Moved { .. },
+            ) => FileLoad::Failed("git: unexpected output".into()),
             Err(text) => FileLoad::Failed(text.into()),
         };
     }
@@ -649,9 +698,12 @@ fn project_done(state: &mut State, index: usize, result: Result<GitOutput, Strin
     let project_id = state.projects[index].project_id;
     let repo = match result {
         Ok(GitOutput::Repo(repo)) => Ok(repo),
-        Ok(GitOutput::Review { .. } | GitOutput::Paths(_) | GitOutput::File(_)) => {
-            Err("git: unexpected output".into())
-        }
+        Ok(
+            GitOutput::Review { .. }
+            | GitOutput::Paths(_)
+            | GitOutput::File(_)
+            | GitOutput::Moved { .. },
+        ) => Err("git: unexpected output".into()),
         Err(text) => Err(text),
     };
 
@@ -713,7 +765,7 @@ fn save_projects(state: &State) -> Effect {
 }
 
 fn close_review(state: &mut State) -> Vec<Effect> {
-    let mut effects = Vec::new();
+    let mut effects = stop(state);
     for review in state.reviews.values() {
         if let Load::Loading { job_id } = review.load {
             effects.push(Effect::Cancel(job_id));
@@ -875,6 +927,7 @@ pub(crate) fn review_state_loaded(
         effects.push(Effect::SaveDrafts(repo, history, drafts));
     }
     effects.extend(settle(state, review_id));
+    effects.extend(move_drafts(state));
     effects
 }
 
@@ -1045,23 +1098,33 @@ pub(crate) fn reload(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
     };
     let collapse_generated = active_settings(state).collapse_generated;
     let hide_whitespace = state.hide_whitespace;
-    let Some(job) = state
+    let Some(mut job) = state
         .reviews
         .get(&review_id)
         .and_then(|review| load_job(review, repo_path, hide_whitespace, collapse_generated))
     else {
         return Vec::new();
     };
+    // a refresh waits for this version, so every load until then is of it
+    if let Some(next) = &state.next
+        && let GitJob::LoadReview { target, .. } = &mut job
+    {
+        *target = version_target(&next.diff_refs);
+    }
     let job_id = JobId(take_id(state));
     let Some(review) = review_mut(state, review_id) else {
         return Vec::new();
     };
 
+    let before = std::mem::replace(&mut review.load, Load::Loading { job_id });
+
     let mut effects = Vec::new();
-    if let Load::Loading { job_id: running } = review.load {
+    if let Load::Loading { job_id: running } = before {
         effects.push(Effect::Cancel(running));
+        if state.refresh == Refresh::Running(running) {
+            state.refresh = Refresh::Running(job_id);
+        }
     }
-    review.load = Load::Loading { job_id };
     effects.push(Effect::Git(job_id, job));
     effects
 }
@@ -1069,14 +1132,18 @@ pub(crate) fn reload(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
 // None until an MR's commits are fetched: git has nothing to read before that
 pub(crate) fn git_target(review: &Review) -> Option<Target> {
     match &review.target {
-        Target::Mr { .. } => review.diff_refs.as_ref().map(|diff_refs| Target::Branch {
-            base: diff_refs.base_sha.clone(),
-            head: diff_refs.head_sha.clone(),
-        }),
+        Target::Mr { .. } => review.diff_refs.as_ref().map(version_target),
         Target::WorkingTree
         | Target::Branch { .. }
         | Target::Commit { .. }
         | Target::Range { .. } => Some(review.target.clone()),
+    }
+}
+
+fn version_target(diff_refs: &DiffRefs) -> Target {
+    Target::Branch {
+        base: diff_refs.base_sha.clone(),
+        head: diff_refs.head_sha.clone(),
     }
 }
 

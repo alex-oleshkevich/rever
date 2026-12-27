@@ -1,22 +1,20 @@
-use std::time::Instant;
+use std::{path::Path, time::Instant};
 
 use reqwest::Method;
 use rever_model::{
-    Anchor, DiffRefs, Draft, ForgeWrite, LineRef, LineSide, Outcome, PostCall, PostReply, outgoing,
+    Anchor, DiffRefs, Draft, ForgeWrite, Hunk, LineRef, LineSide, Outcome, PostCall, PostReply,
+    counterpart, outgoing,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 
 use crate::{
     forge::{Http, Sent, host},
-    git::{Git, argv},
-    mr::{connect, log_call, missing_mr},
+    git::{Cli, Git, argv},
+    mr::{connect, is_sha, log_call, missing_mr},
     threads::{self, discussions_path},
     tokens::Tokens,
 };
-
-// old and new side of a hunk, each (start, count)
-type Hunk = [(u32, u32); 2];
 
 pub(crate) async fn run(
     call: PostCall,
@@ -136,7 +134,17 @@ async fn comment(
         }
         Anchor::Line { path, start, end } => {
             let old_path = old_path.unwrap_or(path);
-            let hunks = hunks(git, call, old_path, path).await?;
+            let cli = git.cli().ok_or("git not found")?;
+            let refs = &call.diff_refs;
+            let hunks = hunks(
+                &cli,
+                &call.repo,
+                &refs.base_sha,
+                &refs.head_sha,
+                old_path,
+                path,
+            )
+            .await?;
             let mut position = position(&call.diff_refs, "text", old_path, path);
             let last = line(&hunks, *end);
             if start != end {
@@ -165,16 +173,15 @@ fn position(refs: &DiffRefs, kind: &str, old_path: &str, new_path: &str) -> Map<
 }
 
 // from git, not from the shown patch: with whitespace hidden that one pairs other lines
-async fn hunks(
-    git: &Git,
-    call: &PostCall,
+pub(crate) async fn hunks(
+    cli: &Cli,
+    repo: &Path,
+    from: &str,
+    to: &str,
     old_path: &str,
     new_path: &str,
 ) -> Result<Vec<Hunk>, String> {
-    let cli = git.cli().ok_or("git not found")?;
-    let args = argv(&[
-        "--literal-pathspecs",
-        "diff",
+    let options = [
         "--unified=0",
         // the user's diff.interHunkContext would count unchanged lines as changed
         "--inter-hunk-context=0",
@@ -183,18 +190,32 @@ async fn hunks(
         "--no-color",
         "--no-ext-diff",
         "--no-textconv",
-        &call.diff_refs.base_sha,
-        &call.diff_refs.head_sha,
-        "--",
-        // without the old path git doesn't see a rename
-        old_path,
-        new_path,
-    ]);
-    let diff = cli.run(&call.repo, args, &[]).await?;
-    Ok(String::from_utf8_lossy(&diff)
-        .lines()
-        .filter_map(hunk)
-        .collect())
+        // else a binary file, or one marked "-diff", has no hunks, as if nothing had changed
+        "--text",
+    ];
+    // without the old path git doesn't see a rename
+    let diff = diff(cli, repo, &options, from, to, &[old_path, new_path]).await?;
+    Ok(diff.lines().filter_map(hunk).collect())
+}
+
+pub(crate) async fn diff(
+    cli: &Cli,
+    repo: &Path,
+    options: &[&str],
+    from: &str,
+    to: &str,
+    paths: &[&str],
+) -> Result<String, String> {
+    // they can come from the draft file, and git would read "--output=x" as an option
+    if !(is_sha(from) && is_sha(to)) {
+        return Err("git: not a commit id".into());
+    }
+    let mut args = argv(&["--literal-pathspecs", "diff"]);
+    args.extend(argv(options));
+    args.extend(argv(&[from, to, "--"]));
+    args.extend(argv(paths));
+    let output = cli.run(repo, args, &[]).await?;
+    Ok(String::from_utf8_lossy(&output).into_owned())
 }
 
 // "@@ -a,b +c,d @@", a count of 1 is left out
@@ -220,25 +241,4 @@ fn line(hunks: &[Hunk], at: LineRef) -> Map<String, Value> {
         None => line.insert("type".into(), side.into()),
     };
     line
-}
-
-// None: a changed line has no number on the other side
-fn counterpart(hunks: &[Hunk], at: LineRef) -> Option<u32> {
-    let mut shift = 0;
-    for &[old, new] in hunks {
-        let ((start, count), (_, other_count)) = match at.side {
-            LineSide::Old => (old, new),
-            LineSide::New => (new, old),
-        };
-        // an empty range names the line before it
-        let first = if count == 0 { start + 1 } else { start };
-        if at.line < first {
-            break;
-        }
-        if at.line < first + count {
-            return None;
-        }
-        shift += i64::from(other_count) - i64::from(count);
-    }
-    u32::try_from(i64::from(at.line) + shift).ok()
 }

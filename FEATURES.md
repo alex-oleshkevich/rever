@@ -240,10 +240,9 @@ Read and answer an MR's discussion. Needs: E11, E14.
 
 Keep drafts valid while the coder keeps pushing. Needs: E15.
 
-- 📋 Refresh on window focus, on `Ctrl+Shift+R` and before Submit, with `ETag`; no polling
-- 📋 Head changes detected; status bar says so, History marks new commits; the scroll anchor kept
-- 📋 Drafts re-anchored through `git diff <old> <new>`; unmappable drafts marked outdated
-- 📋 Property tests for re-anchoring
+- ✅ Drafts remember their version and move with their lines through `git diff`; those whose line changed are marked outdated, stand at their file or on the Overview, and are posted on their own version
+- ✅ A look on window focus, at most every 30 s; no polling
+- ✅ A new push shows a note; a click on it or `Ctrl+Shift+R` loads the new version in place
 
 ## E17. Review submit (L)
 

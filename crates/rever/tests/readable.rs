@@ -326,6 +326,8 @@ fn draft(draft_id: u64, line: u32, quote: &str, body: &str) -> Draft {
         quote: quote.into(),
         body: body.into(),
         sent: None,
+        at: None,
+        outdated: false,
     }
 }
 
@@ -762,6 +764,7 @@ fn save_input() -> DraftInput {
         },
         quote: "+b".into(),
         body: "Why?".into(),
+        at: None,
     }
 }
 

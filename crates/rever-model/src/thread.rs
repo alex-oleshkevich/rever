@@ -210,10 +210,18 @@ pub(crate) fn take_list(
     }
 
     state.listed_refs = diff_refs;
+    let threads = Threads {
+        load: Load::Ready,
+        found: Some(new),
+    };
+    let Some(review) = state.reviews.get(&review_id) else {
+        return;
+    };
+    // `review_mut` copies the review, and every view would draw it again
+    if review.threads == threads {
+        return;
+    }
     if let Some(review) = review_mut(state, review_id) {
-        review.threads = Threads {
-            load: Load::Ready,
-            found: Some(new),
-        };
+        review.threads = threads;
     }
 }

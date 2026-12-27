@@ -8,7 +8,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px,
 };
-use rever_core::{Anchor, DraftId, Load, MrInfo, MrState, Review, Spot};
+use rever_core::{Anchor, Draft, DraftId, Load, MrInfo, MrState, Review, Spot};
 use rever_ui::Palette;
 
 use crate::{
@@ -43,24 +43,31 @@ pub fn overview_items(review: &Review, threads: &[PlacedThread]) -> Vec<Overview
     section(&mut items, None, threads, |item| {
         matches!(item.thread.spot, Spot::General)
     });
-    drafts_where(&mut items, review, |anchor| *anchor == Anchor::General);
+    drafts_where(&mut items, review, |draft| draft.anchor == Anchor::General);
     items.push(OverviewItem::Field);
 
     section(&mut items, Some("Outdated threads"), threads, |item| {
         matches!(item.thread.spot, Spot::Outdated(_))
     });
-    // until the diff is there every file is missing
-    if review.load == Load::Ready {
+    // a reload keeps the files; before the first diff every file would count as missing
+    if review.load == Load::Ready || !review.files.is_empty() {
         section(&mut items, Some("Not in this diff"), threads, |item| {
             matches!(item.thread.spot, Spot::Diff(_)) && item.place == Place::Gone
+        });
+        drafts_where(&mut items, review, |draft| {
+            draft.outdated
+                && !matches!(&draft.anchor, Anchor::Line { path, .. } | Anchor::File { path }
+                    if review.files.iter().any(|file| file.new_path == *path))
         });
     }
 
     // until the threads are read every reply's and edit's thread is missing
     if review.threads.found.is_some() || matches!(review.threads.load, Load::Failed(_)) {
-        drafts_where(&mut items, review, |anchor| {
-            matches!(anchor, Anchor::Reply { .. } | Anchor::Edit { .. })
-                && !threads.iter().any(|item| in_thread(&item.thread, anchor))
+        drafts_where(&mut items, review, |draft| {
+            matches!(draft.anchor, Anchor::Reply { .. } | Anchor::Edit { .. })
+                && !threads
+                    .iter()
+                    .any(|item| in_thread(&item.thread, &draft.anchor))
         });
     }
     items
@@ -79,8 +86,8 @@ fn section(
     }
 }
 
-fn drafts_where(items: &mut Vec<OverviewItem>, review: &Review, wanted: impl Fn(&Anchor) -> bool) {
-    let drafts = review.drafts.iter().filter(|draft| wanted(&draft.anchor));
+fn drafts_where(items: &mut Vec<OverviewItem>, review: &Review, wanted: impl Fn(&Draft) -> bool) {
+    let drafts = review.drafts.iter().filter(|draft| wanted(draft));
     items.extend(drafts.map(|draft| OverviewItem::Draft(draft.draft_id)));
 }
 

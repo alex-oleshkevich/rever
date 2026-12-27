@@ -808,7 +808,7 @@ const S = {
   left: true, right: true, term: true, status: true, zen: false, theme: "dark", preview: null, openDirs: new Set(["src", "src/auth", "src/http", "tests", "docs"]),
   viewed: new Set([at("src/auth/token.rs")]), collapsed: new Set([at("src/auth/token.rs"), ...FILES.flatMap((f, i) => f.generated ? [i] : [])]), expanded: new Set(), resolved: new Set(),
   drafts: [{ id: 1, file: REFRESH, hunk: 1, start: 13, end: 13, body: "Holding the lock across the network call blocks every caller for up to REFRESH_TIMEOUT if the IdP is slow. Is that intended?", sugg: null },
-    { id: 2, file: null, outdated: "src/http/client.rs:41", body: "Stop retrying once the timeout is spent, not after five attempts.", sugg: null },
+    { id: 2, file: at("src/http/client.rs"), hunk: null, old: "src/http/client.rs:41", outdated: true, body: "Stop retrying once the timeout is spent, not after five attempts.", sugg: null },
     { id: 3, file: REFRESH, hunk: null, old: "src/auth/refresh.rs:530", body: "Does this still need the lock after the retry moved?", sugg: null },
     { id: 4, file: at("src/auth/token.rs"), hunk: 0, start: 2, end: 2, body: "Expiry is checked twice here. Keep one?", sugg: null }],
   nextDraft: 5, pushes: new Set(), hideRebase: true, hideViewed: false, summary: "", verdict: "Commented", composer: null, sel: null, cursor: { file: REFRESH, hunk: 1, idx: 11 }, side: null,
@@ -1085,7 +1085,7 @@ function threadHtml(t) {
     <div class="acts">${t.posting ? `<span class="faint">Posting…</span>` : `<input class="reply" placeholder="Reply" data-reply="${t.id}" value="${esc(t.replyText || "")}" aria-label="Reply" title="Enter replies now, Ctrl+Enter adds the reply to your review">`}<span class="spacer"></span>${t.posting || t.fixed ? "" : `<button class="tb" data-resolve="${t.id}">${r ? "Unresolve" : "Resolve"}</button>`}</div></div>`;
 }
 function draftHtml(d) {
-  return `<div class="block draft" data-draft="${d.id}"><div class="dh"><b>You</b><span class="pending">Pending</span>${d.old ? `<span class="loc">${esc(d.old.split("/").pop())}</span>` : ""}${d.lost ? `<span class="faint">Edit comment</span>` : ""}<span class="spacer"></span><button class="tb" data-edit="${d.id}">Edit</button><button class="tb" data-del="${d.id}">Delete</button></div>
+  return `<div class="block draft" data-draft="${d.id}"><div class="dh"><b>You</b><span class="pending">${d.outdated ? "Outdated" : "Pending"}</span>${d.old ? `<span class="loc">${esc(d.general ? d.old : d.old.split("/").pop())}</span>` : ""}${d.lost ? `<span class="faint">Edit comment</span>` : ""}<span class="spacer"></span><button class="tb" data-edit="${d.id}">Edit</button><button class="tb" data-del="${d.id}">Delete</button></div>
     <div class="m">${esc(d.body)}${d.sugg != null ? `<pre class="sugg">${esc(d.sugg)}</pre>` : ""}</div></div>`;
 }
 const composerHtml = () => `<div class="block draft">${composerInner()}</div>`;
@@ -1107,7 +1107,7 @@ function blocksAfter(fi, hi, idxs) {
 
 function overview() {
   const O = OVERVIEW;
-  const general = (lost) => S.drafts.filter((d) => d.general && !!d.lost === lost).map(draftHtml).join("") + (S.composer?.general && !!S.composer.lost === lost ? composerHtml() : "");
+  const general = (lost) => S.drafts.filter((d) => d.general && !!(d.lost || d.outdated) === lost).map(draftHtml).join("") + (S.composer?.general && !!(S.composer.lost || S.composer.outdated) === lost ? composerHtml() : "");
   const failed = `<div class="box failed"><span>Couldn't load the comments</span><span class="mono">${esc(host())} answered with error 503</span><button class="tb outline" id="retryThreads">Retry</button></div>`;
   return `<div class="ov" id="overview"><h2>${esc(O.title)}${O.state ? `<span class="state">${O.state}</span>` : ""}</h2><div class="by">${esc(O.author)}</div><div class="desc">${O.desc}</div>
       ${S.noThreads ? failed : O.threads.map(threadHtml).join("")}${general(false)}
@@ -1339,7 +1339,7 @@ function suggest() {
 }
 function draftOf(c, raw) {
   const m = raw.match(/```suggestion\n([\s\S]*?)\n```/);
-  return { id: c.id || S.nextDraft++, thread: c.thread, general: c.general, lost: c.lost, file: c.file, hunk: c.hunk, start: c.start, end: c.end, body: raw.replace(/```suggestion\n[\s\S]*?\n```/, "").trim(), sugg: m ? m[1] : null };
+  return { id: c.id || S.nextDraft++, thread: c.thread, general: c.general, lost: c.lost, old: c.old, outdated: c.outdated, file: c.file, hunk: c.hunk, start: c.start, end: c.end, body: raw.replace(/```suggestion\n[\s\S]*?\n```/, "").trim(), sugg: m ? m[1] : null };
 }
 function keepComposer() {
   const c = S.composer;
@@ -1363,6 +1363,7 @@ function postNow() {
   if (!raw) return cancelComposer();
   if (c.lost) return saveDraft();
   if (c.thread) { S.composer = null; renderTitle(); return postTo(threadOf(c.thread), raw); }
+  if (c.outdated) { OVERVIEW.outdated.push({ loc: c.old, msgs: [{ who: "You", body: raw }] }); S.composer = null; renderTitle(); renderDiff(); return say("Outdated comments go to the Overview"); }
   if (c.general) { const t = { id: `g${S.nextDraft++}`, msgs: [] }; OVERVIEW.threads.push(t); S.composer = null; renderTitle(); return postTo(t, raw); }
   const t = { id: "t" + S.nextDraft++, file: c.file, hunk: c.hunk, idx: c.end, msgs: [] };
   THREADS.push(t); S.composer = null; S.sel = null; renderChips(); postTo(t, raw, { ...c, body: raw });
@@ -1396,12 +1397,20 @@ function loadReview() {
   setTimeout(() => { S.load = null; clearNotice("load"); renderToolbar(); renderDiff(); }, 1500);
 }
 function headMoves() {
+  if (!isMr()) return say("Uncommitted changes have no head");
+  S.newer = true;
+  notify({ key: "head", text: "New push: refresh to see it", tip: "Refresh the review (Ctrl+Shift+R)", act: refreshReview });
+}
+function showPush() {
+  S.newer = false; clearNotice("head");
   if (!COMMITS.some((c) => c.sha === "9c1e2f4")) {
     COMMITS.unshift({ sha: "9c1e2f4", subject: "Note why SKEW is a constant", fresh: true });
-    FRESH.push("9c1e2f4"); S.commits.add("9c1e2f4"); PUSHES.push({ v: 4, when: "Dec 7" });
+    FRESH.push("9c1e2f4"); PUSHES.push({ v: 4, when: "Dec 7" });
   }
-  notify({ key: "head", text: "New push: 1 commit, drafts moved with it", tip: "Show History", act: () => { clearNotice("head"); S.tab = "history"; S.left = true; applyPanels(); renderLeft(); } });
-  renderLeft();
+  S.commits = new Set(COMMITS.map((c) => c.sha));
+  const d = S.drafts.find((x) => x.id === 4);
+  if (d && !d.outdated) { Object.assign(d, { old: draftLoc(d), hunk: null, outdated: true }); say("1 draft is outdated"); }
+  renderLeft(); renderDiff(); renderTitle();
 }
 function toggleOffline() {
   if (!S.project.forge && S.project.kind === "local") return say("A local repository is never offline");
@@ -1410,9 +1419,9 @@ function toggleOffline() {
   clearNotice("offline");
 }
 function refreshReview() {
-  if (!S.project.forge && S.project.kind === "local") return say("Refreshed");
-  notify({ key: "refresh", spin: true, text: `Refreshing from ${host()}` });
-  setTimeout(() => { clearNotice("refresh"); say("Up to date"); }, 900);
+  if (!isMr()) return say("Up to date");
+  notify({ key: "refresh", spin: true, text: `Loading ${S.target.label.split(" ")[0]}…` });
+  setTimeout(() => { clearNotice("refresh"); S.newer ? showPush() : say("Up to date"); }, 900);
 }
 function rateLimited() {
   let left = 42;
@@ -1913,7 +1922,6 @@ const agentMenu = (anchor) => popup(anchor,
 
 function draftLoc(d) {
   if (d.old) return d.old;
-  if (d.outdated) return d.outdated;
   if (d.general) return "Overview";
   if (d.thread) { const t = threadOf(d.thread); return t.file == null ? "Overview" : t.hunk == null ? FILES[t.file].path : `${FILES[t.file].path}:${lineNo(t.file, t.hunk, t.idx)}`; }
   if (d.hunk == null) return FILES[d.file].path;
@@ -1930,10 +1938,6 @@ function goneList() {
 function wireDraftList(p) {
   p.querySelectorAll("[data-goto]").forEach((b) => b.onclick = (e) => {
     const d = S.drafts.find((x) => x.id === +b.dataset.goto);
-    if (d.outdated) return menu(e, [
-      ["Post as general comment", "", () => { d.outdated = null; d.general = true; }],
-      ["Delete", "", () => { S.drafts = S.drafts.filter((x) => x !== d); renderTitle(); }],
-    ]);
     closePop(); goToDraft(d);
   });
 }
@@ -2019,7 +2023,7 @@ const ACTIONS = () => [
   ["Mockup: account test failed", "", () => { ACCOUNTS.length || ACCOUNTS.push({ url: "gitlab.com" }); Object.assign(ACCOUNTS[0], { v: "", state: ACCOUNT_ERRORS[0] }); openSettings({ scope: "user", page: "accounts" }); }],
   ["Mockup: account error", "", () => mockAccountError(ACCOUNT_ERRORS, false)],
   ["Mockup: keyring error", "", () => mockAccountError(KEYRING_ERRORS, true)],
-  ["Mockup: head moves", "", headMoves],
+  ["Mockup: the author pushes", "", headMoves],
   [S.git.conflicts ? "Mockup: conflicts resolved" : "Mockup: conflicts", "", () => { toUncommitted(); S.git.conflicts = !S.git.conflicts; showAll(); }],
   ["Mockup: hook fails", "", () => mockCommit({ hookFails: true })],
   ["Mockup: slow hook", "", () => { toUncommitted(); S.git.staged.size || !canPush() ? mockCommit({ slow: true }) : push({ slow: true }); }],
@@ -2041,6 +2045,7 @@ const ACTIONS = () => [
   ["Mockup: review fails to load", "", () => { S.load = "failed"; renderDiff(); }],
   ["Mockup: your comment changes while an edit is pending", "", () => { const t = THREADS.find((t) => t.msgs.some((m) => m.who === "You")), m = t.msgs.find((m) => m.who === "You"); m.from = m.body; m.edit = m.body + " Two lines are enough."; m.body = "Fine as a constant."; jump(t.file); }],
   ["Mockup: the comment of a pending edit is gone", "", () => { S.drafts.push({ id: S.nextDraft++, general: true, lost: true, body: "Fine as a constant. Two lines are enough." }); renderTitle(); jump(-1); }],
+  ["Mockup: the file of an outdated draft is gone", "", () => { S.drafts.push({ id: S.nextDraft++, general: true, outdated: true, old: "src/auth/legacy.rs:12", body: "Is anything still calling this?" }); renderTitle(); jump(-1); }],
   ["Mockup: next comment, save or submit fails", "", () => { S.failNext = true; say("The next comment, save or submit will fail"); }],
   ["Mockup: agent exits", "", agentExits],
   ["Mockup: agent asks to run a command", "", agentAsks],
@@ -2071,7 +2076,7 @@ function openPalette(mode) {
     : mode === "threads" ? THREADS.filter((t) => isMr() && !S.resolved.has(t.id)).map((t) => [t.msgs[0]?.body ?? "", t.hunk == null ? FILES[t.file].path : `${FILES[t.file].path}:${lineNo(t.file, t.hunk, t.idx)}`, () => goLine(t.file, t.hunk, t.idx)])
         .concat(isMr() ? OVERVIEW.threads.filter((t) => !t.fixed && !S.resolved.has(t.id)).map((t) => [t.msgs[0].body, "Overview", () => jump(-1)]) : [])
         .concat(isMr() ? OVERVIEW.outdated.map((t) => [t.msgs[0].body, t.loc, () => jump(-1)]) : [])
-        .concat(S.drafts.map((d) => [d.body, draftLoc(d), () => d.outdated ? say("Outdated: post it as a general comment or delete it from Submit") : goToDraft(d)]))
+        .concat(S.drafts.map((d) => [d.body, draftLoc(d), () => goToDraft(d)]))
     : ACTIONS();
   $("palIn").placeholder = { actions: "Search commands", files: "Search files", keys: "Search shortcuts", threads: "Search threads" }[mode];
   palHl = 0; $("palIn").value = ""; $("palette").hidden = false; drawPalette(); $("palIn").focus();

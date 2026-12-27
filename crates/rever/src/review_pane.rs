@@ -33,9 +33,9 @@ use gpui_kit::{
     px, relative, rems,
 };
 use rever_core::{
-    Anchor, Change, DiffView, Draft, DraftId, DraftInput, FileDiff, Files, ForgeWrite, Highlights,
-    HunkAction, JobId, LineRef, LineSide, Load, Part, Post, PostState, Review, ReviewId, Settings,
-    Spot, Stored, Target, UiMsg, is_viewed, starts_collapsed,
+    Anchor, Change, DiffRefs, DiffView, Draft, DraftId, DraftInput, FileDiff, Files, ForgeWrite,
+    Highlights, HunkAction, JobId, LineRef, LineSide, Load, Part, Post, PostState, Review,
+    ReviewId, Settings, Spot, Stored, Target, UiMsg, is_viewed, starts_collapsed,
 };
 use rever_ui::{
     MENU_ROW_HEIGHT, Palette, disabled_option_row, failed_state, hint, icon_button, key_text,
@@ -225,6 +225,7 @@ struct Composer {
     field: bool,
     anchor: Anchor,
     quote: Arc<str>,
+    at: Option<DiffRefs>,
     place: Place,
     before: SharedString,
     text: Entity<TextareaState>,
@@ -232,10 +233,16 @@ struct Composer {
     _subscriptions: Vec<Subscription>,
 }
 
+impl Composer {
+    fn lost_its_line(&self) -> bool {
+        matches!(self.anchor, Anchor::Line { .. }) && !matches!(self.place, Place::Line(_))
+    }
+}
+
 struct Editing {
     anchor: Anchor,
     quote: Arc<str>,
-    place: Place,
+    nowhere: bool,
     draft_id: Option<DraftId>,
     field: bool,
     text: Entity<TextareaState>,
@@ -264,13 +271,12 @@ impl Blocks {
         }
         match &self.review {
             Some(review) if matches!(review.history, Target::Mr { .. }) => {
-                let on_line = matches!(editing.anchor, Anchor::Line { .. });
-                // its number belongs to another diff, GitLab would put it on whatever stands there
-                let lost = on_line && !matches!(editing.place, Place::Line(_));
                 let blocked = if review.target != review.history {
                     Some("Check all commits to comment now")
                 } else {
-                    lost.then_some("This line isn't in the merge request")
+                    editing
+                        .nowhere
+                        .then_some("This line isn't in the merge request")
                 };
                 ComposerButtons::Mr { blocked }
             }
@@ -562,7 +568,7 @@ impl ReviewPane {
             self.highlights = Arc::default();
             self.new_diff(Vec::new(), Vec::new(), window, cx);
         } else {
-            self.keep_composer(cx);
+            self.keep_composer(review.shown_version(), cx);
         }
         self.refresh_can_comment(cx);
         cx.notify();
@@ -1138,7 +1144,11 @@ impl ReviewPane {
             .is_some_and(|old| old.history == review.history);
         // an MR opens on its Overview, a narrowed diff is asked for to be seen
         self.on_overview = match &old {
-            Some(old) if same_history => self.on_overview && old.target == review.target,
+            // a refresh changes the target of the review in place
+            Some(old) if same_history => {
+                self.on_overview
+                    && (old.target == review.target || old.review_id == review.review_id)
+            }
             _ => matches!(review.history, Target::Mr { .. }),
         };
 
@@ -1151,9 +1161,18 @@ impl ReviewPane {
         let has = |threads: &[PlacedThread], anchor: &Anchor| {
             threads.iter().any(|item| in_thread(&item.thread, anchor))
         };
+        let in_diff = |threads: &[PlacedThread], anchor: &Anchor| {
+            threads
+                .iter()
+                .any(|item| item.place != Place::Gone && in_thread(&item.thread, anchor))
+        };
         let dropped = same_history
             && self.composer.as_ref().is_some_and(|composer| {
-                has(&self.threads, &composer.anchor) && !has(&threads, &composer.anchor)
+                let anchor = &composer.anchor;
+                has(&self.threads, anchor) && !has(&threads, anchor)
+                    || !self.on_overview()
+                        && in_diff(&self.threads, anchor)
+                        && !in_diff(&threads, anchor)
             });
         let changed = was != self.on_overview()
             || !Arc::ptr_eq(&self.threads, &threads)
@@ -1164,9 +1183,17 @@ impl ReviewPane {
         } else if listed {
             splice_items(&self.overview, &self.overview_items, &items);
         }
+        let row_of = |pane: &Self| {
+            let composer = pane.composer.as_ref().filter(|_| pane.on_overview());
+            composer.and_then(|composer| pane.composer_row(composer))
+        };
+        let had_row = row_of(self).is_some();
         self.threads = threads;
         self.overview_items = items;
-        if dropped && let Some(message) = self.take_comment(cx) {
+        let row_lost = had_row && row_of(self).is_none();
+        if (dropped || row_lost)
+            && let Some(message) = self.take_comment(cx)
+        {
             cx.emit(message);
             cx.emit(PaneEvent::Say("Comment kept as a draft"));
         }
@@ -1289,7 +1316,8 @@ impl ReviewPane {
             editing: self.composer.as_ref().map(|composer| Editing {
                 anchor: composer.anchor.clone(),
                 quote: composer.quote.clone(),
-                place: composer.place.clone(),
+                // its number belongs to another diff, unless the draft has its own version
+                nowhere: composer.lost_its_line() && composer.at.is_none(),
                 draft_id: composer.draft_id,
                 field: composer.field,
                 text: composer.text.clone(),
@@ -1356,6 +1384,7 @@ impl ReviewPane {
             anchor: composer.anchor,
             quote: composer.quote,
             body: Arc::from(body),
+            at: composer.at,
         };
         Some((composer.review_id, input, changed))
     }
@@ -1373,11 +1402,19 @@ impl ReviewPane {
             | ComposerButtons::Field
             | ComposerButtons::Edit => {}
         }
+        let outdated = self
+            .composer
+            .as_ref()
+            .and_then(|composer| self.placed(composer.draft_id?))
+            .is_some_and(|placed| placed.draft.outdated);
         if let Some((review_id, input, changed)) = self.close_composer(cx) {
             let unchanged_edit =
                 !changed && input.draft_id.is_none() && edited_note(&input.anchor).is_some();
             if !unchanged_edit {
                 cx.emit(UiMsg::PostNow(review_id, input));
+            }
+            if outdated {
+                cx.emit(PaneEvent::Say("Outdated comments go to the Overview"));
             }
         }
         self.diff.read(cx).focus_handle(cx).focus(window, cx);
@@ -1634,6 +1671,11 @@ impl ReviewPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // the screen still has the old diff, `self.files` already has the new lines
+        if self.parsing {
+            cx.emit(PaneEvent::Say("Wait for git to finish"));
+            return;
+        }
         let Some(&ix) = self.paths.get(range.path()) else {
             return;
         };
@@ -1658,6 +1700,7 @@ impl ReviewPane {
         let block = suggest.then(|| suggestion(&picked.quote));
         let draft = Draft {
             quote: picked.quote.into(),
+            at: self.review.as_deref().and_then(Review::shown_version),
             ..blank(picked.anchor)
         };
         self.open(None, draft, Place::Line(picked.end), window, cx);
@@ -1676,9 +1719,12 @@ impl ReviewPane {
         let Some(&ix) = self.paths.get(path) else {
             return;
         };
-        let draft = blank(Anchor::File {
-            path: self.files[ix].new_path.clone(),
-        });
+        let draft = Draft {
+            at: self.review.as_deref().and_then(Review::shown_version),
+            ..blank(Anchor::File {
+                path: self.files[ix].new_path.clone(),
+            })
+        };
         self.open(None, draft, Place::File(path.clone()), window, cx);
     }
 
@@ -1776,6 +1822,7 @@ impl ReviewPane {
             field,
             anchor: draft.anchor,
             quote: draft.quote,
+            at: draft.at,
             place,
             before,
             text,
@@ -1785,19 +1832,30 @@ impl ReviewPane {
         cx.notify();
     }
 
-    fn keep_composer(&mut self, cx: &mut Context<Self>) {
+    fn keep_composer(&mut self, version: Option<DiffRefs>, cx: &mut Context<Self>) {
         let Some(composer) = &self.composer else {
             return;
         };
-        let draft = Draft {
-            quote: composer.quote.clone(),
-            ..blank(composer.anchor.clone())
+        // an outdated draft is placed by another rule, so its edit asks with the draft itself
+        let draft = match composer.draft_id.and_then(|draft_id| self.placed(draft_id)) {
+            Some(placed) => placed.draft.clone(),
+            None => Draft {
+                quote: composer.quote.clone(),
+                ..blank(composer.anchor.clone())
+            },
         };
-        if place_drafts(&self.files, &[draft])
-            .first()
-            .is_some_and(|placed| placed.place == composer.place)
-        {
+        let place = place_drafts(&self.files, &[draft])[0].place.clone();
+        if place == composer.place {
             return;
+        }
+        let follows = place != Place::Gone && composer.at.is_some() && composer.at != version;
+        let was_drawn = self.composer_drawn();
+        if follows && let Some(composer) = &mut self.composer {
+            composer.place = place;
+            // an open box that isn't drawn loses the focus, and typed letters become shortcuts
+            if self.composer_drawn() || !was_drawn {
+                return;
+            }
         }
         if let Some(message) = self.take_comment(cx) {
             cx.emit(message);
@@ -3346,6 +3404,8 @@ fn blank(anchor: Anchor) -> Draft {
         quote: Arc::from(""),
         body: Arc::from(""),
         sent: None,
+        at: None,
+        outdated: false,
     }
 }
 

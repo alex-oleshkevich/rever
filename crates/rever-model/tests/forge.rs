@@ -235,6 +235,7 @@ fn loaded_with_a_draft() -> (State, Arc<str>, Arc<str>) {
                 },
                 quote: "+pub fn refreshed() {}".into(),
                 body: "Why?".into(),
+                at: None,
             },
         ),
     );

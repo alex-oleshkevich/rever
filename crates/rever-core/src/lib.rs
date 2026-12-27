@@ -4,6 +4,7 @@ mod git;
 mod highlight;
 mod keymap;
 mod markdown;
+mod moves;
 mod mr;
 mod post;
 mod runtime;
@@ -39,11 +40,12 @@ pub use rever_model::{
     JobId, Layout, LineRef, LineSide, Listing, Load, Mr, MrGroups, MrInfo, MrList, MrState, Note,
     Notice, NoticeId, NoticeSource, OpenFile, Outcome, Page, PanelLayout, Part, Post, PostCall,
     PostReply, PostState, Project, ProjectId, ProjectLoad, ProjectSettings, PushTo, REGISTRY,
-    Remote, Repo, Review, ReviewId, SavedMessage, Scope, Secret, SeenFile, Setting, SettingKey,
-    SettingSpec, Settings, Source, Spot, Staging, State, Stored, Target, Theme, Thread, ThreadList,
-    Threads, UiMsg, WindowLayout, Work, WriteError, active_settings, batch_ssh, blocked,
-    commit_span, display_lines, is_shown, is_viewed, link_url, outgoing, plain_output, read_status,
-    reads_as_mr, settings_pages, settings_rows, settings_search, starts_collapsed, target_choices,
+    Refresh, Remote, Repo, Review, ReviewId, SavedMessage, Scope, Secret, SeenFile, Setting,
+    SettingKey, SettingSpec, Settings, Source, Spot, Staging, State, Stored, Target, Theme, Thread,
+    ThreadList, Threads, UiMsg, WindowLayout, Work, WriteError, active_settings, batch_ssh,
+    blocked, commit_span, display_lines, is_shown, is_viewed, link_url, outgoing, plain_output,
+    read_status, reads_as_mr, settings_pages, settings_rows, settings_search, starts_collapsed,
+    target_choices,
 };
 pub use tokens::OpenKeyring;
 
