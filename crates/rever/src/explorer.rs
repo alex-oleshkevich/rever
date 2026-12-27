@@ -1,8 +1,8 @@
 use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, Focusable as _, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
+    AppContext as _, Context, Div, Entity, EventEmitter, Focusable as _, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
     base::{TestTextExt as _, actions::Confirm},
     component::{
@@ -30,7 +30,7 @@ use crate::{
 const NOTE_PADDING: f32 = 24.;
 
 // drawn over an empty tree, which stays drawn so that it keeps the focus
-pub fn tree_note(text: &'static str, palette: &Palette) -> impl IntoElement + use<> {
+pub fn tree_note(text: &'static str, palette: &Palette) -> Div {
     div()
         .absolute()
         .top_0()

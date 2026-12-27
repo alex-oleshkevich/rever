@@ -30,7 +30,7 @@ use crate::{
     explorer::tree_note,
     review_pane::OpenInEditor,
     sidebar::{
-        ROW_HEIGHT, SidebarEvent, TREE_ICON_SIZE, TREE_PADDING_BOTTOM, TREE_PADDING_TOP,
+        OVERVIEW, ROW_HEIGHT, SidebarEvent, TREE_ICON_SIZE, TREE_PADDING_BOTTOM, TREE_PADDING_TOP,
         copy_path_item, file_color, focus_border, folder_icon, menu_row, select_first_on_focus,
         select_on_right_press, selected_file, tree_row,
     },
@@ -111,6 +111,10 @@ impl ChangesView {
                     !Arc::ptr_eq(&old.staging, &review.staging) || old.part != review.part,
                 )
             });
+        let overview_changed = self
+            .review
+            .as_ref()
+            .is_none_or(|old| old.mr.is_some() != review.mr.is_some());
         self.review = Some(review.clone());
         self.hide_viewed = hide_viewed;
         if files_changed {
@@ -122,7 +126,12 @@ impl ChangesView {
                     .collect(),
             );
         }
-        if files_changed || hide_changed || (viewed_changed && hide_viewed) || groups_changed {
+        if files_changed
+            || hide_changed
+            || (viewed_changed && hide_viewed)
+            || groups_changed
+            || overview_changed
+        {
             self.rebuild(cx);
         }
         cx.notify();
@@ -161,7 +170,7 @@ impl ChangesView {
         let by_path = &self.by_path;
         let grouped = has_groups(review);
         let mut rows: HashMap<SharedString, (Part, Entry)> = HashMap::new();
-        let items = if grouped {
+        let mut items = if grouped {
             let mut heads = Vec::new();
             for (part, label, entries) in [
                 (Part::Staged, "Staged", &review.staging.staged),
@@ -219,6 +228,9 @@ impl ChangesView {
             }
         };
         self.all_viewed = items.is_empty() && !review.files.is_empty();
+        if review.mr.is_some() {
+            items.insert(0, TreeItem::new(OVERVIEW, "Overview"));
+        }
         self.rows = Rc::new(rows);
         self.grouped = grouped;
 
@@ -227,6 +239,10 @@ impl ChangesView {
     }
 
     fn jump(&mut self, part: Part, path: Arc<str>, cx: &mut Context<Self>) {
+        if &*path == OVERVIEW {
+            cx.emit(SidebarEvent::Overview);
+            return;
+        }
         // the pane reports the file only once its diff is parsed
         self.active = Some(path.clone().into());
         cx.emit(SidebarEvent::Show(part, path));
@@ -371,10 +387,14 @@ impl Render for ChangesView {
             let item = entry.item();
             let id = item.id.clone();
             let path = path_of(&id, grouped);
-            let text = if path.is_empty() { &*item.label } else { path };
+            let text = if path.is_empty() || path == OVERVIEW {
+                &*item.label
+            } else {
+                path
+            };
             let group = rows.get(&id).map(|(part, found)| (*part, found));
             let (folder, label) = match path.rsplit_once('/') {
-                Some((folder, name)) if !as_tree => {
+                Some((folder, name)) if !as_tree && path != OVERVIEW => {
                     (Some(display_text(folder)), display_text(name))
                 }
                 _ => (None, display_text(&item.label)),
@@ -430,7 +450,7 @@ impl Render for ChangesView {
                 display_text(&format!("← {base}"))
             });
             let tip = old_path.as_deref().map_or_else(
-                || display_text(path),
+                || display_text(text),
                 |old| display_text(&format!("{path} ← {old}")),
             );
             let jump_view = row_view.clone();
@@ -446,7 +466,7 @@ impl Render for ChangesView {
                 .child(
                     tree_row(&id, entry.depth(), &palette)
                         .id("file-tip")
-                        .tooltip(text_tooltip(tip))
+                        .when(path != OVERVIEW, |row| row.tooltip(text_tooltip(tip)))
                         .child(
                             Icon::new(IconName::File)
                                 .size(px(TREE_ICON_SIZE))
@@ -507,6 +527,9 @@ impl Render for ChangesView {
             };
             let id = entry.item().id.clone();
             let path = path_of(&id, grouped);
+            if path == OVERVIEW {
+                return popup;
+            }
             if entry.is_folder() || path.is_empty() {
                 let head = if id == row_id(Part::Staged, "") {
                     change_item(
@@ -613,7 +636,14 @@ impl Render for ChangesView {
             }))
             .child(tree)
             .when(self.all_viewed, |root| {
-                root.child(tree_note("Every file is viewed", &palette))
+                let overview = self
+                    .review
+                    .as_ref()
+                    .is_some_and(|review| review.mr.is_some());
+                root.child(
+                    tree_note("Every file is viewed", &palette)
+                        .when(overview, |note| note.top(px(ROW_HEIGHT))),
+                )
             })
             .test_support()
     }

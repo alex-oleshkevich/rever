@@ -57,6 +57,7 @@ fn draft(id: u64, anchor: Anchor, quote: &str, body: &str) -> Draft {
         anchor,
         quote: quote.into(),
         body: body.into(),
+        sent: None,
     }
 }
 

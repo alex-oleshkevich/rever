@@ -1,6 +1,6 @@
 use std::{
     cell::Cell,
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     rc::Rc,
     sync::Arc,
     time::Instant,
@@ -8,10 +8,11 @@ use std::{
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, ClickEvent, ClipboardItem, Context, Div, ElementId,
-    Entity, EventEmitter, FocusHandle, Focusable as _, InputEvent as _, InteractiveElement as _,
-    IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement as _,
-    Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, TestSupportExt as _, WeakEntity, Window,
+    Entity, EntityId, EventEmitter, FocusHandle, Focusable as _, FontWeight, InputEvent as _,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState,
+    MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    TestSupportExt as _, WeakEntity, Window,
     base::TestTextExt as _,
     canvas,
     component::{
@@ -24,33 +25,41 @@ use gpui_kit::{
         h_flex,
         input::{Copy, InputEvent, TextareaState},
         menu::{ContextMenuExt as _, PopupMenuItem},
+        scroll::ScrollableElement as _,
         v_flex,
     },
-    div, point,
+    div, list, point,
     prelude::FluentBuilder as _,
-    px,
+    px, relative, rems,
 };
 use rever_core::{
-    Anchor, Change, DiffView, Draft, DraftId, DraftInput, FileDiff, Files, Highlights, HunkAction,
-    JobId, LineRef, LineSide, Load, Part, Review, ReviewId, Settings, Stored, Target, UiMsg,
-    is_viewed, starts_collapsed,
+    Anchor, Change, DiffView, Draft, DraftId, DraftInput, FileDiff, Files, ForgeWrite, Highlights,
+    HunkAction, JobId, LineRef, LineSide, Load, Part, Post, PostState, Review, ReviewId, Settings,
+    Spot, Stored, Target, UiMsg, is_viewed, starts_collapsed,
 };
 use rever_ui::{
-    MENU_ROW_HEIGHT, Palette, disabled_option_row, hint, icon_button, key_text, kit_rem, menu,
-    menu_entry, option_row, panel_head, rem_scope, segment_button, segment_group,
+    MENU_ROW_HEIGHT, Palette, disabled_option_row, failed_state, hint, icon_button, key_text,
+    kit_rem, menu, menu_entry, option_row, outline_button, panel_head, rem_scope, segment_button,
+    segment_group,
 };
 use tracing::{info, warn};
 
 use crate::{
-    comment_view::{composer_block, draft_block},
+    comment_view::{
+        CONTENT_MAX_WIDTH, ComposerButtons, KIT_PADDING, composer_block, draft_block, field_button,
+        lost_line,
+    },
     drafts::{
-        HUNK_CONTEXT, Picked, Place, PlacedDraft, can_comment, pick, pick_new, place_drafts,
-        restore_input, suggestion,
+        HUNK_CONTEXT, Picked, Place, PlacedDraft, PlacedThread, can_comment, edited_note,
+        in_thread, location, pick, pick_new, place_drafts, restore_input, suggestion,
     },
     file_view::code_size,
     nav::{NavLine, is_stop, nav_lines},
+    overview::{OverviewItem, overview_head, overview_items},
+    sidebar::OVERVIEW,
     syntax::highlighter,
     targets::{display_text, text_tooltip},
+    thread_view::{ThreadComposer, ThreadLook, thread_block},
     workspace::{MarkViewedAndNext, StageFile, ToggleDiffMode, ToggleWhitespace},
 };
 
@@ -70,10 +79,25 @@ const HEADER_BAR_GAP: f32 = 3.;
 const EDGE_SLACK: f32 = 1.5;
 const HEADER_ROWS: usize = 2;
 const MARGIN_ROWS: usize = 2;
+const COMMENT_LINE_LIMIT: f32 = 2. / 3.;
 // the kit's row height, which it keeps private
 const ROW_HEIGHT_RATIO: f32 = 1.6;
 const COMPOSER_MIN_ROWS: usize = 3;
 const COMPOSER_MAX_ROWS: usize = 12;
+const FIELD_MIN_ROWS: usize = 1;
+const OVERVIEW_OVERDRAW: f32 = 200.;
+const OVERVIEW_ROW_HINT: f32 = 90.;
+const OVERVIEW_LEFT: f32 = 96.;
+const OVERVIEW_RIGHT: f32 = 24.;
+const OVERVIEW_TOP: f32 = 24.;
+const OVERVIEW_BOTTOM: f32 = 28.;
+const OVERVIEW_GAP: f32 = 16.;
+const HEADING_GAP: f32 = 28.;
+const HEADING_SIZE: f32 = 14.;
+const OVERVIEW_LINE_HEIGHT: f32 = 1.55;
+// the diff's own steps: rems for a line, a share of the viewport for a page
+const OVERVIEW_LINE_SCROLL: f32 = 1.5;
+const OVERVIEW_PAGE_SCROLL: f32 = 0.9;
 
 gpui_kit::actions!(
     rever,
@@ -89,6 +113,7 @@ gpui_kit::actions!(
         SuggestChange,
         AddComment,
         CancelComment,
+        CommentNow,
         NextThread,
         PreviousThread,
         StageHunk,
@@ -151,6 +176,14 @@ pub struct ReviewPane {
     visible_rows: Rc<Cell<usize>>,
     workspace_focus: FocusHandle,
     drafts: Arc<[PlacedDraft]>,
+    review: Option<Arc<Review>>,
+    threads: Arc<[PlacedThread]>,
+    posts: Arc<[(JobId, Post)]>,
+    // resolved threads the user opened
+    opened: HashSet<Arc<str>>,
+    on_overview: bool,
+    overview: ListState,
+    overview_items: Vec<OverviewItem>,
     composer: Option<Composer>,
     writing: bool,
     away: FocusHandle,
@@ -188,6 +221,8 @@ struct Press {
 struct Composer {
     review_id: ReviewId,
     draft_id: Option<DraftId>,
+    // a new reply or comment, decided when it opens: `draft_id` can go away later
+    field: bool,
     anchor: Anchor,
     quote: Arc<str>,
     place: Place,
@@ -195,6 +230,122 @@ struct Composer {
     text: Entity<TextareaState>,
     scroll_in: Rc<Cell<bool>>,
     _subscriptions: Vec<Subscription>,
+}
+
+struct Editing {
+    anchor: Anchor,
+    quote: Arc<str>,
+    place: Place,
+    draft_id: Option<DraftId>,
+    field: bool,
+    text: Entity<TextareaState>,
+    scroll_in: Rc<Cell<bool>>,
+}
+
+// what the blocks of threads, drafts and the composer are built from, for visible rows only
+struct Blocks {
+    review: Option<Arc<Review>>,
+    opened: HashSet<Arc<str>>,
+    drafts: Arc<[PlacedDraft]>,
+    posts: Arc<[(JobId, Post)]>,
+    editing: Option<Editing>,
+}
+
+impl Blocks {
+    fn buttons(&self) -> ComposerButtons {
+        let Some(editing) = &self.editing else {
+            return ComposerButtons::Local;
+        };
+        if editing.field {
+            return ComposerButtons::Field;
+        }
+        if matches!(editing.anchor, Anchor::Edit { .. }) {
+            return ComposerButtons::Edit;
+        }
+        match &self.review {
+            Some(review) if matches!(review.history, Target::Mr { .. }) => {
+                let on_line = matches!(editing.anchor, Anchor::Line { .. });
+                // its number belongs to another diff, GitLab would put it on whatever stands there
+                let lost = on_line && !matches!(editing.place, Place::Line(_));
+                let blocked = if review.target != review.history {
+                    Some("Check all commits to comment now")
+                } else {
+                    lost.then_some("This line isn't in the merge request")
+                };
+                ComposerButtons::Mr { blocked }
+            }
+            _ => ComposerButtons::Local,
+        }
+    }
+
+    fn running(&self) -> impl Iterator<Item = &ForgeWrite> {
+        running(&self.posts)
+    }
+
+    fn posting(&self, draft: &Draft) -> bool {
+        posting(&self.posts, draft)
+    }
+
+    fn look(&self, item: &PlacedThread, location: Option<SharedString>) -> ThreadLook {
+        let thread_id = &item.thread.thread_id;
+        let review = self.review.as_deref();
+        let drafts = self
+            .drafts
+            .iter()
+            .filter(|placed| in_thread(&item.thread, &placed.draft.anchor))
+            .map(|placed| (placed.clone(), self.posting(&placed.draft)))
+            .collect();
+        let composer = self
+            .editing
+            .as_ref()
+            .filter(|editing| in_thread(&item.thread, &editing.anchor))
+            .map(|editing| ThreadComposer {
+                note_id: edited_note(&editing.anchor),
+                quote: editing.quote.clone(),
+                draft_id: editing.draft_id,
+                text: editing.text.clone(),
+                scroll_in: editing.scroll_in.clone(),
+                buttons: self.buttons(),
+            });
+        let resolving = self.running().any(
+            |write| matches!(write, ForgeWrite::Resolve { thread_id: at, .. } if at == thread_id),
+        );
+        let deleting = self
+            .running()
+            .filter_map(|write| match write {
+                ForgeWrite::Delete { note_id, .. } => Some(*note_id),
+                _ => None,
+            })
+            .collect();
+        ThreadLook {
+            me: review.and_then(|review| review.threads.found.as_ref()?.me),
+            project_url: review
+                .and_then(|review| review.mr.as_ref())
+                .map(|mr| mr.project_url.clone())
+                .unwrap_or_default(),
+            open: self.opened.contains(thread_id),
+            location,
+            drafts,
+            composer,
+            resolving,
+            deleting,
+        }
+    }
+}
+
+fn running(posts: &[(JobId, Post)]) -> impl Iterator<Item = &ForgeWrite> {
+    posts
+        .iter()
+        .filter(|(_, post)| post.state == PostState::Running)
+        .map(|(_, post)| &post.write)
+}
+
+// draft ids change with every load, so a post knows its draft by place and text
+fn posting(posts: &[(JobId, Post)], draft: &Draft) -> bool {
+    running(posts).any(|write| {
+        matches!(write, ForgeWrite::Comment { draft: sent, .. }
+            if sent.anchor == draft.anchor && sent.body == draft.body)
+    })
 }
 
 #[derive(Clone, PartialEq)]
@@ -212,6 +363,7 @@ struct Drawn {
     right: Cell<Pixels>,
     bar: Cell<Option<Bounds<Pixels>>>,
     bar_in_view: Cell<bool>,
+    diff: Cell<Option<EntityId>>,
 }
 
 // a scroll is an estimate, so the next frame checks that the cursor is in view
@@ -219,6 +371,8 @@ struct Drawn {
 enum Check {
     Estimate,
     Centered,
+    // a comment stands below its line, so the line has to leave room for it
+    Comment,
 }
 
 pub enum PaneEvent {
@@ -299,6 +453,13 @@ impl ReviewPane {
             visible_rows: Rc::default(),
             workspace_focus,
             drafts: Arc::from([]),
+            review: None,
+            threads: Arc::from([]),
+            posts: Arc::from([]),
+            opened: HashSet::new(),
+            on_overview: false,
+            overview: ListState::new(0, ListAlignment::Top, px(OVERVIEW_OVERDRAW)),
+            overview_items: Vec::new(),
             composer: None,
             writing: false,
             away: cx.focus_handle(),
@@ -625,6 +786,7 @@ impl ReviewPane {
     }
 
     pub fn jump(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.leave_overview(cx);
         if !self.ready {
             let path = SharedString::from(path.to_string());
             self.pending = Some(Pending::File {
@@ -693,12 +855,17 @@ impl ReviewPane {
         // keeps the header the next frame records from undoing this
         self.jumped = true;
         if self.active.as_ref() != Some(&path) {
-            self.active = Some(path.clone());
-            cx.emit(PaneEvent::Active(Some(path)));
+            self.active = Some(path);
+            cx.emit(PaneEvent::Active(self.shown_row()));
         }
     }
 
     pub fn mark_viewed_and_next(&mut self, highlighted: Option<Arc<str>>, cx: &mut Context<Self>) {
+        // the active file isn't on screen
+        if highlighted.is_none() && self.on_overview() {
+            cx.emit(PaneEvent::Say("No file to mark as viewed"));
+            return;
+        }
         if !self.ready {
             return;
         }
@@ -749,7 +916,7 @@ impl ReviewPane {
     }
 
     pub fn move_line(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if !self.ready {
+        if self.leave_overview(cx) || !self.ready {
             return;
         }
         let Some(cursor) = self.cursor.clone() else {
@@ -766,7 +933,7 @@ impl ReviewPane {
     }
 
     pub fn move_change(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if !self.ready {
+        if self.leave_overview(cx) || !self.ready {
             return;
         }
         let files = self.change_files(cx);
@@ -791,7 +958,7 @@ impl ReviewPane {
         forward: bool,
         cx: &mut Context<Self>,
     ) {
-        if !self.ready {
+        if self.leave_overview(cx) || !self.ready {
             return;
         }
         let diff = self.diff.read(cx);
@@ -826,6 +993,10 @@ impl ReviewPane {
     }
 
     pub fn open_in_editor(&mut self, cx: &mut Context<Self>) {
+        if self.on_overview() {
+            cx.emit(PaneEvent::Say("No file to open"));
+            return;
+        }
         if !self.ready {
             return;
         }
@@ -867,8 +1038,291 @@ impl ReviewPane {
 
     pub fn show_drafts(&mut self, drafts: Arc<[PlacedDraft]>, cx: &mut Context<Self>) {
         if !Arc::ptr_eq(&self.drafts, &drafts) {
+            self.close_settled(&drafts, cx);
             self.drafts = drafts;
             cx.notify();
+        }
+    }
+
+    // the draft of a failed post can turn up on GitLab after all
+    fn close_settled(&mut self, drafts: &[PlacedDraft], cx: &App) {
+        let Some(composer) = &self.composer else {
+            return;
+        };
+        let Some(draft_id) = composer.draft_id else {
+            return;
+        };
+        let kept = drafts.iter().any(|placed| {
+            placed.draft.draft_id == draft_id
+                || (placed.draft.anchor == composer.anchor
+                    && *placed.draft.body == *composer.before)
+        });
+        if self.stored != Stored::Loaded || self.placed(draft_id).is_none() || kept {
+            return;
+        }
+
+        // text typed since then is a comment of its own, and stays
+        if composer.text.read(cx).value().trim() == &*composer.before {
+            self.composer = None;
+        } else if let Some(composer) = &mut self.composer {
+            composer.draft_id = None;
+        }
+    }
+
+    pub fn show_posts(
+        &mut self,
+        posts: Vec<(JobId, Post)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if *self.posts == *posts {
+            return;
+        }
+        let old = std::mem::replace(&mut self.posts, posts.into());
+        cx.notify();
+
+        let failed = |post: &Post| post.state == PostState::Failed;
+        for (job_id, post) in self.posts.clone().iter() {
+            // a failure can come again before its dismissal is through
+            if !failed(post) || old.iter().any(|(id, old)| id == job_id && failed(old)) {
+                continue;
+            }
+            if let ForgeWrite::Comment { draft, .. } = &post.write {
+                self.bring_back(draft, window, cx);
+            }
+            cx.emit(UiMsg::DismissPost(*job_id));
+        }
+    }
+
+    // the text of a failed post goes back into the composer; the focus stays where it is
+    fn bring_back(&mut self, sent: &Draft, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(review_id) = self.review_id.filter(|_| self.stored == Stored::Loaded) else {
+            return;
+        };
+        if self.composer.is_some() {
+            return;
+        }
+        let Some(placed) = self
+            .drafts
+            .iter()
+            .find(|placed| {
+                placed.draft.anchor == sent.anchor
+                    && placed.draft.body == sent.body
+                    && placed.place != Place::Gone
+            })
+            .cloned()
+        else {
+            return;
+        };
+
+        let draft_id = Some(placed.draft.draft_id);
+        self.put(review_id, draft_id, placed.draft, placed.place, window, cx);
+        if let Some(composer) = &self.composer {
+            // nor does the view jump to it
+            composer.scroll_in.set(false);
+        }
+        self.writing = false;
+        self.register_rows(cx);
+    }
+
+    pub fn show_threads(
+        &mut self,
+        review: &Arc<Review>,
+        threads: Arc<[PlacedThread]>,
+        cx: &mut Context<Self>,
+    ) {
+        let was = self.on_overview();
+        let old = self.review.replace(review.clone());
+        let same_history = old
+            .as_ref()
+            .is_some_and(|old| old.history == review.history);
+        // an MR opens on its Overview, a narrowed diff is asked for to be seen
+        self.on_overview = match &old {
+            Some(old) if same_history => self.on_overview && old.target == review.target,
+            _ => matches!(review.history, Target::Mr { .. }),
+        };
+
+        let items = match review.mr {
+            Some(_) => overview_items(review, &threads),
+            None => Vec::new(),
+        };
+        let listed = self.overview_items != items;
+        // only a thread or note that was listed: an edited draft of one dropped earlier stays open
+        let has = |threads: &[PlacedThread], anchor: &Anchor| {
+            threads.iter().any(|item| in_thread(&item.thread, anchor))
+        };
+        let dropped = same_history
+            && self.composer.as_ref().is_some_and(|composer| {
+                has(&self.threads, &composer.anchor) && !has(&threads, &composer.anchor)
+            });
+        let changed = was != self.on_overview()
+            || !Arc::ptr_eq(&self.threads, &threads)
+            || listed
+            || old.is_none_or(|old| old.mr != review.mr);
+        if !same_history {
+            self.overview.reset(items.len());
+        } else if listed {
+            splice_items(&self.overview, &self.overview_items, &items);
+        }
+        self.threads = threads;
+        self.overview_items = items;
+        if dropped && let Some(message) = self.take_comment(cx) {
+            cx.emit(message);
+            cx.emit(PaneEvent::Say("Comment kept as a draft"));
+        }
+        if listed || !same_history {
+            self.register_rows(cx);
+        }
+
+        if was != self.on_overview() || (self.on_overview() && !same_history) {
+            cx.emit(PaneEvent::Active(self.shown_row()));
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub fn on_overview(&self) -> bool {
+        self.on_overview
+            && self
+                .review
+                .as_ref()
+                .is_some_and(|review| review.mr.is_some())
+    }
+
+    pub fn open_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_overview(cx);
+        self.diff.read(cx).focus_handle(cx).focus(window, cx);
+    }
+
+    pub fn go_to_thread(&mut self, thread_id: &str, cx: &mut Context<Self>) {
+        let Some(place) = self
+            .threads
+            .iter()
+            .find(|item| *item.thread.thread_id == *thread_id)
+            .map(|item| item.place.clone())
+        else {
+            return;
+        };
+        if place != Place::Gone {
+            self.scroll_to(&place, cx);
+            return;
+        }
+
+        self.show_overview(cx);
+        let row = self
+            .overview_items
+            .iter()
+            .position(|item| matches!(item, OverviewItem::Thread(shown) if **shown == *thread_id));
+        if let Some(item_ix) = row {
+            self.scroll_to_row(item_ix);
+        }
+    }
+
+    pub(crate) fn toggle_thread(&mut self, thread_id: &str, cx: &mut Context<Self>) {
+        if !self.opened.remove(thread_id) {
+            self.opened.insert(Arc::from(thread_id));
+        }
+        cx.notify();
+    }
+
+    // the list draws a focused row that is scrolled away only if it has the row's focus handle
+    fn register_rows(&self, cx: &App) {
+        if let Some(composer) = &self.composer
+            && let Some(row) = self.composer_row(composer)
+        {
+            let handle = composer.text.read(cx).focus_handle(cx);
+            let top = self.overview.logical_scroll_top();
+            self.overview.splice_focusable(row..row + 1, [Some(handle)]);
+            // a splice moves the view to the start of the row it replaces
+            if top.item_ix == row {
+                self.overview.scroll_to(top);
+            }
+        }
+        // for the scrollbar, until a row is measured
+        let _ = self
+            .overview
+            .clone()
+            .with_uniform_item_height(px(OVERVIEW_ROW_HINT));
+    }
+
+    fn composer_row(&self, composer: &Composer) -> Option<usize> {
+        self.overview_items.iter().position(|item| match item {
+            OverviewItem::Thread(thread_id) => self.threads.iter().any(|item| {
+                item.thread.thread_id == *thread_id && in_thread(&item.thread, &composer.anchor)
+            }),
+            OverviewItem::Draft(draft_id) => composer.draft_id == Some(*draft_id),
+            OverviewItem::Field => {
+                composer.anchor == Anchor::General && composer.draft_id.is_none()
+            }
+            OverviewItem::Head | OverviewItem::Failed(_) | OverviewItem::Heading(_) => false,
+        })
+    }
+
+    fn composer_drawn(&self) -> bool {
+        self.composer.as_ref().is_some_and(|composer| {
+            let on_overview = match &composer.place {
+                Place::Overview => true,
+                Place::Thread(_) => !self.threads.iter().any(|item| {
+                    in_thread(&item.thread, &composer.anchor) && item.place != Place::Gone
+                }),
+                Place::Line(_) | Place::File(_) | Place::Gone => false,
+            };
+            on_overview == self.on_overview()
+        })
+    }
+
+    fn scroll_to_row(&self, item_ix: usize) {
+        // revealing needs the heights of the rows above, which the list may not have yet
+        self.overview.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: px(0.),
+        });
+    }
+
+    fn blocks(&self) -> Blocks {
+        Blocks {
+            review: self.review.clone(),
+            opened: self.opened.clone(),
+            drafts: self.drafts.clone(),
+            posts: self.posts.clone(),
+            editing: self.composer.as_ref().map(|composer| Editing {
+                anchor: composer.anchor.clone(),
+                quote: composer.quote.clone(),
+                place: composer.place.clone(),
+                draft_id: composer.draft_id,
+                field: composer.field,
+                text: composer.text.clone(),
+                scroll_in: composer.scroll_in.clone(),
+            }),
+        }
+    }
+
+    fn show_overview(&mut self, cx: &mut Context<Self>) {
+        self.on_overview = true;
+        cx.emit(PaneEvent::Active(self.shown_row()));
+        cx.notify();
+    }
+
+    // `true` when the Overview was on screen
+    fn leave_overview(&mut self, cx: &mut Context<Self>) -> bool {
+        let shown = self.on_overview();
+        self.on_overview = false;
+        if shown {
+            // the diff may not have been drawn yet, so its cursor may be out of view
+            self.check = Some(Check::Estimate);
+            cx.emit(PaneEvent::Active(self.active.clone()));
+            cx.notify();
+        }
+        shown
+    }
+
+    // the row of Changes for what is on screen
+    fn shown_row(&self) -> Option<SharedString> {
+        if self.on_overview() {
+            Some(SharedString::from(OVERVIEW))
+        } else {
+            self.active.clone()
         }
     }
 
@@ -876,27 +1330,134 @@ impl ReviewPane {
         self.composer.as_ref().map(|composer| &composer.text)
     }
 
+    pub fn composer_edits(&self) -> bool {
+        self.composer
+            .as_ref()
+            .is_some_and(|composer| edited_note(&composer.anchor).is_some())
+    }
+
     pub fn take_comment(&mut self, cx: &mut Context<Self>) -> Option<UiMsg> {
+        let (review_id, input, changed) = self.close_composer(cx)?;
+        changed.then_some(UiMsg::SaveDraft(review_id, input))
+    }
+
+    fn close_composer(&mut self, cx: &mut Context<Self>) -> Option<(ReviewId, DraftInput, bool)> {
         let composer = self.composer.take()?;
         cx.notify();
 
         let text = composer.text.read(cx).value();
         let body = text.trim();
-        if body.is_empty() || body == &*composer.before {
+        if body.is_empty() {
             return None;
         }
-        Some(UiMsg::SaveDraft(
-            composer.review_id,
-            DraftInput {
-                draft_id: composer.draft_id,
-                anchor: composer.anchor,
-                quote: composer.quote,
-                body: Arc::from(body),
-            },
-        ))
+        let changed = body != &*composer.before;
+        let input = DraftInput {
+            draft_id: composer.draft_id,
+            anchor: composer.anchor,
+            quote: composer.quote,
+            body: Arc::from(body),
+        };
+        Some((composer.review_id, input, changed))
+    }
+
+    pub(crate) fn comment_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.blocks().buttons() {
+            ComposerButtons::Local => return,
+            ComposerButtons::Mr {
+                blocked: Some(reason),
+            } => {
+                cx.emit(PaneEvent::Say(reason));
+                return;
+            }
+            ComposerButtons::Mr { blocked: None }
+            | ComposerButtons::Field
+            | ComposerButtons::Edit => {}
+        }
+        if let Some((review_id, input, changed)) = self.close_composer(cx) {
+            let unchanged_edit =
+                !changed && input.draft_id.is_none() && edited_note(&input.anchor).is_some();
+            if !unchanged_edit {
+                cx.emit(UiMsg::PostNow(review_id, input));
+            }
+        }
+        self.diff.read(cx).focus_handle(cx).focus(window, cx);
+    }
+
+    pub(crate) fn reply(&mut self, thread_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let thread_id: Arc<str> = Arc::from(thread_id);
+        let draft = blank(Anchor::Reply {
+            thread_id: thread_id.clone(),
+        });
+        self.open(None, draft, Place::Thread(thread_id), window, cx);
+    }
+
+    pub(crate) fn edit_note(
+        &mut self,
+        thread_id: &str,
+        note_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(quote) = self
+            .threads
+            .iter()
+            .find(|item| *item.thread.thread_id == *thread_id)
+            .and_then(|item| {
+                item.thread
+                    .notes
+                    .iter()
+                    .find(|note| note.note_id == note_id)
+            })
+            .map(|note| note.body.clone())
+        else {
+            return;
+        };
+        let thread_id: Arc<str> = Arc::from(thread_id);
+        let draft = Draft {
+            body: Arc::from(quote.replace('\r', "").trim()),
+            quote,
+            ..blank(Anchor::Edit {
+                thread_id: thread_id.clone(),
+                note_id,
+            })
+        };
+        self.open(None, draft, Place::Thread(thread_id), window, cx);
+    }
+
+    pub(crate) fn delete_note(
+        &mut self,
+        thread_id: &str,
+        note_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(review_id) = self.review_id {
+            cx.emit(UiMsg::DeleteNote(review_id, Arc::from(thread_id), note_id));
+        }
+        // its button goes away, and the focus with it
+        self.diff.read(cx).focus_handle(cx).focus(window, cx);
+    }
+
+    pub(crate) fn comment_on_mr(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(None, blank(Anchor::General), Place::Overview, window, cx);
+    }
+
+    pub(crate) fn resolve(&mut self, thread_id: &str, on: bool, cx: &mut Context<Self>) {
+        // a thread that gets resolved is one row again
+        if on {
+            self.opened.remove(thread_id);
+        }
+        if let Some(review_id) = self.review_id {
+            cx.emit(UiMsg::Resolve(review_id, Arc::from(thread_id), on));
+        }
+        cx.notify();
     }
 
     pub fn comment(&mut self, suggest: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.on_overview() {
+            cx.emit(PaneEvent::Say("No line to comment on"));
+            return;
+        }
         if !self.ready {
             return;
         }
@@ -933,7 +1494,8 @@ impl ReviewPane {
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.composer {
-            Some(composer) if self.writing => {
+            // a composer of the other view isn't drawn, and keys would go nowhere
+            Some(composer) if self.writing && self.composer_drawn() => {
                 composer.text.read(cx).focus_handle(cx).focus(window, cx);
             }
             _ => self.diff.read(cx).focus_handle(cx).focus(window, cx),
@@ -941,7 +1503,8 @@ impl ReviewPane {
     }
 
     pub fn focus_away(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let away = self.composer.is_some() && self.writing;
+        // the Overview's list keeps a focused row drawn by itself
+        let away = self.writing && self.composer_drawn() && !self.on_overview();
         if away {
             self.away.focus(window, cx);
         }
@@ -952,36 +1515,65 @@ impl ReviewPane {
         if !self.ready {
             return;
         }
-        let from = self.cursor.clone().map(|cursor| self.place(&cursor, cx));
+        // from the Overview the walk starts at either end
+        let cursor = self.cursor.clone().filter(|_| !self.on_overview());
+        let from = cursor.map(|cursor| self.place(&cursor, cx));
         let mut drawn = self
             .drafts
             .iter()
-            .filter(|draft| draft.place != Place::Gone);
+            .map(|draft| (draft.order, &draft.place))
+            .chain(
+                self.threads
+                    .iter()
+                    .filter(|item| {
+                        item.thread.is_open()
+                            || self
+                                .drafts
+                                .iter()
+                                .any(|draft| in_thread(&item.thread, &draft.draft.anchor))
+                    })
+                    .map(|item| (item.order, &item.place)),
+            )
+            // a reply goes with its thread
+            .filter(|(_, place)| matches!(place, Place::Line(_) | Place::File(_)))
+            .collect::<Vec<_>>();
+        drawn.sort_by_key(|&(order, _)| order);
         let target = if forward {
             drawn
-                .clone()
-                .find(|draft| from.is_none_or(|from| draft.order > from))
-                .or_else(|| drawn.next())
+                .iter()
+                .find(|&&(order, _)| from.is_none_or(|from| order > from))
+                .or_else(|| drawn.first())
         } else {
             drawn
-                .clone()
-                .rfind(|draft| from.is_none_or(|from| draft.order < from))
-                .or_else(|| drawn.next_back())
+                .iter()
+                .rfind(|&&(order, _)| from.is_none_or(|from| order < from))
+                .or_else(|| drawn.last())
         };
 
-        match target.map(|draft| draft.place.clone()) {
+        match target.map(|&(_, place)| place.clone()) {
             Some(place) => self.scroll_to(&place, cx),
             None => cx.emit(PaneEvent::Say("No comments in this diff")),
         }
     }
 
     pub fn go_to_draft(&mut self, draft_id: DraftId, cx: &mut Context<Self>) {
-        if let Some(place) = self.placed(draft_id).map(|placed| placed.place.clone()) {
+        let row = self
+            .overview_items
+            .iter()
+            .position(|item| *item == OverviewItem::Draft(draft_id));
+        if let Some(row) = row {
+            self.show_overview(cx);
+            self.scroll_to_row(row);
+        } else if let Some(place) = self.placed(draft_id).map(|placed| placed.place.clone()) {
             self.scroll_to(&place, cx);
         }
     }
 
     pub(crate) fn add_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // an edit has no review to wait in
+        if matches!(self.blocks().buttons(), ComposerButtons::Edit) {
+            return self.comment_now(window, cx);
+        }
         if let Some(message) = self.take_comment(cx) {
             cx.emit(message);
         }
@@ -1025,6 +1617,10 @@ impl ReviewPane {
         self.diff.read(cx).focus_handle(cx).focus(window, cx);
     }
 
+    pub(crate) fn posting(&self, draft: &Draft) -> bool {
+        posting(&self.posts, draft)
+    }
+
     fn placed(&self, draft_id: DraftId) -> Option<&PlacedDraft> {
         self.drafts
             .iter()
@@ -1061,10 +1657,8 @@ impl ReviewPane {
 
         let block = suggest.then(|| suggestion(&picked.quote));
         let draft = Draft {
-            draft_id: DraftId::default(),
-            anchor: picked.anchor,
             quote: picked.quote.into(),
-            body: Arc::from(""),
+            ..blank(picked.anchor)
         };
         self.open(None, draft, Place::Line(picked.end), window, cx);
 
@@ -1082,14 +1676,9 @@ impl ReviewPane {
         let Some(&ix) = self.paths.get(path) else {
             return;
         };
-        let draft = Draft {
-            draft_id: DraftId::default(),
-            anchor: Anchor::File {
-                path: self.files[ix].new_path.clone(),
-            },
-            quote: Arc::from(""),
-            body: Arc::from(""),
-        };
+        let draft = blank(Anchor::File {
+            path: self.files[ix].new_path.clone(),
+        });
         self.open(None, draft, Place::File(path.clone()), window, cx);
     }
 
@@ -1108,7 +1697,8 @@ impl ReviewPane {
         if let Some(composer) = &self.composer
             && composer.anchor == draft.anchor
             && composer.quote == draft.quote
-            && (draft_id.is_none() || composer.draft_id == draft_id)
+            // a field opens a new comment, not the draft being edited
+            && (composer.draft_id == draft_id || (draft_id.is_none() && !is_field(&draft.anchor)))
         {
             composer.scroll_in.set(true);
             composer.text.read(cx).focus_handle(cx).focus(window, cx);
@@ -1120,11 +1710,41 @@ impl ReviewPane {
             cx.emit(message);
         }
 
+        self.put(review_id, draft_id, draft, place, window, cx);
+        if let Some(composer) = &self.composer {
+            composer.text.read(cx).focus_handle(cx).focus(window, cx);
+        }
+        // `on_focus` alone misses this: its subscription starts after this update
+        self.writing = true;
+        self.register_rows(cx);
+    }
+
+    fn put(
+        &mut self,
+        review_id: ReviewId,
+        draft_id: Option<DraftId>,
+        draft: Draft,
+        place: Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let before = SharedString::from(&draft.body);
+        // an edit, and the text of a failed post, never send on `Enter`
+        let field = draft_id.is_none() && is_field(&draft.anchor);
+        let placeholder = match &draft.anchor {
+            Anchor::General => "Comment",
+            _ => "Reply",
+        };
         let text = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(COMPOSER_MIN_ROWS, COMPOSER_MAX_ROWS)
-                .default_value(before.clone())
+            let text = TextareaState::new(window, cx);
+            let text = if field {
+                text.auto_grow(FIELD_MIN_ROWS, COMPOSER_MAX_ROWS)
+                    .submit_on_enter(true)
+                    .placeholder(placeholder)
+            } else {
+                text.auto_grow(COMPOSER_MIN_ROWS, COMPOSER_MAX_ROWS)
+            };
+            text.default_value(before.clone())
         });
         text.update(cx, |text, cx| {
             let end = text.value().len();
@@ -1136,19 +1756,24 @@ impl ReviewPane {
         let subscriptions = vec![
             // the pane is cached, so typing is drawn only if the pane is told
             cx.observe(&text, |_, _, cx| cx.notify()),
-            cx.subscribe(&text, move |_, _, event: &InputEvent, _| {
-                if matches!(event, InputEvent::Change) {
-                    changed.set(true);
-                }
-            }),
+            cx.subscribe_in(
+                &text,
+                window,
+                move |pane, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => changed.set(true),
+                    InputEvent::PressEnter {
+                        secondary: false,
+                        shift: false,
+                    } if field => pane.comment_now(window, cx),
+                    _ => {}
+                },
+            ),
             cx.on_focus(&handle, window, |pane, _, _| pane.writing = true),
         ];
-        handle.focus(window, cx);
-        // `on_focus` alone misses this: its subscription starts after this update
-        self.writing = true;
         self.composer = Some(Composer {
             review_id,
             draft_id,
+            field,
             anchor: draft.anchor,
             quote: draft.quote,
             place,
@@ -1165,10 +1790,8 @@ impl ReviewPane {
             return;
         };
         let draft = Draft {
-            draft_id: DraftId::default(),
-            anchor: composer.anchor.clone(),
             quote: composer.quote.clone(),
-            body: Arc::from(""),
+            ..blank(composer.anchor.clone())
         };
         if place_drafts(&self.files, &[draft])
             .first()
@@ -1186,6 +1809,8 @@ impl ReviewPane {
         let path = match place {
             Place::Line(position) => position.path(),
             Place::File(path) => path,
+            Place::Thread(thread_id) => return self.go_to_thread(thread_id, cx),
+            Place::Overview => return self.show_overview(cx),
             Place::Gone => return,
         };
         self.jump(path, cx);
@@ -1193,7 +1818,10 @@ impl ReviewPane {
             return;
         }
         match place {
-            Place::Line(position) => self.move_to(position.clone(), true, cx),
+            Place::Line(position) => {
+                self.move_to(position.clone(), true, cx);
+                self.check = self.check.map(|_| Check::Comment);
+            }
             _ => self.cursor = Some(Cursor::File(path.clone())),
         }
     }
@@ -1493,6 +2121,7 @@ impl ReviewPane {
     }
 
     fn move_to(&mut self, position: DiffLinePosition, center: bool, cx: &mut Context<Self>) {
+        self.leave_overview(cx);
         self.set_cursor(position.clone(), cx);
         self.clear_selection(cx);
         if let Some(target) = self.locate(&position, cx) {
@@ -1523,7 +2152,7 @@ impl ReviewPane {
                 self.reveal(target, true, cx);
                 self.check = Some(Check::Centered);
             }
-            Check::Centered => self
+            Check::Centered | Check::Comment => self
                 .diff
                 .update(cx, |diff, cx| diff.scroll_to_line(position, cx)),
         }
@@ -2006,6 +2635,9 @@ impl ReviewPane {
 
 impl Render for ReviewPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.on_overview() {
+            return self.overview_view(cx);
+        }
         let palette = *cx.global::<Palette>();
         let mono = cx.theme().mono_font_family.clone();
         let mode = self.mode();
@@ -2059,10 +2691,17 @@ impl Render for ReviewPane {
             .as_ref()
             .and_then(|composer| composer.draft_id);
         let annotations = self
-            .drafts
+            .threads
             .iter()
-            .filter(|placed| editing != Some(placed.draft.draft_id))
-            .filter_map(|placed| annotation(("draft", placed.draft.draft_id.0), &placed.place))
+            .filter_map(|item| annotation(thread_key(item), &item.place))
+            .chain(
+                self.drafts
+                    .iter()
+                    .filter(|placed| editing != Some(placed.draft.draft_id))
+                    .filter_map(|placed| {
+                        annotation(("draft", placed.draft.draft_id.0), &placed.place)
+                    }),
+            )
             .chain(
                 self.composer
                     .as_ref()
@@ -2070,17 +2709,18 @@ impl Render for ReviewPane {
             )
             .collect::<Vec<_>>();
         let block_pane = pane.clone();
-        let drafts = self.drafts.clone();
-        let composer = self
-            .composer
-            .as_ref()
-            .map(|composer| (composer.text.clone(), composer.scroll_in.clone()));
-        let away = self.composer.is_some().then(|| {
+        let threads = self.threads.clone();
+        let blocks = self.blocks();
+        let away = self.composer.as_ref().map(|composer| {
             div()
                 .absolute()
                 .size_0()
                 // "Input" keeps the bindings for outside inputs away from typed characters
-                .key_context("Composer Input")
+                .key_context(if composer.field {
+                    "Reply Input"
+                } else {
+                    "Composer Input"
+                })
                 .track_focus(&self.away)
                 .on_key_down(cx.listener(Self::away_key))
         });
@@ -2162,19 +2802,36 @@ impl Render for ReviewPane {
             })
             .annotations(annotations)
             .render_annotation(move |annotation, _, cx| {
-                if let Some((text, scroll_in)) = &composer
+                if let Some(editing) = &blocks.editing
                     && *annotation.id() == ElementId::from("composer")
                 {
-                    return composer_block(text, scroll_in.clone(), block_pane.clone(), cx);
+                    let scroll_in = editing.scroll_in.clone();
+                    let pane = block_pane.clone();
+                    return composer_block(&editing.text, scroll_in, blocks.buttons(), pane, cx);
                 }
-                drafts
+                if let Some(item) = threads
+                    .iter()
+                    .find(|item| *annotation.id() == ElementId::from(thread_key(item)))
+                {
+                    let lost = match &item.thread.spot {
+                        Spot::Diff(anchor) => lost_line(anchor, &item.place),
+                        _ => None,
+                    };
+                    let look = blocks.look(item, lost);
+                    return thread_block(item, &look, block_pane.clone(), cx);
+                }
+                blocks
+                    .drafts
                     .iter()
                     .find(|placed| {
                         *annotation.id() == ElementId::from(("draft", placed.draft.draft_id.0))
                     })
                     .map_or_else(
                         || div().into_any_element(),
-                        |placed| draft_block(placed, block_pane.clone(), cx),
+                        |placed| {
+                            let posting = blocks.posting(&placed.draft);
+                            draft_block(placed, posting, block_pane.clone(), cx)
+                        },
                     )
             })
             .decorations(decoration)
@@ -2201,6 +2858,7 @@ impl Render for ReviewPane {
             });
 
         let width = self.width.clone();
+        let diff_id = self.diff.entity_id();
         let drawn = self.drawn.clone();
         let recorded = self.top.clone();
         let check = self.check.map(|step| (step, self.cursor.clone()));
@@ -2209,7 +2867,9 @@ impl Render for ReviewPane {
             move |bounds, window, cx| {
                 let row_height = code_size(cx) * ROW_HEIGHT_RATIO;
                 visible_rows.set((bounds.size.height / row_height).floor() as usize);
-                if width.replace(bounds.size.width) != bounds.size.width {
+                let resized = width.replace(bounds.size.width) != bounds.size.width;
+                // a new diff learns the pane's width while it is painted, so it is laid out twice
+                if drawn.diff.replace(Some(diff_id)) != Some(diff_id) || resized {
                     let pane = pane.clone();
                     window.defer(cx, move |_, cx| {
                         pane.update(cx, |pane, cx| pane.apply_mode(cx)).ok();
@@ -2219,7 +2879,8 @@ impl Render for ReviewPane {
                 let header_bottom = drawn.header_bottom.take();
                 drawn.top_header_bottom.set(header_bottom);
                 drawn.right.set(bounds.right());
-                let in_view = drawn.bar.take().is_some_and(|bar| {
+                let bar = drawn.bar.take();
+                let in_view = bar.is_some_and(|bar| {
                     bar.top() >= header_bottom - px(EDGE_SLACK)
                         && bar.bottom() <= bounds.bottom() + px(EDGE_SLACK)
                 });
@@ -2233,6 +2894,10 @@ impl Render for ReviewPane {
                     });
                 }
                 if let Some((step, cursor)) = check {
+                    let lowest = bounds.top() + bounds.size.height * COMMENT_LINE_LIMIT;
+                    let in_view = in_view
+                        && (step != Check::Comment
+                            || bar.is_some_and(|bar| bar.bottom() <= lowest));
                     let pane = pane.clone();
                     window.defer(cx, move |_, cx| {
                         pane.update(cx, |pane, cx| {
@@ -2469,9 +3134,191 @@ impl Render for ReviewPane {
             .on_action(
                 cx.listener(|pane, _: &CancelComment, window, cx| pane.cancel_comment(window, cx)),
             )
+            .on_action(cx.listener(|pane, _: &CommentNow, window, cx| pane.comment_now(window, cx)))
             .child(toolbar)
             .child(body)
             .test_support()
+            .into_any_element()
+    }
+}
+
+impl ReviewPane {
+    fn overview_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = *cx.global::<Palette>();
+        let rows = list(
+            self.overview.clone(),
+            cx.processor(|pane, ix, _, cx| pane.overview_row(ix, cx)),
+        )
+        .size_full();
+
+        div()
+            .id("review-pane")
+            // only one of this and the diff is drawn, so they share the focus
+            .key_context("Diff")
+            .track_focus(&self.diff.read(cx).focus_handle(cx))
+            // the kit's scroll actions are private; unhandled, their keys arrive here
+            .on_key_down(cx.listener(Self::scroll_overview))
+            .on_action(cx.listener(|pane, _: &AddComment, window, cx| pane.add_comment(window, cx)))
+            .on_action(
+                cx.listener(|pane, _: &CancelComment, window, cx| pane.cancel_comment(window, cx)),
+            )
+            .on_action(cx.listener(|pane, _: &CommentNow, window, cx| pane.comment_now(window, cx)))
+            .relative()
+            .size_full()
+            .bg(palette.editor)
+            .text_base()
+            .text_color(palette.text)
+            .line_height(relative(OVERVIEW_LINE_HEIGHT))
+            .child(rows)
+            .vertical_scrollbar(&self.overview)
+            .test_support()
+            .into_any_element()
+    }
+
+    fn scroll_overview(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let typing = self
+            .composer
+            .as_ref()
+            .is_some_and(|composer| composer.text.read(cx).focus_handle(cx).is_focused(window));
+        if event.keystroke.modifiers.modified() || typing {
+            return;
+        }
+        let line = window.rem_size() * OVERVIEW_LINE_SCROLL;
+        let page = self.overview.viewport_bounds().size.height * OVERVIEW_PAGE_SCROLL;
+        match event.keystroke.key.as_str() {
+            "up" => self.overview.scroll_by(-line),
+            "down" => self.overview.scroll_by(line),
+            "pageup" => self.overview.scroll_by(-page),
+            "pagedown" => self.overview.scroll_by(page),
+            "home" => self.overview.scroll_to(ListOffset::default()),
+            "end" => self.overview.scroll_to_end(),
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn overview_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let (Some(review), Some(item)) = (&self.review, self.overview_items.get(ix)) else {
+            return div().into_any_element();
+        };
+        let palette = *cx.global::<Palette>();
+
+        let blocks = self.blocks();
+
+        let (top, content) = match item {
+            OverviewItem::Head => (
+                OVERVIEW_TOP,
+                review.mr.as_deref().map(|mr| overview_head(mr, cx)),
+            ),
+            OverviewItem::Failed(error) => {
+                let review_id = review.review_id;
+                let retry = outline_button("retry-threads", "Retry", cx).on_click(cx.listener(
+                    move |pane, _, window, cx| {
+                        // the button goes away with the failure, and the focus with it
+                        pane.diff.read(cx).focus_handle(cx).focus(window, cx);
+                        cx.emit(UiMsg::LoadThreads(review_id));
+                    },
+                ));
+                let failed = failed_state("Couldn't load the comments", display_text(error), cx)
+                    .h_auto()
+                    .max_w(px(CONTENT_MAX_WIDTH))
+                    .child(retry);
+                (OVERVIEW_GAP, Some(failed.into_any_element()))
+            }
+            &OverviewItem::Heading(text) => {
+                let heading = div()
+                    .text_size(px(HEADING_SIZE))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(text)
+                    .test_text(text);
+                (HEADING_GAP, Some(heading.into_any_element()))
+            }
+            OverviewItem::Thread(thread_id) => {
+                let thread = self
+                    .threads
+                    .iter()
+                    .find(|item| item.thread.thread_id == *thread_id);
+                let block = thread.map(|item| {
+                    let at = match &item.thread.spot {
+                        Spot::General => None,
+                        Spot::Diff(anchor) | Spot::Outdated(anchor) => {
+                            Some(display_text(&location(anchor)))
+                        }
+                    };
+                    let look = blocks.look(item, at);
+                    let pane = cx.entity().downgrade();
+                    overview_block(thread_block(item, &look, pane, cx), palette)
+                });
+                (OVERVIEW_GAP, block)
+            }
+            &OverviewItem::Draft(draft_id) => {
+                let pane = cx.entity().downgrade();
+                let editing = blocks
+                    .editing
+                    .as_ref()
+                    .filter(|editing| editing.draft_id == Some(draft_id));
+                let block = match editing {
+                    Some(editing) => {
+                        let scroll_in = editing.scroll_in.clone();
+                        let composer =
+                            composer_block(&editing.text, scroll_in, blocks.buttons(), pane, cx);
+                        Some(overview_block(composer, palette))
+                    }
+                    None => self.placed(draft_id).map(|placed| {
+                        let posting = blocks.posting(&placed.draft);
+                        overview_block(draft_block(placed, posting, pane, cx), palette)
+                    }),
+                };
+                (OVERVIEW_GAP, block)
+            }
+            OverviewItem::Field => {
+                let editing = blocks.editing.as_ref().filter(|editing| {
+                    editing.anchor == Anchor::General && editing.draft_id.is_none()
+                });
+                let field = match editing {
+                    Some(editing) => {
+                        let scroll_in = editing.scroll_in.clone();
+                        let pane = cx.entity().downgrade();
+                        let composer =
+                            composer_block(&editing.text, scroll_in, blocks.buttons(), pane, cx);
+                        if editing.field {
+                            overview_field(composer)
+                        } else {
+                            overview_block(composer, palette)
+                        }
+                    }
+                    None => overview_field(
+                        field_button(
+                            "comment-field",
+                            "Comment",
+                            "Comment on the merge request",
+                            cx,
+                        )
+                        .on_click(cx.listener(|pane, _, window, cx| pane.comment_on_mr(window, cx)))
+                        .test_support()
+                        .into_any_element(),
+                    ),
+                };
+                (OVERVIEW_GAP, Some(field))
+            }
+        };
+
+        div()
+            .w_full()
+            .pt(px(top))
+            .pl(px(OVERVIEW_LEFT))
+            .pr(px(OVERVIEW_RIGHT))
+            .when(ix + 1 == self.overview_items.len(), |row| {
+                row.pb(px(OVERVIEW_BOTTOM))
+            })
+            .children(content)
+            .into_any_element()
     }
 }
 
@@ -2479,8 +3326,62 @@ fn annotation(id: impl Into<ElementId>, place: &Place) -> Option<DiffAnnotation>
     match place {
         Place::Line(position) => Some(DiffAnnotation::line(id, position.clone())),
         Place::File(path) => Some(DiffAnnotation::file(id, path.clone())),
-        Place::Gone => None,
+        // drawn inside their thread, or on the Overview
+        Place::Gone | Place::Thread(_) | Place::Overview => None,
     }
+}
+
+fn thread_key(item: &PlacedThread) -> (&'static str, u64) {
+    ("thread", item.thread.notes[0].note_id)
+}
+
+fn is_field(anchor: &Anchor) -> bool {
+    matches!(anchor, Anchor::Reply { .. } | Anchor::General)
+}
+
+fn blank(anchor: Anchor) -> Draft {
+    Draft {
+        draft_id: DraftId::default(),
+        anchor,
+        quote: Arc::from(""),
+        body: Arc::from(""),
+        sent: None,
+    }
+}
+
+fn overview_block(content: AnyElement, palette: Palette) -> AnyElement {
+    div()
+        .max_w(px(CONTENT_MAX_WIDTH))
+        // the block pulls itself out of the padding the diff gives an annotation
+        .p(rems(KIT_PADDING))
+        .border_t_1()
+        .border_b_1()
+        .border_color(palette.line)
+        .child(content)
+        .into_any_element()
+}
+
+fn overview_field(field: AnyElement) -> AnyElement {
+    div()
+        .max_w(px(CONTENT_MAX_WIDTH))
+        .child(field)
+        .into_any_element()
+}
+
+// `reset` would scroll to the top whenever a comment arrives
+fn splice_items(list: &ListState, old: &[OverviewItem], new: &[OverviewItem]) {
+    let front = old
+        .iter()
+        .zip(new)
+        .take_while(|(old, new)| old == new)
+        .count();
+    let back = old[front..]
+        .iter()
+        .rev()
+        .zip(new[front..].iter().rev())
+        .take_while(|(old, new)| old == new)
+        .count();
+    list.splice(front..old.len() - back, new.len() - front - back);
 }
 
 fn line_range(position: &DiffLinePosition) -> DiffLineRange {
@@ -2492,7 +3393,12 @@ fn line_range(position: &DiffLinePosition) -> DiffLineRange {
     )
 }
 
-fn menu_row(label: &'static str, keys: Option<SharedString>, disabled: bool, cx: &App) -> Div {
+pub(crate) fn menu_row(
+    label: &'static str,
+    keys: Option<SharedString>,
+    disabled: bool,
+    cx: &App,
+) -> Div {
     let row = if disabled {
         disabled_option_row(label, keys, cx)
     } else {

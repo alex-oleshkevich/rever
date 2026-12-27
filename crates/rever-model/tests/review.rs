@@ -192,6 +192,8 @@ fn ready_project_opens_default_target() {
             staging: Arc::default(),
             part: Part::All,
             diff_refs: None,
+            mr: None,
+            threads: Default::default(),
             load_id: JobId(3),
             message: SavedMessage::default(),
         }

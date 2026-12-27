@@ -350,6 +350,7 @@ async fn an_mr_opens_over_http() {
         review.diff_refs,
         Some(DiffRefs {
             base_sha: origin.base.as_str().into(),
+            start_sha: origin.start.as_str().into(),
             head_sha: origin.head.as_str().into(),
         })
     );
@@ -621,18 +622,23 @@ async fn answers_are_explained() {
 // WHEN !482 is opened
 // THEN the review fails with "HOST doesn't answer like GitLab"
 // AND no fetch is in the log
+// Added 2026-12-24 (E15, step 1): start_sha is named the same two ways, with the same result
 #[tokio::test]
 async fn a_hostile_sha_never_reaches_git() {
     let (_dir, origin) = fixture();
     let hex = format!("{}\n", "a".repeat(40));
-    for (base, head) in [
-        ("--upload-pack=touch x".to_string(), origin.head.clone()),
-        (hex.clone(), origin.head.clone()),
-        (origin.base.clone(), "--upload-pack=touch x".to_string()),
-        (origin.base.clone(), hex.clone()),
+    let option = "--upload-pack=touch x".to_string();
+    let (good_base, good_head) = (&origin.base, &origin.head);
+    for (base, start, head) in [
+        (&option, good_base, good_head),
+        (&hex, good_base, good_head),
+        (good_base, &option, good_head),
+        (good_base, &hex, good_head),
+        (good_base, good_base, &option),
+        (good_base, good_base, &hex),
     ] {
         let answer = origin.answer("glpat-e14-secret");
-        let start = origin.base.clone();
+        let (base, start, head) = (base.clone(), start.clone(), head.clone());
         let server = FakeGitLab::start(move |request| match request.path.as_str() {
             "/api/v4/projects/acme%2Fapi/merge_requests/482" => {
                 opened(json!({"base_sha": base, "start_sha": start, "head_sha": head}))

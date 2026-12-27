@@ -8,16 +8,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rever_model::{Effect, GitJob, GitOutput, JobId, Msg, State, Target, UiMsg, update};
+use rever_model::{
+    Effect, GitJob, GitOutput, JobId, Msg, Outcome, PostReply, State, Target, UiMsg, update,
+};
 use tokio::{
     select,
-    sync::{mpsc, oneshot, watch},
+    sync::{Mutex, mpsc, oneshot, watch},
     task::{AbortHandle, spawn_blocking},
     time::timeout,
 };
 use tracing::{debug, info, warn};
 
-use crate::{editor, forge, git::Git, keymap, mr, settings, store, tokens::Tokens};
+use crate::{editor, forge, git::Git, keymap, mr, post, settings, store, tokens::Tokens};
 
 const RESULTS_CAPACITY: usize = 64;
 const WRITE_START_SECS: u64 = 3;
@@ -75,6 +77,7 @@ async fn effects_task(
 ) {
     let mut jobs: HashMap<JobId, AbortHandle> = HashMap::new();
     let mut writes = Vec::new();
+    let posting = Arc::new(Mutex::new(()));
     while let Some(effect) = effects.recv().await {
         let msg = match effect {
             Effect::Git(job_id, job) => {
@@ -110,6 +113,38 @@ async fn effects_task(
                     results.send(Msg::Written(job_id, result)).await.ok();
                 });
                 writes.push(start);
+                None
+            }
+            // like a write: neither a cancel nor quitting stops it
+            Effect::Post(job_id, call, drafts) => {
+                let dir = paths.reviews_dir.clone();
+                let repo = call.repo.clone();
+                let history = call.history.clone();
+                let saved =
+                    spawn_blocking(move || store::save_drafts(&dir, &repo, &history, &drafts))
+                        .await
+                        .unwrap_or_else(|error| Err(error.to_string()));
+                if let Err(text) = saved {
+                    let reply = PostReply {
+                        outcome: Outcome::Refused(text),
+                        threads: None,
+                    };
+                    results.send(Msg::Posted(job_id, reply)).await.ok();
+                    continue;
+                }
+
+                let (answered, answer) = oneshot::channel();
+                let git = git.clone();
+                let tokens = paths.tokens.clone();
+                let results = results.clone();
+                let posting = posting.clone();
+                tokio::spawn(async move {
+                    // one at a time, its read included: an older list must never arrive last
+                    let _turn = posting.lock().await;
+                    let reply = post::run(call, git, tokens, answered).await;
+                    results.send(Msg::Posted(job_id, reply)).await.ok();
+                });
+                writes.push(answer);
                 None
             }
             Effect::SaveMessage(repo, message) => {
@@ -231,6 +266,15 @@ async fn effects_task(
                 })
                 .await
             }
+            Effect::ForgetDraft(repo, target, draft) => {
+                let dir = paths.reviews_dir.clone();
+                blocking(move || {
+                    store::forget_draft(&dir, &repo, &target, &draft)
+                        .err()
+                        .map(Msg::ActionFailed)
+                })
+                .await
+            }
             Effect::WriteExport(path, text) => {
                 blocking(move || {
                     fs::write(&path, text.as_bytes())
@@ -279,7 +323,7 @@ async fn effects_task(
         handle.abort();
     }
 
-    // a sender is used once git runs, and dropped when a write ends without that
+    // a git write sends once git runs; a post drops its sender once GitLab has answered
     timeout(Duration::from_secs(WRITE_START_SECS), async {
         for start in writes {
             start.await.ok();

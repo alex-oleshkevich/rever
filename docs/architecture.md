@@ -81,18 +81,19 @@ pub enum Msg {
 
 pub enum UiMsg {
     OpenProject(Source), OpenReview(ProjectId, Target), OpenMr(ProjectId, String), ListMrs(ProjectId), CloseReview(ReviewId), Refresh(ReviewId),
-    SaveDraft(ReviewId, DraftInput), DeleteDraft(ReviewId, DraftId), PostNow(ReviewId, DraftInput), DismissPost(ReviewId, PostId),
-    Reply(ReviewId, ThreadId, String, Publish), Resolve(ReviewId, ThreadId, bool),
+    SaveDraft(ReviewId, DraftInput), DeleteDraft(ReviewId, DraftId), PostNow(ReviewId, DraftInput), DismissPost(JobId),   // a reply is a PostNow with the anchor Reply
+    Resolve(ReviewId, Arc<str>, bool), DeleteNote(ReviewId, Arc<str>, u64),   // an edit is a PostNow with the anchor Edit
     MarkViewed(ReviewId, Arc<str>, bool), Submit(ReviewId, Verdict, String), Export(PathBuf, Arc<str>),
     ComparePushes(ReviewId, PushIx, PushIx), ExpandFile(ReviewId, Arc<str>),
     StartChat(ReviewId, AgentId), Prompt(ChatId, String, PromptContext), CancelPrompt(ChatId), RefreshAgentOptions(AgentId),
     ConnectAccount(AccountInput), TestAccount(String), RemoveAccount(String),
-    SetSetting(Scope, SettingKey, Value), ReloadSettings, DismissNotice(NoticeId), ClearCache,
+    SetSetting(Scope, SettingKey, Value), ReloadSettings, DismissNotice(NoticeId), ClearCache, LoadThreads(ReviewId),
     OpenTerminal(ProjectId), TerminalInput(TerminalId, Bytes), ResizeTerminal(TerminalId, Size), CloseTerminal(TerminalId),
 }
 
 pub enum Effect {
     Git(JobId, GitJob), Forge(JobId, ForgeCall), Store(JobId, StoreOp),
+    Post(JobId, PostCall, Arc<[Draft]>),               // saves the drafts first; one post at a time, never cancelled
     Account(AccountCall), SaveAccount(Account), RemoveAccount(String),
     Agent(ChatId, AgentCall), McpReply(McpReqId, McpReply), Terminal(TerminalId, TerminalCall), Cancel(JobId),
 }
@@ -106,36 +107,36 @@ pub struct State {
     pub mr_lists: Arc<BTreeMap<ProjectId, MrList>>,    // the open MRs per project, loaded when the target picker opens
     pub chats: Arc<BTreeMap<ChatId, Arc<Chat>>>,       // one per (review, agent)
     pub agent_options: Arc<BTreeMap<AgentId, Arc<AgentOptions>>>, // cached, or the agent's start error
+    pub posts: Arc<BTreeMap<JobId, Post>>,             // what is on its way to the forge, or was refused; its text is a draft
     pub terminals: Arc<[Terminal]>,                    // terminal_id, project_id, title, running or exited(code), grid handle
     pub notices: Arc<[Notice]>,                        // status-bar messages with ids, cleared by Tick or DismissNotice
     pub layout: Layout,                                // panels' open and size, window bounds; zen is not saved
 }
 
 pub struct Review {
-    pub source: Source, pub target: Target, pub mr_state: Option<MrState>, // open, draft, merged, closed
-    pub heads: Arc<[Push]>, pub diff_refs: Option<DiffRefs>, // an MR's base_sha and head_sha, none before the forge answered; start_sha comes with E15
-    pub overview: Option<Arc<Overview>>,               // description, general threads, outdated threads
+    pub source: Source, pub target: Target, pub mr: Option<Arc<MrInfo>>, // title, state (open, draft, merged, closed), author, description ready to draw, the project's address
+    pub heads: Arc<[Push]>, pub diff_refs: Option<DiffRefs>, // an MR's base_sha, start_sha and head_sha, none before the forge answered
     pub files: Arc<[Arc<FileDiff>]>,
-    pub threads: Arc<[Arc<Thread>]>, pub drafts: Arc<[Draft]>, pub viewed: Arc<BTreeMap<Arc<str>, Arc<str>>>,  // path to blob sha
+    pub threads: Threads,                              // their own `Load`, and what the last list found: none before one arrived
+    pub drafts: Arc<[Draft]>, pub viewed: Arc<BTreeMap<Arc<str>, Arc<str>>>,  // path to blob sha
     pub load: Load,                                    // loading, ready, failed(error), stale(new head)
     pub submit: SubmitState,                           // idle, sending, failed(error); disabled while offline
     pub pending_review_id: Option<String>,             // GitHub pending review being filled, for resume
     pub staging: Arc<Staging>, pub part: Part,         // uncommitted changes: what `git status` lists as staged and unstaged; the group on screen
     pub load_id: JobId, pub message: SavedMessage,     // the load the screen shows, sent back with every write; the commit message
-    pub posting: Arc<[PendingPost]>,                   // comment-now and reply-now in flight, text kept on failure
     pub caps: Capabilities,
 }
 
 pub enum Source { Local { path }, Ssh { host, path }, Forge { account_id, repo } }
 pub enum Target { WorkingTree, Branch { base, head }, Mr { project, number }, Commit { sha }, Range { from, to } }
 pub struct FileDiff { old_path: Arc<str>, new_path: Arc<str>, status, old_mode: u32, new_mode: u32, kind /* text|binary|symlink|submodule|lfs */, added: u32, removed: u32, patch: Arc<str>, generated: bool, full_context: bool }
-pub enum Anchor { Line { path, start: LineRef, end: LineRef }, File { path }, Reply { thread_id }, General }   // LineRef { side, line }: a range can start on the old side; Reply and General come with E16
-pub struct Draft { draft_id, anchor: Anchor, quote: Arc<str>, body: Arc<str> }   // quote: the patch lines as they were; E16 and E17 add anchor_head_sha, remote_id and outdated
+pub enum Anchor { Line { path, start: LineRef, end: LineRef }, File { path }, Reply { thread_id }, Edit { thread_id, note_id }, General }   // LineRef { side, line }: a range can start on the old side
+pub struct Draft { draft_id, anchor: Anchor, quote: Arc<str>, body: Arc<str>, sent: Option<u64> }   // quote: the patch lines as they were; sent: the newest note when it was posted, so a list can tell that it arrived; E16 and E17 add anchor_head_sha, remote_id and outdated
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<Effect>;
 ```
 
-- **Every user-visible async state is a field.** `Load`, `SubmitState` and `posting` exist so the UI must draw loading, in-flight and failed states. A failed post keeps its text in `PendingPost`; the UI puts it back in the composer and sends `DismissPost`.
+- **Every user-visible async state is a field.** `Load`, `SubmitState` and `posts` exist so the UI must draw loading, in-flight and failed states. A text on its way is a saved draft, and `State.posts` says that it is on its way or failed; on a failure the UI puts it back in the composer and sends `DismissPost`.
 - **Structural sharing.** `Arc` everywhere and `Arc<BTreeMap>` for the few reviews and chats, so publishing a new `Arc<State>` after a message copies a few pointers. Files that didn't change keep their `Arc<FileDiff>`, and the UI compares pointers to see what changed.
 - **Jobs are cancellable.** Each review owns its `JobId`s. `CloseReview`, or opening another target, emits `Effect::Cancel` for every job still running, and late results for unknown jobs are dropped in `update`. **A write (stage, unstage, commit, push) is never cancelled:** it isn't among those jobs, and rever quitting doesn't stop it. Each write names the load the user saw; the core compares branch, head and staged files with it before it writes, and the review reloads after every write, also a refused one.
 - **Time is a message.** `update` never reads a clock; `Tick` carries one. That keeps `update` deterministic in tests.
@@ -194,7 +195,7 @@ The three columns sit in `h_resizable`, and every panel collapses (D7). `DockAre
 | Plain file view | `input` in read-only mode with the code font | Explorer's unchanged files |
 | Sidebar | `tree`, `list`, `tab` | Explorer, Changes and History (pushes, commits) |
 | Pickers, palette | `searchable_list`, `command` | MR, branch, file, thread and shortcut sources |
-| Markdown | `TextView` with `markdown_raw_html(false)`, `on_link_click` and `image_source` | showing the full URL before a link opens; refusing remote images |
+| Markdown | `TextView` with `markdown_extensions(MarkdownExtensions::default().raw_html(false))`, `link`, `on_link_click` and `image_source` | the text, prepared in the core: control characters out, images as a line with their URL, too long or too deeply nested text cut or as code; showing the full URL before a link opens; refusing remote images |
 | Assistant | `MessageScroller` (virtualized transcript that follows the tail, with a jump-to-latest button), `Message` and `MessageGroup`, `TextViewState::push_str` for streamed markdown (stream fade set to zero, no decorative motion), `input` for the composer, `popover` for the agent, model and effort pickers in the composer bar | context chips, tool-call rows, "Draft comment", Stop |
 | Settings window | `base::Tabs`, `select`, `checkbox`, `NumberInput`, `input` | the bar, page list, rows, override reset; later the Accounts, Remotes and Agents pages |
 | Chrome | `title_bar`, `status_bar`, `popover`, `menu`, `kbd`, `tooltip` | the Submit popover with its draft list |
@@ -281,6 +282,7 @@ flowchart TD
 | Storage | JSON files through `serde_json`, replaced atomically with `tempfile` | — | — | `rusqlite`: a database for per-review documents nobody queries across (PLAN D28) |
 | Git | the system `git` CLI (≥ 2.40 here, ≥ 2.30 on remotes); paths as lossy UTF-8, so a non-UTF-8 name shows U+FFFD (bead rever-6eo) | — | — | `gix`: can't serve the ssh path (D5); `gix-attributes`: replaced by `check-attr --source` |
 | Highlighting | `tree-sitter`, one crate per curated grammar (docs/research/crates.md lists the 23) | 0.27.2, from `vendor/` (A14) | MIT | `tree-sitter-language-pack`: mixed grammar licenses behind one label; `tree-sitter-highlight`: a query cannot be stopped |
+| Markdown depth and images | `markdown`, the parser the kit draws with, used in the core to measure nesting and to find images | 1.0.0 | MIT | a scanner of our own: 4 KB of `*` count as depth 1 for it and nest 1,003 deep in the kit |
 | Word diff | gpui-component's inline diff; `similar` for draft re-anchoring | similar 2.7 | Apache-2.0 | `similar` 3.2: a second copy next to gpui-component's 2.7 |
 | Agents | `agent-client-protocol` (v1, no `process` feature), `rmcp` (`server`, `transport-async-rw`) | 5.6.1, ≥ 3.12.1 | Apache-2.0 | — |
 | Terminal | `alacritty_terminal`, with its `tty` module for PTY and ConPTY | 0.26.0 | Apache-2.0 | `portable-pty` plus `vte`: two crates and our own grid, scrollback and selection; `wezterm-term`: not published on crates.io |

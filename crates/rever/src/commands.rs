@@ -7,17 +7,18 @@ use gpui_kit::{
     Action, App, Entity, InteractiveElement as _, SharedString, StatefulInteractiveElement as _,
     Window,
 };
-use rever_core::Anchor;
+use rever_core::{Anchor, DraftId, Spot};
 use rever_ui::{command_row, file_row, key_text, palette, palette_footer, shortcut_row};
 
-use crate::drafts::{PlacedDraft, location};
+use crate::drafts::{PlacedDraft, PlacedThread, location};
 use crate::review_pane::{
-    AddComment, CancelComment, Comment, NextChange, NextFile, NextLine, NextThread, OpenInEditor,
-    PreviousChange, PreviousFile, PreviousLine, PreviousThread, StageHunk, StageHunkAndPrevious,
-    SuggestChange,
+    AddComment, CancelComment, Comment, CommentNow, NextChange, NextFile, NextLine, NextThread,
+    OpenInEditor, PreviousChange, PreviousFile, PreviousLine, PreviousThread, StageHunk,
+    StageHunkAndPrevious, SuggestChange,
 };
 use crate::settings::OpenSettings;
 use crate::targets::{display_text, text_tooltip};
+use crate::thread_view::first_line;
 use crate::workspace::{
     Commit, ExportReview, FocusSidebar, GoToFile, GoToThread, MarkViewedAndNext,
     OpenCommandPalette, OpenFolder, ShowKeyboardShortcuts, StageFile, SwitchProject, SwitchReview,
@@ -50,6 +51,48 @@ pub fn short_location(anchor: &Anchor) -> SharedString {
     display_text(location.rsplit('/').next().unwrap_or_default())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThreadGoal {
+    Thread(Arc<str>),
+    Draft(DraftId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadRow {
+    pub label: SharedString,
+    pub location: SharedString,
+    pub goal: ThreadGoal,
+}
+
+pub fn thread_rows(threads: &[PlacedThread], drafts: &[PlacedDraft]) -> Vec<ThreadRow> {
+    let open_rows = threads
+        .iter()
+        .filter(|placed| placed.thread.is_open())
+        .map(|placed| {
+            let thread = &placed.thread;
+            let label = thread
+                .notes
+                .first()
+                .map(|note| first_line(&note.shown))
+                .unwrap_or_default();
+            let location = match &thread.spot {
+                Spot::General => SharedString::from("Overview"),
+                Spot::Diff(anchor) | Spot::Outdated(anchor) => short_location(anchor),
+            };
+            ThreadRow {
+                label,
+                location,
+                goal: ThreadGoal::Thread(thread.thread_id.clone()),
+            }
+        });
+    let draft_rows = drafts.iter().map(|placed| ThreadRow {
+        label: first_line(&placed.draft.body),
+        location: short_location(&placed.draft.anchor),
+        goal: ThreadGoal::Draft(placed.draft.draft_id),
+    });
+    open_rows.chain(draft_rows).collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn view(
     overlay: &Overlay,
@@ -57,7 +100,9 @@ pub fn view(
     whitespace: Option<bool>,
     viewed: Option<bool>,
     files: &[Arc<str>],
-    drafts: &[PlacedDraft],
+    threads: &[ThreadRow],
+    mr: bool,
+    edit: bool,
     change_rows: Vec<(&'static str, Box<dyn Action>)>,
     window: &Window,
     cx: &App,
@@ -95,7 +140,7 @@ pub fn view(
             let switch_review =
                 whitespace.map(|_| command_item("Switch review", Box::new(SwitchReview)));
             let go_to_thread =
-                (!drafts.is_empty()).then(|| command_item("Go to thread…", Box::new(GoToThread)));
+                (!threads.is_empty()).then(|| command_item("Go to thread…", Box::new(GoToThread)));
             let export_review =
                 whitespace.map(|_| command_item("Export review", Box::new(ExportReview)));
 
@@ -155,12 +200,12 @@ pub fn view(
         Overlay::Threads(_) => {
             let command = command
                 .placeholder("Search threads")
-                .items(drafts.iter().map(|placed| {
-                    let body = display_text(placed.draft.body.lines().next().unwrap_or_default());
-                    let location = short_location(&placed.draft.anchor);
-                    CommandItem::new().label(body.clone()).child(move |_, cx| {
-                        command_row(body.clone(), Some(location.clone()), cx)
-                            .test_text(body.clone())
+                .items(threads.iter().map(|row| {
+                    let label = row.label.clone();
+                    let location = row.location.clone();
+                    CommandItem::new().label(label.clone()).child(move |_, cx| {
+                        command_row(label.clone(), Some(location.clone()), cx)
+                            .test_text(label.clone())
                     })
                 }));
             palette_footer(command, "Open")
@@ -215,10 +260,19 @@ pub fn view(
                 ("Write commit message", Box::new(WriteCommit)),
                 ("Commit", Box::new(Commit)),
             ];
-            let comment_box: [(&'static str, Box<dyn Action>); 2] = [
-                ("Comment", Box::new(AddComment)),
-                ("Cancel", Box::new(CancelComment)),
-            ];
+            let add_label = if edit {
+                "Save"
+            } else if mr {
+                "Add to review"
+            } else {
+                "Comment"
+            };
+            let mut comment_box: Vec<(&'static str, Box<dyn Action>)> =
+                vec![(add_label, Box::new(AddComment))];
+            if mr && !edit {
+                comment_box.push(("Comment now", Box::new(CommentNow)));
+            }
+            comment_box.push(("Cancel", Box::new(CancelComment)));
             let command = [
                 ("Navigate", navigate_items),
                 ("Review", shortcut_items(review, cx)),

@@ -5,11 +5,13 @@ use crate::review::{
     JobId, Load, ProjectId, Remote, Repo, Target, active_settings, load_job, open_review,
     ready_repo, repo_path, review_mut, take_id,
 };
+use crate::thread::{MrInfo, ThreadList, load_threads};
 use crate::{Account, Effect, NoticeSource, State, retain_notices, show_notice};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiffRefs {
     pub base_sha: Arc<str>,
+    pub start_sha: Arc<str>,
     pub head_sha: Arc<str>,
 }
 
@@ -53,12 +55,18 @@ pub enum ForgeCall {
     ListMrs {
         from: ForgeProject,
     },
+    Threads {
+        from: ForgeProject,
+        number: u64,
+        diff_refs: DiffRefs,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ForgeReply {
-    Refs(DiffRefs),
+    Opened(DiffRefs, MrInfo),
     Mrs(MrGroups),
+    Threads(ThreadList),
 }
 
 enum RemoteUrl<'a> {
@@ -248,18 +256,25 @@ fn mr_project(repo: &Repo, accounts: &[Account], typed: Option<&str>) -> Result<
     }
 }
 
+pub(crate) fn account_project(
+    repo: &Repo,
+    accounts: &[Account],
+    project: &str,
+) -> Option<ForgeProject> {
+    forge_projects(repo, accounts)
+        .into_iter()
+        .find(|from| from.web_address().eq_ignore_ascii_case(project))
+}
+
 pub(crate) fn open_call(
     repo: &Repo,
     accounts: &[Account],
     project: &str,
     number: u64,
 ) -> Option<ForgeCall> {
-    let from = forge_projects(repo, accounts)
-        .into_iter()
-        .find(|from| from.web_address().eq_ignore_ascii_case(project))?;
     Some(ForgeCall::OpenMr {
         repo: repo.path.clone(),
-        from,
+        from: account_project(repo, accounts, project)?,
         number,
     })
 }
@@ -339,10 +354,26 @@ pub(crate) fn forge_done(
                 list.load = Load::Ready;
                 list.groups = Some(Arc::new(groups));
             }
-            Ok(ForgeReply::Refs(_)) => {}
+            Ok(ForgeReply::Opened(..) | ForgeReply::Threads(_)) => {}
             Err(text) => {
                 list.load = Load::Failed(text.into());
             }
+        }
+        return Vec::new();
+    }
+
+    if let Some(review) = Arc::make_mut(&mut state.reviews)
+        .values_mut()
+        .find(|review| review.threads.load == Load::Loading { job_id })
+    {
+        let threads = &mut Arc::make_mut(review).threads;
+        match result {
+            Ok(ForgeReply::Threads(found)) => {
+                threads.load = Load::Ready;
+                threads.found = Some(found);
+            }
+            Ok(ForgeReply::Opened(..) | ForgeReply::Mrs(_)) => {}
+            Err(text) => threads.load = Load::Failed(text.into()),
         }
         return Vec::new();
     }
@@ -365,14 +396,17 @@ pub(crate) fn forge_done(
     };
 
     match result {
-        Ok(ForgeReply::Refs(diff_refs)) => {
+        Ok(ForgeReply::Opened(diff_refs, mr)) => {
             review.diff_refs = Some(diff_refs);
-            match load_job(review, repo, hide_whitespace, collapse_generated) {
+            review.mr = Some(Arc::new(mr));
+            let mut effects = match load_job(review, repo, hide_whitespace, collapse_generated) {
                 Some(job) => vec![Effect::Git(job_id, job)],
                 None => Vec::new(),
-            }
+            };
+            effects.extend(load_threads(state, review_id));
+            effects
         }
-        Ok(ForgeReply::Mrs(_)) => Vec::new(),
+        Ok(ForgeReply::Mrs(_) | ForgeReply::Threads(_)) => Vec::new(),
         Err(text) => {
             review.load = Load::Failed(text.into());
             Vec::new()

@@ -100,7 +100,7 @@ Fetch limits on GitLab.com count Git over HTTPS as requests (100 a minute, its o
 
 ## 4. Discussions
 
-`GET .../discussions` (`doc/api/discussions.md`), paginated 20 by default, max 100. It returns general comments, diff threads and system notes. `GET .../discussions/:discussion_id` for one.
+`GET .../discussions` (`doc/api/discussions.md`), paginated 20 by default, max 100. It returns general comments, diff threads and system notes. It needs a token even on a public project (401 without one). GitLab pages first and hides unreadable notes afterwards, so a page can be short or empty while more follow: go by the header `x-next-page` [src, `lib/api/discussions.rb`]. `GET .../discussions/:discussion_id` for one.
 
 ```json
 [{"id":"87805b7c…","individual_note":false,"notes":[{"id":1128,"type":"DiffNote","body":"diff comment",
@@ -124,7 +124,7 @@ Fetch limits on GitLab.com count Git over HTTPS as requests (100 a minute, its o
 | `suggestions[]` | `from_line`, `to_line`, `appliable`, `applied`, `from_content`, `to_content` |
 | `author.state` | `active`, `blocked`, `deactivated`. A deleted user's notes move to the Ghost User (`@ghost1` on GitLab.com) [doc] |
 
-**Outdated threads.** REST has no flag and no `original_position`. On each push GitLab moves `position` to the new SHAs when the line survives; when it changed, the old `position` stays and a system note "changed this line in version N" is added [src, `app/services/discussions/update_diff_position_service.rb`]. So: outdated when `position.head_sha != diff_refs.head_sha`. Moving runs in the background, so right after a push a current thread can look outdated [try]. Projects can auto-resolve outdated threads [doc].
+**Outdated threads.** REST has no flag and no `original_position`. On each push GitLab moves `position` to the new SHAs when the line survives; when it changed, the old `position` stays and a system note "changed this line in version N" is added [src, `app/services/discussions/update_diff_position_service.rb`]. So: outdated when any of the position's three SHAs differs from the MR's `diff_refs` [src, `active?` in `app/models/concerns/diff_positionable_note.rb`]. Moving runs in the background, so right after a push a current thread can look outdated [try]. Projects can auto-resolve outdated threads [doc].
 
 **Suggestion syntax:** a fenced block ` ```suggestion:-N+M ` with offsets from the commented line, up to 200 lines; `-0+0` for one line [doc, `doc/user/project/merge_requests/reviews/suggestions.md`].
 
@@ -149,7 +149,7 @@ Always required in `position`: `base_sha`, `start_sha`, `head_sha` (from the lat
 
 The pair must match a diff line exactly [src].
 
-**Multi-line:** `position[line_range][start]` and `[end]`, each `line_code`, `type` (`new` added, `old` removed, omit for unchanged), `old_line`, `new_line`. The documentation knows no `expanded` value. All are formally optional. Send the end line also as `position[old_line]`/`[new_line]` (GitLab's UI does; not documented) [try].
+**Multi-line:** `position[line_range][start]` and `[end]`, each `line_code`, `type` (`new` added, `old` removed, omit for unchanged), `old_line`, `new_line`. rever leaves out `line_code`: GitLab derives it. The documentation knows no `expanded` value. All are formally optional. Send the end line also as `position[old_line]`/`[new_line]` (GitLab's UI does; not documented) [try].
 
 **`line_code` = `<sha1 hex of new_path, else old_path>_<old>_<new>`.** `old` and `new` are the running counters of the unified diff, both always present: on an added line `old` is the number the next old line would have; on a removed line `new` likewise [src]. The doc says only "line number before/after the change".
 
@@ -161,7 +161,7 @@ The pair must match a diff line exactly [src].
 
 **Bad position:** `400`, shaped like `{"message":"400 Bad request - Note {:line_code=>[\"can't be blank\", \"must be a valid line code\"]}"}`, or `position ... must be a commit SHA that exists in the repository`, or `position is incomplete` [src, `app/models/diff_note.rb`, `lib/api/helpers/notes_helpers.rb`]. The exact text depends on the Ruby version: show it, don't match on it [try].
 
-**Quick actions:** GitLab runs and removes commands on their own line in bodies, then strips `\r` and trailing whitespace [doc, "Note body normalization"]. A body with only commands answers `202` with `commands_changes` and no note. rever must neutralize lines starting with `/` outside code blocks; which escape GitLab honors: [try].
+**Quick actions:** GitLab runs and removes commands on their own line in bodies, then strips `\r` and trailing whitespace [doc, "Note body normalization"]. A body with only commands answers `202` with `commands_changes` and no note. rever puts a `\` before a `/` that starts a line outside a code block: the extractor looks for `^/` and a command, and `\/` renders as `/` [src, `lib/gitlab/quick_actions/extractor.rb`; on a real GitLab: [try]].
 
 **Permissions for edit and resolve:** edit and delete own notes (or admin permission on the note). Resolve: Developer or higher, or the MR author [doc]. From 19.7, `PUT` on a note with `resolved` resolves the whole thread (flag, on for GitLab.com).
 

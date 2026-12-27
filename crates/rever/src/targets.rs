@@ -1,5 +1,4 @@
 use std::ffi::{OsStr, OsString};
-use std::ops::RangeInclusive;
 use std::path::{PathBuf, is_separator};
 use std::sync::Arc;
 
@@ -10,24 +9,18 @@ use gpui_kit::{
 use rever_core::{Load, Mr, MrList, Project, Review, Source, State, Target};
 use rever_ui::{PickerItem, PickerSection};
 
+pub use rever_core::display_lines;
+
 const SHORT_SHA: usize = 7;
 const TOOLTIP_MAX_WIDTH: f32 = 480.;
-const BIDI_EMBEDDINGS: RangeInclusive<char> = '\u{202A}'..='\u{202E}';
-const BIDI_ISOLATES: RangeInclusive<char> = '\u{2066}'..='\u{2069}';
 const USAGE_ERROR: u8 = 2;
 
 pub fn display_text(text: &str) -> SharedString {
-    text.chars()
-        .filter(|c| !c.is_control() && !BIDI_EMBEDDINGS.contains(c) && !BIDI_ISOLATES.contains(c))
+    display_lines(text)
+        .chars()
+        .filter(|c| !c.is_control())
         .collect::<String>()
         .into()
-}
-
-pub fn display_lines(text: &str) -> String {
-    text.chars()
-        .filter(|c| *c == '\n' || *c == '\t' || !c.is_control())
-        .filter(|c| !BIDI_EMBEDDINGS.contains(c) && !BIDI_ISOLATES.contains(c))
-        .collect()
 }
 
 pub fn text_tooltip(text: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView {
@@ -91,6 +84,15 @@ pub fn target_label(target: &Target) -> String {
         Target::Commit { sha } => short(sha),
         Target::Range { from, to } => format!("{}..{}", short(from), short(to)),
         Target::Mr { number, .. } => format!("!{number}"),
+    }
+}
+
+pub fn review_label(review: &Review) -> String {
+    match (&review.mr, title_target(review)) {
+        (Some(mr), Target::Mr { number, .. }) if !mr.title.is_empty() => {
+            display_text(&format!("!{number} {}", mr.title)).to_string()
+        }
+        _ => target_label(title_target(review)),
     }
 }
 

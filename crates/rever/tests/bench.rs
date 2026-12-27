@@ -11,6 +11,7 @@ use gpui_kit::{
     AppContext, Bounds, Context, Entity, IntoElement, Modifiers, ParentElement, PlatformInput,
     Point, Render, Role, ScrollDelta, ScrollEvent, ScrollSource, Styled, Subscription,
     TestAppContext, TouchPhase, Window, WindowBounds, WindowHandle, WindowOptions,
+    base::test_support::texts,
     component::button::Button,
     component::diff::{DiffMode, DiffSide},
     div, px, size,
@@ -18,14 +19,15 @@ use gpui_kit::{
 };
 use mimalloc::MiMalloc;
 use rever::{
-    drafts::{Place, place_drafts},
+    drafts::{Place, place_drafts, place_threads},
     review_pane::ReviewPane,
     spike::SpikeView,
     workspace::apply_settings,
 };
 use rever_core::{
-    Anchor, Draft, DraftId, FileDiff, FileKind, FileStatus, Highlights, JobId, LineRef, LineSide,
-    Listing, Load, ProjectId, Review, ReviewId, Settings, Stored, Target,
+    Anchor, DiffRefs, Draft, DraftId, FileDiff, FileKind, FileStatus, Highlights, JobId, LineRef,
+    LineSide, Listing, Load, MrInfo, MrState, Note, ProjectId, Review, ReviewId, Settings, Spot,
+    Stored, Target, Thread, ThreadList, Threads,
 };
 use rever_testkit::{FILE_COUNT, FixtureFile};
 use rever_ui::{Metrics, PickerItem, PickerRows, PickerSection, PickerState, picker_popover};
@@ -347,6 +349,8 @@ async fn review_suite(cx: &mut TestAppContext) {
         staging: Arc::default(),
         part: Default::default(),
         diff_refs: None,
+        mr: None,
+        threads: Default::default(),
         load_id: JobId(0),
         message: Default::default(),
     };
@@ -533,6 +537,8 @@ fn review_with(files: &Arc<[Arc<FileDiff>]>, viewed: Arc<BTreeMap<Arc<str>, Arc<
         staging: Arc::default(),
         part: Default::default(),
         diff_refs: None,
+        mr: None,
+        threads: Default::default(),
         load_id: JobId(0),
         message: Default::default(),
     }
@@ -682,6 +688,7 @@ fn drafts_of(fixture: &[FixtureFile]) -> Vec<Draft> {
                 },
                 quote: format!("+{text}").into(),
                 body: "Why?".into(),
+                sent: None,
             }
         })
         .collect()
@@ -750,6 +757,168 @@ async fn drafts_suite(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+fn note_markdown(name: &str) -> String {
+    format!(
+        "**{name}** reads the [token](https://gitlab.com/acme/api) with `retry`.\n\n- one\n- two\n\n```rust\nfn refresh() {{}}\n```\n\n{}",
+        "The retry reads the token again after a failed refresh. ".repeat(16)
+    )
+}
+
+fn bench_thread(number: usize, spot: Spot) -> Arc<Thread> {
+    let note = |note_id: usize, name: &str| Note {
+        note_id: note_id as u64,
+        author_id: 9,
+        author: "devbot".into(),
+        internal: false,
+        shown: note_markdown(&format!("{name} {number}")).into(),
+        body: note_markdown(&format!("{name} {number}")).into(),
+    };
+    Arc::new(Thread {
+        thread_id: format!("{number:040x}").into(),
+        spot,
+        resolved: Some(false),
+        notes: vec![note(2 * number, "note"), note(2 * number + 1, "reply")],
+    })
+}
+
+fn mr_review(files: &Arc<[Arc<FileDiff>]>, threads: Vec<Arc<Thread>>) -> Review {
+    let mr = Target::Mr {
+        project: "gitlab.com/acme/api".into(),
+        number: 482,
+    };
+    let sha: Arc<str> = "1".repeat(40).into();
+    Review {
+        target: mr.clone(),
+        history: mr,
+        diff_refs: Some(DiffRefs {
+            base_sha: sha.clone(),
+            start_sha: sha.clone(),
+            head_sha: sha,
+        }),
+        mr: Some(Arc::new(MrInfo {
+            title: "Fix token refresh race".into(),
+            state: MrState::Open,
+            author: "devbot".into(),
+            description: "".into(),
+            project_url: "https://gitlab.com/acme/api".into(),
+        })),
+        threads: Threads {
+            load: Load::Ready,
+            found: Some(ThreadList {
+                me: Some(7),
+                threads: threads.into(),
+            }),
+        },
+        ..review_with(files, Arc::default())
+    }
+}
+
+// AC 29
+// GIVEN 200 threads of two notes with 1 KB of Markdown in 200 files of the stress fixture
+// AND 200 such general threads on the Overview
+// WHEN the threads are placed, then the diff and the Overview are scrolled
+// THEN the time to place 200 threads is printed
+// AND the p99 frame of each scroll takes at most 8.3 ms
+async fn threads_suite(cx: &mut TestAppContext) {
+    let fixture = rever_testkit::stress_fixture();
+    let files = stress_files();
+    let on_lines: Vec<_> = drafts_of(&fixture)
+        .into_iter()
+        .enumerate()
+        .map(|(number, draft)| bench_thread(number, Spot::Diff(draft.anchor)))
+        .collect();
+
+    let diff_only = mr_review(&files, on_lines.clone());
+    let mut placing = Vec::new();
+    for _ in 0..PLACE_RUNS {
+        let start = Instant::now();
+        place_threads(&diff_only);
+        placing.push(start.elapsed());
+    }
+    println!("[threads] {}", Stats(placing).line("place 200 threads"));
+
+    let general = (DRAFT_FILES..2 * DRAFT_FILES).map(|number| bench_thread(number, Spot::General));
+    let review = Arc::new(mr_review(
+        &files,
+        on_lines.into_iter().chain(general).collect(),
+    ));
+    let placed = place_threads(&review);
+    let on_a_line = placed
+        .iter()
+        .filter(|item| matches!(item.place, Place::Line(_)))
+        .count();
+    assert_eq!(on_a_line, DRAFT_FILES);
+
+    let (handle, pane) = open_pane(cx, files.clone(), Arc::default(), false).await;
+    let settings = Settings::default();
+    cx.update_window(handle.into(), |_, window, cx| {
+        pane.update(cx, |p, cx| {
+            p.show(&review, &settings, false, false, window, cx);
+            p.show_threads(&review, placed, cx);
+            p.jump(&files[0].new_path, cx);
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    timed(cx, handle, |_, _| {});
+    assert!(!cx.read_entity(&pane, |p, _| p.on_overview()));
+
+    let diff = cx.read_entity(&pane, |p, _| p.diff().clone());
+    let last_path = cx
+        .read_entity(&diff, |d, _| d.files().last().map(|f| f.path().clone()))
+        .unwrap();
+    let mut in_diff = Vec::new();
+    for _ in 0..SCROLL_FRAME_CAP {
+        in_diff.push(timed(cx, handle, |window, cx| {
+            wheel(window, SCROLL_STEP, cx)
+        }));
+        let top = cx.read_entity(&diff, |d, _| d.top_visible_line(DiffSide::Modified));
+        if top.is_some_and(|p| *p.path() == last_path) {
+            break;
+        }
+    }
+    let top = cx.read_entity(&diff, |d, _| d.top_visible_line(DiffSide::Modified));
+    assert!(top.is_some_and(|p| *p.path() == last_path));
+    let in_diff = Stats(in_diff);
+    println!("[threads] {}", in_diff.line("scroll the diff, 200 threads"));
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        pane.update(cx, |p, cx| p.open_overview(window, cx))
+    })
+    .unwrap();
+    timed(cx, handle, |_, _| {});
+    assert!(cx.read_entity(&pane, |p, _| p.on_overview()));
+
+    let last_note = note_markdown(&format!("reply {}", 2 * DRAFT_FILES - 1));
+    let mut overview = Vec::new();
+    let mut at_end = false;
+    while !at_end && overview.len() < SCROLL_FRAME_CAP {
+        overview.push(timed(cx, handle, |window, cx| {
+            wheel(window, SCROLL_STEP, cx)
+        }));
+        cx.update_window(handle.into(), |_, window, _| {
+            at_end = texts(window)
+                .iter()
+                .any(|shown| shown.visible() && shown.text() == last_note);
+        })
+        .unwrap();
+    }
+    // a list that never moved would time still frames
+    assert!(at_end);
+    let overview = Stats(overview);
+    println!(
+        "[threads] {}",
+        overview.line("scroll the Overview, 200 threads")
+    );
+
+    assert!(in_diff.at(0.99) <= FRAME_FLOOR_MS);
+    assert!(overview.at(0.99) <= FRAME_FLOOR_MS);
+
+    cx.update_window(handle.into(), |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+}
+
 // E7, AC 13
 // GIVEN fixture files 2 to 21, both sides of each, through one Highlights::default()
 // WHEN the 20 files are colored as rust, the first one first
@@ -793,6 +962,7 @@ async fn bench_scroll_jump_toggle(cx: &mut TestAppContext) {
     review_suite(cx).await;
     viewed_suite(cx).await;
     drafts_suite(cx).await;
+    threads_suite(cx).await;
 
     suite(cx, "highlights on, word diff on", true, true).await;
     suite(cx, "highlights off, word diff off", false, false).await;

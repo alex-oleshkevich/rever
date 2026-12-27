@@ -13,6 +13,8 @@ use rever_ui::{MENU_ROW_HEIGHT, Palette, option_row};
 
 use crate::targets::display_text;
 
+// no git path starts with "/", so the id can't name a file
+pub const OVERVIEW: &str = "/overview";
 pub const ROW_HEIGHT: f32 = 26.;
 pub const COMMIT_ROW_HEIGHT: f32 = 30.;
 pub const INDENT_BASE: f32 = 12.;
@@ -31,6 +33,7 @@ pub enum SidebarEvent {
     Show(Part, Arc<str>),
     Change(Change),
     Say(&'static str),
+    Overview,
 }
 
 pub fn selected_file(tree: &Entity<TreeState>, window: &Window, cx: &App) -> Option<Arc<str>> {

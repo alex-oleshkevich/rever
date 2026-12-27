@@ -228,7 +228,12 @@ body.first #leftBody, body.first #targetPicker, body.first #submitBtn, body.firs
 
 .block { margin-left: var(--gutter); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--block); font: var(--ui-size)/1.5 var(--ui); padding: 8px 0; }
 .block.draft { background: var(--draft-bg); }
-.block.resolved .m { color: var(--faint); }
+.block .one { border: 0; background: none; color: inherit; font: inherit; display: flex; align-items: center; gap: 8px; width: 100%; height: 28px; padding: 0 12px 0 16px; max-width: 760px; text-align: left; }
+.block .one b { font-weight: 600; }
+.block .one:hover { background: var(--hover); }
+.block .one .first { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.block .one .faint, .m .internal { color: var(--faint); font-size: 12px; font-weight: 400; }
+.block:has(> .one:only-child) { padding: 0; }
 .m { padding: 6px 16px; max-width: 760px; }
 .m b { font-weight: 600; display: block; }
 .m .mh { display: flex; align-items: center; gap: 2px; height: 22px; }
@@ -238,13 +243,15 @@ body.first #leftBody, body.first #targetPicker, body.first #submitBtn, body.firs
 .m textarea { margin-top: 4px; }
 .m .row-btns { display: flex; gap: 4px; margin-top: 6px; }
 .block .acts { display: flex; align-items: center; gap: 4px; padding: 4px 12px 4px 16px; }
-.reply { flex: 1; height: 28px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--editor); padding: 0 8px; }
+.acts .reply + .spacer { flex: none; }
+.reply { flex: 1; min-width: 0; height: 28px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--editor); padding: 0 8px; }
 .reply:focus, .block textarea:focus, .field:focus { border-color: var(--accent); outline: none; }
 .block textarea { display: block; width: 100%; min-height: 64px; resize: vertical; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--editor); padding: 8px 10px; line-height: 1.5; }
 .block .cbody { padding: 4px 16px; max-width: 760px; }
 .block .dh { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 12px 0 16px; max-width: 760px; }
 .block .dh b { font-weight: 600; }
 .block .dh .pending { color: var(--mod); font-size: 12px; }
+.block .dh .faint { font-size: 12px; }
 .block .dh + .m { padding-top: 0; }
 .sblock { width: 50%; padding-left: 60px; }
 .sblock.r { margin-left: 50%; }
@@ -259,6 +266,8 @@ pre.sugg { margin: 4px 0 0; padding: 4px 8px; background: var(--sugg); font: var
 .ov .desc ul { margin: 0 0 8px; padding-left: 18px; }
 .ov code, .turn code { font: 12px var(--mono); }
 .ov .block { margin: 16px 0 0; max-width: 760px; }
+.ov .cfield { display: flex; margin-top: 16px; max-width: 760px; }
+.ov .box.failed { margin-top: 16px; }
 .ov h3 { font-size: 14px; font-weight: 600; margin: 28px 0 0; }
 .ov h2 .state { margin-left: 8px; font-size: 13px; font-weight: 500; color: var(--muted); }
 .block .dh .loc { color: var(--muted); font: 12px var(--mono); }
@@ -377,6 +386,8 @@ footer .tb { height: 20px; }
 .pop .dlist .drow .dtxt { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; text-align: left; }
 .opt:disabled { color: var(--faint); }
 .opt:disabled:hover { background: transparent; }
+.tb:disabled { color: var(--faint); }
+.tb:disabled:hover { background: transparent; }
 .block .pend { background: var(--draft-bg); }
 .turn .tacts { visibility: hidden; margin-top: 4px; }
 .turn:hover .tacts { visibility: visible; }
@@ -700,9 +711,12 @@ const OVERVIEW = {
   title: "Fix token refresh race",
   author: "devbot",
   desc: "<p>Concurrent requests could each see an expired token and refresh it at the same time. The IdP then revoked all but one of the new tokens, so some requests failed with 401.</p><p>Remote image not loaded: <a href='#'>https://user-images.githubusercontent.com/4418/401-spikes.png</a></p><p>Tokens are now refreshed 30 seconds before expiry, and only one caller refreshes. The others wait and reuse the new token.</p>",
-  thread: [
-    { who: "Sam Ito", body: "Does this also fix the 401 spikes we saw on Monday?" },
-    { who: "devbot", body: "Yes. The spike pattern matches eight workers refreshing at once. The new test reproduces it." },
+  threads: [
+    { id: "g1", msgs: [
+      { who: "Sam Ito", body: "Does this also fix the 401 spikes we saw on Monday?" },
+      { who: "devbot", body: "Yes. The spike pattern matches eight workers refreshing at once. The new test reproduces it." },
+    ]},
+    { id: "g2", fixed: true, msgs: [{ who: "Sam Ito", internal: true, body: "Ask security before the merge." }] },
   ],
   outdated: [{ loc: "src/auth/token.rs:31", msgs: [{ who: "Dan Hale", body: "This returns true one second early because of the integer division." }, { who: "devbot", body: "Fixed in push 2 by comparing Instants." }] }],
   state: null,
@@ -801,7 +815,7 @@ const S = {
   active: -1, chips: [], agent: AGENTS[0], busy: false, notices: [], load: null, exp: null, pv: null, failNext: false, offline: false, exited: false, empty: null,
   chgClosed: new Set(), sw: { scope: "user", page: "appearance", q: "", x: null, y: null, notices: [] },
   cfg: { user: { theme: "system", uiFont: "", codeFont: "", uiSize: 14, codeSize: 13, statusBar: true, shell: "", shellArgs: "", mode: "unified", ws: false, context: 3, generated: true, singleKeys: true, agent: "claude" }, project: {} },
-  commits: new Set(COMMITS.map((c) => c.sha)), ovCollapsed: false, token: 0,
+  commits: new Set(COMMITS.map((c) => c.sha)), opened: new Set(), noThreads: false, token: 0,
   transcript: [
     { role: "user", text: "Summarize the changes" },
     { role: "agent", html: "<p>It fixes a race where several requests refreshed the token at once.</p><ol><li><code>Token::expires_in</code> replaces <code>expired()</code>.</li><li><code>Refresher::token</code> refreshes 30 seconds early, takes a lock and re-reads the store, so waiting callers reuse the fresh token.</li><li>The refresh call has a 10 second timeout.</li></ol><p>The lock is held across the network call, so a slow IdP blocks every caller for up to <code>REFRESH_TIMEOUT</code>.</p>" },
@@ -997,6 +1011,7 @@ function renderLeft() {
         const shas = COMMITS.map((c) => c.sha), i = shas.indexOf(row.dataset.sha), on = shas.flatMap((s, k) => S.commits.has(s) ? [k] : []);
         const [lo, hi] = e.target.checked ? [Math.min(on[0] ?? i, i), Math.max(on.at(-1) ?? i, i)] : on.length === 1 ? (S.target.id === "wt" ? [0, -1] : [on[0], on[0]]) : i === on[0] ? [on[0] + 1, on.at(-1)] : [on[0], i - 1];
         S.commits = new Set(shas.slice(lo, hi + 1));
+        if (S.active < 0) S.active = visible()[0] ?? -1;
         refreshRange();
       };
       if (S.target.id !== "wt") row.oncontextmenu = (e) => menu(e, [
@@ -1045,26 +1060,38 @@ function rowCls(fi, hi, idxs) {
   const cur = S.cursor && S.cursor.file === fi && S.cursor.hunk === hi && idxs.includes(S.cursor.idx);
   return `${sel ? " selected" : ""}${cur ? " cursor" : ""}`;
 }
+// m.edit: the text of an edit that isn't saved yet, m.from: the comment as it was when the edit began
 function msgHtml(m, where, i, busy) {
-  const k = `${where}:${i}`;
-  if (m.editing) return `<div class="m"><b>You</b><textarea data-mtext="${k}" aria-label="Edit comment">${esc(m.body)}</textarea><div class="row-btns"><button class="primary" data-msave="${k}" title="Ctrl+Enter">Save</button><button class="tb" data-mcancel="${k}" title="Esc">Cancel</button></div></div>`;
-  const mine = m.who === "You" && !m.saving && !busy;
-  return `<div class="m">${mine ? `<div class="mh"><b>You</b><span class="spacer"></span><button class="tb" data-medit="${k}">Edit</button><button class="tb" data-mdel="${k}">Delete</button></div>` : `<b>${esc(m.who)}</b>`}${m.saving ? `<span class="faint">${m.saving}</span>` : esc(m.body)}</div>`;
+  const k = `${where}:${i}`, dirty = m.editing || m.edit != null;
+  const btns = (a, b) => `<span class="spacer"></span><button class="tb" ${a}="${k}">Edit</button><button class="tb" ${b}="${k}">Delete</button>`;
+  const mine = m.who === "You" && !m.deleting && !dirty && !busy;
+  const tag = m.internal ? "Internal note" : m.deleting ? "Deleting…" : "";
+  const note = `<div class="m">${mine ? `<div class="mh"><b>You</b>${btns("data-medit", "data-mdel")}</div>` : `<b>${esc(m.who)}${tag ? ` <span class="internal">${tag}</span>` : ""}</b>`}${esc(m.body)}</div>`;
+  if (!dirty) return note;
+  const box = m.editing
+    ? `<div class="cbody"><textarea data-mtext="${k}" aria-label="Edit comment">${esc(m.edit ?? m.body)}</textarea></div><div class="acts"><button class="primary" data-msave="${k}" title="Ctrl+Enter">Save</button><button class="tb" data-mcancel="${k}" title="Esc">Cancel</button></div>`
+    : `<div class="dh"><b>You</b><span class="${m.saving ? "faint" : "pending"}">${m.saving ? "Saving…" : "Pending"}</span>${m.saving ? "" : btns("data-medit", "data-mundo")}</div><div class="m">${esc(m.edit)}</div>`;
+  return `${m.from === m.body ? "" : note}<div class="pend">${box}</div>`;
 }
-const msgList = (where) => where === "ov" ? OVERVIEW.thread : THREADS.find((t) => t.id === where).msgs;
+const threadOf = (id) => [...OVERVIEW.threads, ...THREADS].find((t) => t.id === id);
+const msgList = (where) => threadOf(where).msgs;
 function threadHtml(t) {
   const r = S.resolved.has(t.id), pend = S.drafts.filter((d) => d.thread === t.id);
-  return `<div class="block ${r ? "resolved" : ""}" data-thread="${t.id}">${t.msgs.map((m, i) => msgHtml(m, t.id, i, t.posting && i === t.msgs.length - 1)).join("")}
-    ${pend.map((d) => `<div class="pend"><div class="dh"><b>You</b><span class="pending">Pending</span><span class="spacer"></span><button class="tb" data-del="${d.id}">Delete</button></div><div class="m">${esc(d.body)}</div></div>`).join("")}
-    <div class="acts">${t.posting ? `<span class="faint">Posting…</span>` : r ? "" : `<input class="reply" placeholder="Reply" data-reply="${t.id}" value="${esc(t.replyText || "")}" aria-label="Reply" title="Enter replies now, Ctrl+Enter adds the reply to your review">`}<span class="spacer"></span>${t.posting ? "" : `<button class="tb" data-resolve="${t.id}">${r ? "Unresolve" : "Resolve"}</button>`}</div></div>`;
+  const first = t.msgs[0], shut = r && !S.opened.has(t.id) && !pend.length && S.composer?.thread !== t.id;
+  const one = r ? `<button class="one" data-open="${t.id}" aria-expanded="${!shut}" aria-label="Resolved thread by ${esc(first.who)}"><b>${esc(first.who)}</b><span class="first">${esc(first.body.split("\n")[0])}</span><span class="faint">Resolved</span></button>` : "";
+  if (shut) return `<div class="block" data-thread="${t.id}">${one}</div>`;
+  return `<div class="block" data-thread="${t.id}">${one}${t.msgs.map((m, i) => msgHtml(m, t.id, i, t.posting && i === t.msgs.length - 1)).join("")}
+    ${pend.map((d) => `<div class="pend"><div class="dh"><b>You</b><span class="pending">Pending</span><span class="spacer"></span><button class="tb" data-edit="${d.id}">Edit</button><button class="tb" data-del="${d.id}">Delete</button></div><div class="m">${esc(d.body)}</div></div>`).join("")}${S.composer?.thread === t.id ? `<div class="pend">${composerInner()}</div>` : ""}
+    <div class="acts">${t.posting ? `<span class="faint">Posting…</span>` : `<input class="reply" placeholder="Reply" data-reply="${t.id}" value="${esc(t.replyText || "")}" aria-label="Reply" title="Enter replies now, Ctrl+Enter adds the reply to your review">`}<span class="spacer"></span>${t.posting || t.fixed ? "" : `<button class="tb" data-resolve="${t.id}">${r ? "Unresolve" : "Resolve"}</button>`}</div></div>`;
 }
 function draftHtml(d) {
-  return `<div class="block draft" data-draft="${d.id}"><div class="dh"><b>You</b><span class="pending">Pending</span>${d.old ? `<span class="loc">${esc(d.old.split("/").pop())}</span>` : ""}<span class="spacer"></span><button class="tb" data-edit="${d.id}">Edit</button><button class="tb" data-del="${d.id}">Delete</button></div>
+  return `<div class="block draft" data-draft="${d.id}"><div class="dh"><b>You</b><span class="pending">Pending</span>${d.old ? `<span class="loc">${esc(d.old.split("/").pop())}</span>` : ""}${d.lost ? `<span class="faint">Edit comment</span>` : ""}<span class="spacer"></span><button class="tb" data-edit="${d.id}">Edit</button><button class="tb" data-del="${d.id}">Delete</button></div>
     <div class="m">${esc(d.body)}${d.sugg != null ? `<pre class="sugg">${esc(d.sugg)}</pre>` : ""}</div></div>`;
 }
-function composerHtml() {
-  return `<div class="block draft"><div class="cbody"><textarea id="composer" aria-label="Comment">${esc(S.composer.body || "")}</textarea></div>
-    <div class="acts"><button class="primary" id="saveDraft" title="Ctrl+Enter">${isMr() ? "Add to review" : "Comment"}</button>${isMr() ? `<button class="tb" id="postNow" title="Ctrl+Shift+Enter">Comment now</button>` : ""}<button class="tb" id="cancelDraft" title="Esc">Cancel</button></div></div>`;
+const composerHtml = () => `<div class="block draft">${composerInner()}</div>`;
+function composerInner() {
+  return `<div class="cbody"><textarea id="composer" aria-label="Comment">${esc(S.composer.body || "")}</textarea></div>
+    <div class="acts"><button class="primary" id="saveDraft" title="Ctrl+Enter">${S.composer.lost ? "Save" : isMr() ? "Add to review" : "Comment"}</button>${isMr() && !S.composer.lost ? `<button class="tb" id="postNow" ${narrowed() ? `disabled title="Check all commits to comment now"` : `title="Ctrl+Shift+Enter"`}>Comment now</button>` : ""}<button class="tb" id="cancelDraft" title="Esc">Cancel</button></div>`;
 }
 function fileBlocks(fi) {
   let html = threadsOf(fi).filter((t) => t.hunk == null).map(threadHtml).join("") + draftsOf(fi).filter((d) => d.hunk == null).map(draftHtml).join("");
@@ -1080,18 +1107,25 @@ function blocksAfter(fi, hi, idxs) {
 
 function overview() {
   const O = OVERVIEW;
-  return `<div class="file ${S.ovCollapsed ? "collapsed" : ""}" id="file--1" data-file="-1">
-    <div class="fhead" data-ov="1" tabindex="0"><span class="chev">${icon("chev")}</span><span class="fname">Overview</span></div>
-    <div class="fbody"><div class="ov"><h2>${esc(O.title)}${O.state ? `<span class="state">${O.state}</span>` : ""}</h2><div class="by">${esc(O.author)}</div><div class="desc">${O.desc}</div>
-      <div class="block">${O.thread.map((m, i) => msgHtml(m, "ov", i)).join("")}
-      <div class="acts"><input class="reply" placeholder="Comment" id="ovReply" aria-label="Comment on the merge request" title="Enter comments now, Ctrl+Enter adds the comment to your review"></div></div>
-      ${O.outdated.length ? `<h3>Outdated threads</h3>` + O.outdated.map((t) => `<div class="block"><div class="dh"><span class="loc">${esc(t.loc)}</span></div>${t.msgs.map((m) => `<div class="m"><b>${esc(m.who)}</b>${esc(m.body)}</div>`).join("")}</div>`).join("") : ""}</div></div></div>`;
+  const general = (lost) => S.drafts.filter((d) => d.general && !!d.lost === lost).map(draftHtml).join("") + (S.composer?.general && !!S.composer.lost === lost ? composerHtml() : "");
+  const failed = `<div class="box failed"><span>Couldn't load the comments</span><span class="mono">${esc(host())} answered with error 503</span><button class="tb outline" id="retryThreads">Retry</button></div>`;
+  return `<div class="ov" id="overview"><h2>${esc(O.title)}${O.state ? `<span class="state">${O.state}</span>` : ""}</h2><div class="by">${esc(O.author)}</div><div class="desc">${O.desc}</div>
+      ${S.noThreads ? failed : O.threads.map(threadHtml).join("")}${general(false)}
+      <div class="cfield"><input class="reply" placeholder="Comment" id="ovReply" aria-label="Comment on the merge request" title="Enter comments now, Ctrl+Enter adds the comment to your review"></div>
+      ${!S.noThreads && O.outdated.length ? `<h3>Outdated threads</h3>` + O.outdated.map((t) => `<div class="block"><div class="dh"><span class="loc">${esc(t.loc)}</span></div>${t.msgs.map((m) => `<div class="m"><b>${esc(m.who)}</b>${esc(m.body)}</div>`).join("")}</div>`).join("") : ""}${general(true)}</div>`;
 }
 
+const onOverview = () => isMr() && S.active === -1 && !S.empty;
+// the first move only shows the diff, where its cursor is
+function leaveOverview() {
+  if (!onOverview() || !diffFiles().length) return false;
+  if (S.cursor) goLine(S.cursor.file, S.cursor.hunk, S.cursor.idx); else jump(diffFiles()[0]);
+  return true;
+}
 function renderDiff() {
   renderBox();
-  const none = !S.preview && !S.load && (S.empty || !diffFiles().length);
-  $("toolbar").hidden = !!S.preview || !!S.load || !!none;
+  const none = !S.preview && !S.load && !onOverview() && (S.empty || !diffFiles().length);
+  $("toolbar").hidden = !!S.preview || !!S.load || !!none || onOverview();
   if (S.preview) return renderPreview();
   if (none) return emptyState();
   if (S.load) {
@@ -1101,8 +1135,8 @@ function renderDiff() {
   }
   const keep = $("diff").scrollTop, mode = effMode();
   S.drawnMode = mode;
-  let html = isMr() ? overview() : "";
-  diffFiles().forEach((fi) => {
+  let html = onOverview() ? overview() : "";
+  if (!onOverview()) diffFiles().forEach((fi) => {
     const f = FILES[fi], parts = f.path.split("/"), name = parts.pop(), dir = parts.join("/"), v = S.viewed.has(fi);
     html += `<div class="file ${isCollapsed(fi) ? "collapsed" : ""}" id="file-${fi}" data-file="${fi}">
       <div class="fhead${S.cursor?.file === fi && (S.cursor.idx < 0 || isCollapsed(fi)) ? " cursor" : ""}" data-toggle="${fi}" tabindex="0"><span class="chev">${icon("chev")}</span>
@@ -1183,33 +1217,37 @@ function codeCut(fi, hi, x, lang, w) {
 function wireDiff() {
   const D = $("diff");
   const later = (fn) => setTimeout(() => { fn(); renderDiff(); }, 600);
-  D.querySelectorAll("[data-medit]").forEach((b) => b.onclick = () => {
-    const [w, i] = b.dataset.medit.split(":"); msgList(w)[+i].editing = true; renderDiff();
-    const t = D.ownerDocument.querySelector(`[data-mtext="${b.dataset.medit}"]`); t.focus(); t.setSelectionRange(t.value.length, t.value.length);
-  });
+  const msgAt = (k) => { const [w, i] = k.split(":"); return msgList(w)[+i]; };
+  const editMsg = (k) => { const m = msgAt(k); m.editing = true; m.from ??= m.body; renderDiff(); const t = $("diff").querySelector(`[data-mtext="${k}"]`); t.focus(); t.setSelectionRange(t.value.length, t.value.length); };
+  D.querySelectorAll("[data-medit]").forEach((b) => b.onclick = () => editMsg(b.dataset.medit));
+  D.querySelectorAll("[data-mundo]").forEach((b) => b.onclick = () => { const m = msgAt(b.dataset.mundo); m.edit = m.from = null; renderDiff(); });
   D.querySelectorAll("[data-mtext]").forEach((t) => t.onkeydown = (e) => {
     if (e.key === "Escape") { e.stopPropagation(); D.querySelector(`[data-mcancel="${t.dataset.mtext}"]`).click(); }
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.stopPropagation(); D.querySelector(`[data-msave="${t.dataset.mtext}"]`).click(); }
   });
-  D.querySelectorAll("[data-mcancel]").forEach((b) => b.onclick = () => { const [w, i] = b.dataset.mcancel.split(":"); msgList(w)[+i].editing = false; renderDiff(); });
+  D.querySelectorAll("[data-mcancel]").forEach((b) => b.onclick = () => { const m = msgAt(b.dataset.mcancel); m.editing = false; if (m.edit == null) m.from = null; renderDiff(); });
   D.querySelectorAll("[data-msave]").forEach((b) => b.onclick = () => {
-    const [w, i] = b.dataset.msave.split(":"), m = msgList(w)[+i], body = D.querySelector(`[data-mtext="${b.dataset.msave}"]`).value.trim();
-    m.editing = false; if (!body || body === m.body) return renderDiff();
-    m.saving = "Saving…"; renderDiff(); later(() => { m.saving = null; m.body = body; });
+    const k = b.dataset.msave, m = msgAt(k), body = D.querySelector(`[data-mtext="${k}"]`).value.trim(), same = m.edit == null && body === m.from;
+    m.editing = false; if (!body || same) { if (m.edit == null) m.from = null; return renderDiff(); }
+    m.edit = body; m.saving = true; renderDiff();
+    setTimeout(() => {
+      m.saving = false;
+      if (S.failNext) { S.failNext = false; editMsg(k); return notify({ key: "post", err: true, text: `${host()} answered with error 502. The comment may have arrived: check !482 before you post it again`, act: () => clearNotice("post") }); }
+      m.body = body; m.edit = m.from = null; renderDiff();
+    }, 600);
   });
   D.querySelectorAll("[data-mdel]").forEach((b) => b.onclick = (e) => menu(e, [["Delete comment", "", () => {
-    const [w, i] = b.dataset.mdel.split(":"), list = msgList(w), m = list[+i];
-    m.saving = "Deleting…"; renderDiff(); later(() => list.splice(list.indexOf(m), 1));
+    const list = msgList(b.dataset.mdel.split(":")[0]), m = msgAt(b.dataset.mdel);
+    m.deleting = true; renderDiff(); later(() => list.splice(list.indexOf(m), 1));
   }]]));
-  const ovh = D.querySelector("[data-ov]");
-  if (ovh) {
-    const t = () => { S.ovCollapsed = !S.ovCollapsed; renderDiff(); };
-    ovh.onclick = t; ovh.onkeydown = (e) => e.key === "Enter" && t();
+  D.querySelectorAll("[data-open]").forEach((b) => b.onclick = () => { const id = b.dataset.open; S.opened.has(id) ? S.opened.delete(id) : S.opened.add(id); renderDiff(); });
+  if ($("overview")) {
+    if ($("retryThreads")) $("retryThreads").onclick = () => { S.noThreads = false; renderDiff(); };
     $("ovReply").onkeydown = (e) => {
       const body = e.target.value.trim();
       if (e.key !== "Enter" || !body) return;
       if (e.ctrlKey || e.metaKey) { S.drafts.push({ id: S.nextDraft++, file: null, general: true, body, sugg: null }); renderDiff(); renderTitle(); return say("Added to your review"); }
-      OVERVIEW.thread.push({ who: "You", body }); renderDiff();
+      OVERVIEW.threads.push({ id: `g${S.nextDraft++}`, msgs: [{ who: "You", body }] }); renderDiff();
     };
   }
   D.querySelectorAll("[data-toggle]").forEach((h) => {
@@ -1260,11 +1298,11 @@ function wireDiff() {
       ]);
     };
   });
-  D.querySelectorAll("[data-resolve]").forEach((b) => b.onclick = () => { const id = b.dataset.resolve; S.resolved.has(id) ? S.resolved.delete(id) : S.resolved.add(id); renderDiff(); });
+  D.querySelectorAll("[data-resolve]").forEach((b) => b.onclick = () => { const id = b.dataset.resolve; S.resolved.has(id) ? S.resolved.delete(id) : S.resolved.add(id); S.opened.delete(id); renderDiff(); });
   D.querySelectorAll("[data-reply]").forEach((inp) => inp.onkeydown = (e) => {
     if (e.key !== "Enter" || !inp.value.trim()) return;
     e.preventDefault(); e.stopPropagation();
-    const t = THREADS.find((x) => x.id === inp.dataset.reply), body = inp.value.trim();
+    const t = threadOf(inp.dataset.reply), body = inp.value.trim();
     if (e.ctrlKey || e.metaKey) { S.drafts.push({ id: S.nextDraft++, thread: t.id, body }); renderDiff(); renderTitle(); }
     else postTo(t, body);
   });
@@ -1301,7 +1339,7 @@ function suggest() {
 }
 function draftOf(c, raw) {
   const m = raw.match(/```suggestion\n([\s\S]*?)\n```/);
-  return { id: c.id || S.nextDraft++, file: c.file, hunk: c.hunk, start: c.start, end: c.end, body: raw.replace(/```suggestion\n[\s\S]*?\n```/, "").trim(), sugg: m ? m[1] : null };
+  return { id: c.id || S.nextDraft++, thread: c.thread, general: c.general, lost: c.lost, file: c.file, hunk: c.hunk, start: c.start, end: c.end, body: raw.replace(/```suggestion\n[\s\S]*?\n```/, "").trim(), sugg: m ? m[1] : null };
 }
 function keepComposer() {
   const c = S.composer;
@@ -1314,12 +1352,18 @@ function keepComposer() {
 function saveDraft() {
   const c = S.composer, raw = $("composer").value.trim();
   if (!raw) return cancelComposer();
+  if (c.lost) return notify({ key: "post", err: true, text: `This comment is no longer on ${host()}`, act: () => clearNotice("post") });
   S.drafts.push(draftOf(c, raw));
   S.composer = null; S.sel = null; S.undo = null; renderDiff(); renderChips(); renderTitle(); renderNotices();
 }
+const narrowed = () => S.target.id !== "wt" && S.commits.size < COMMITS.length;
 function postNow() {
+  if (narrowed()) return say("Check all commits to comment now");
   const c = S.composer, raw = $("composer").value.trim();
   if (!raw) return cancelComposer();
+  if (c.lost) return saveDraft();
+  if (c.thread) { S.composer = null; renderTitle(); return postTo(threadOf(c.thread), raw); }
+  if (c.general) { const t = { id: `g${S.nextDraft++}`, msgs: [] }; OVERVIEW.threads.push(t); S.composer = null; renderTitle(); return postTo(t, raw); }
   const t = { id: "t" + S.nextDraft++, file: c.file, hunk: c.hunk, idx: c.end, msgs: [] };
   THREADS.push(t); S.composer = null; S.sel = null; renderChips(); postTo(t, raw, { ...c, body: raw });
 }
@@ -1329,9 +1373,9 @@ function postTo(t, body, composer) {
     t.posting = false;
     if (S.failNext) {
       S.failNext = false; t.msgs.pop();
-      if (composer) { THREADS.splice(THREADS.indexOf(t), 1); S.composer = composer; } else t.replyText = body;
-      notify({ key: "post", err: true, text: `${host()}: 502 Bad Gateway, comment not posted`, act: () => clearNotice("post") });
-      renderDiff(); return composer ? focusComposer() : document.querySelector(`[data-reply="${t.id}"]`)?.focus();
+      if (composer) { THREADS.splice(THREADS.indexOf(t), 1); S.composer = composer; } else S.composer = { thread: t.id, body };
+      notify({ key: "post", err: true, text: `${host()} answered with error 502. The comment may have arrived: check !482 before you post it again`, act: () => clearNotice("post") });
+      return renderDiff();
     }
     renderDiff();
   }, 700);
@@ -1390,7 +1434,7 @@ function renderFlags() {
   if (S.target.id === "wt" && S.git.part !== "all") f.push(`<button class="tb" data-flag="part" title="Show all changes">${S.git.part === "staged" ? "Staged" : "Unstaged"} changes only</button>`);
   if (S.ws) f.push(`<button class="tb" data-flag="ws" title="Show whitespace changes">Whitespace hidden</button>`);
   if (S.hideViewed) f.push(`<button class="tb" data-flag="viewed" title="Show viewed files">Viewed files hidden</button>`);
-  if (S.target.id !== "wt" && S.commits.size < COMMITS.length) f.push(`<button class="tb" data-flag="commits" title="Show all commits">Some commits hidden</button>`);
+  if (narrowed()) f.push(`<button class="tb" data-flag="commits" title="Show all commits">Some commits hidden</button>`);
   $("flags").innerHTML = f.join("");
   $("flags").querySelectorAll("[data-flag]").forEach((b) => b.onclick = () => ({ ws: () => setWs(false), viewed: () => setHideViewed(false), commits: selectAll, part: showAll })[b.dataset.flag]());
 }
@@ -1404,7 +1448,7 @@ function goLine(fi, hi, idx) {
   (hi == null ? $("file-" + fi) : $("diff").querySelector(".row.cursor"))?.scrollIntoView({ block: "center" });
 }
 function goToDraft(d) {
-  if (d.thread) { const t = THREADS.find((x) => x.id === d.thread); return goLine(t.file, t.hunk, t.idx); }
+  if (d.thread) { const t = threadOf(d.thread); return t.file == null ? jump(-1) : goLine(t.file, t.hunk, t.idx); }
   if (d.general) return jump(-1);
   goLine(d.file, d.hunk, d.end);
 }
@@ -1440,7 +1484,7 @@ function setMode(m, asked) {
 function reflow() { if (effMode() !== S.drawnMode) { renderToolbar(); renderDiff(); } }
 function jump(fi) {
   S.preview = null;
-  if (fi === -1) { S.active = -1; S.ovCollapsed = false; renderDiff(); renderLeft(); $("diff").scrollTop = 0; return; }
+  if (fi === -1) { S.active = -1; renderDiff(); renderLeft(); $("diff").scrollTop = 0; return; }
   if (!diffFiles().includes(fi)) return;
   if (S.hideViewed && S.viewed.has(fi)) { S.hideViewed = false; renderFlags(); renderToolbar(); renderLeft(); }
   S.active = fi; S.collapsed.delete(fi);
@@ -1605,6 +1649,7 @@ function stops() {
   return out;
 }
 function moveChange(dir) {
+  if (leaveOverview()) return;
   const st = stops(); if (!st.length) return;
   const key = (s) => s.file * 1e6 + s.hunk * 1e3 + s.idx, ck = S.cursor ? key(S.cursor) : -1;
   const next = dir > 0 ? st.find((s) => key(s) > ck) || st[0] : [...st].reverse().find((s) => key(s) < ck) || st.at(-1);
@@ -1612,6 +1657,7 @@ function moveChange(dir) {
   $("diff").querySelector(".row.cursor")?.scrollIntoView({ block: "center" });
 }
 function moveLine(dir) {
+  if (leaveOverview()) return;
   if (!S.cursor) return moveChange(1);
   const lines = diffFiles().filter((fi) => !isCollapsed(fi)).flatMap((fi) => FILES[fi].hunks.flatMap((h, hi) => hunkShown(fi, hi) ? h.lines.map((l, idx) => ({ file: fi, hunk: hi, idx })) : []));
   const key = (l) => l.file * 1e6 + l.hunk * 1e3 + l.idx, ck = key(S.cursor);
@@ -1623,13 +1669,14 @@ function moveLine(dir) {
   renderDiff();
   $("diff").querySelector(".row.cursor")?.scrollIntoView({ block: "nearest" });
 }
-function moveFile(dir) { const v = visible(), i = v.indexOf(S.active); jump(v[(i + dir + v.length) % v.length]); }
+function moveFile(dir) { if (leaveOverview()) return; const v = visible(), i = v.indexOf(S.active); jump(v[(i + dir + v.length) % v.length]); }
 function viewAndNext() {
   const fi = S.active < 0 ? visible()[0] : S.active; setViewed(fi, true);
   const v = visible(), next = v.find((i) => i > fi && !S.viewed.has(i)) ?? v.find((i) => !S.viewed.has(i));
   if (next != null) jump(next);
 }
 function trackActive() {
+  if (onOverview()) return;
   let top = S.topSeen; const y = $("diff").scrollTop + 4;
   $("diff").querySelectorAll(".file").forEach((el) => { if (el.offsetTop <= y) top = +el.dataset.file; });
   if (top === S.topSeen) return;
@@ -1868,7 +1915,7 @@ function draftLoc(d) {
   if (d.old) return d.old;
   if (d.outdated) return d.outdated;
   if (d.general) return "Overview";
-  if (d.thread) { const t = THREADS.find((x) => x.id === d.thread); return t.hunk == null ? FILES[t.file].path : `${FILES[t.file].path}:${lineNo(t.file, t.hunk, t.idx)}`; }
+  if (d.thread) { const t = threadOf(d.thread); return t.file == null ? "Overview" : t.hunk == null ? FILES[t.file].path : `${FILES[t.file].path}:${lineNo(t.file, t.hunk, t.idx)}`; }
   if (d.hunk == null) return FILES[d.file].path;
   return `${FILES[d.file].path}:${lineNo(d.file, d.hunk, d.start)}${d.start !== d.end ? "-" + lineNo(d.file, d.hunk, d.end) : ""}`;
 }
@@ -1918,11 +1965,11 @@ $("submitBtn").onclick = (e) => {
           if (S.failNext) { S.failNext = false; btn.disabled = false; btn.textContent = "Submit review"; return notify({ key: "post", err: true, text: `${host()}: 502 Bad Gateway, nothing was posted`, act: () => clearNotice("post") }); }
           send.forEach((d) => {
             const body = d.body + (d.sugg != null ? "\n" + d.sugg : "");
-            if (d.thread) THREADS.find((t) => t.id === d.thread).msgs.push({ who: "You", body });
-            else if (d.general) OVERVIEW.thread.push({ who: "You", body });
+            if (d.thread) threadOf(d.thread).msgs.push({ who: "You", body });
+            else if (d.general) OVERVIEW.threads.push({ id: `g${S.nextDraft++}`, msgs: [{ who: "You", body }] });
             else THREADS.push({ id: "t" + d.id, file: d.file, hunk: d.hunk, idx: d.end, msgs: [{ who: "You", body }] });
           });
-          if (S.summary.trim()) OVERVIEW.thread.push({ who: "You", body: S.summary.trim() });
+          if (S.summary.trim()) OVERVIEW.threads.push({ id: `g${S.nextDraft++}`, msgs: [{ who: "You", body: S.summary.trim() }] });
           S.drafts = S.drafts.filter((d) => d.outdated); S.summary = "";
           closePop(); renderDiff(); renderTitle();
           say(`${S.verdict} on ${S.target.label.split(" ")[0]}, ${send.length} comment${send.length === 1 ? "" : "s"} posted`);
@@ -1985,11 +2032,15 @@ const ACTIONS = () => [
   ["Mockup: token rejected", "", () => notify({ key: "auth", err: true, text: `${host()} rejected the token`, tip: "Open Accounts", act: () => { clearNotice("auth"); openSettings({ scope: "user", page: "accounts" }); } })],
   ["Mockup: no account for this remote", "", () => notify({ key: "account", err: true, text: "No GitLab account for github.com. Add it in Settings, Accounts", tip: "No GitLab account for github.com. Add it in Settings, Accounts", act: () => clearNotice("account") })],
   ...[["loading", "loading"], ["failed to load", "failed"], ["none open", "none"], ["more than 100", "cut"], ["listed", ""]].map(([name, key]) => [`Mockup: merge requests ${name}`, "", () => { S.mrNote = MR_NOTES[key]; setTimeout(() => $("targetPicker").click()); }]),
+  ["Mockup: comments fail to load", "", () => { S.noThreads = true; jump(-1); }],
+  ["Mockup: a comment is cut", "", () => { OVERVIEW.threads.push({ id: `g${S.nextDraft++}`, msgs: [{ who: "devbot", body: "test_refresh … ok\n".repeat(6) + "\nCut here: the rest is on GitLab" }] }); jump(-1); }],
   ["Mockup: rate limited", "", rateLimited],
   ["Mockup: GitHub pending review", "", () => notify({ key: "pending", text: "A pending review on GitHub has 2 comments", act: (e) => menu(e, [["Include its comments", "", () => { clearNotice("pending"); S.drafts.push({ id: S.nextDraft++, file: REFRESH, hunk: 0, start: 4, end: 4, body: "Is tokio already a direct dependency?", sugg: null }, { id: S.nextDraft++, file: null, general: true, body: "Looks good once the timeout is configurable.", sugg: null }); renderDiff(); renderTitle(); }], ["Discard it", "", () => clearNotice("pending")]]) })],
   ["Mockup: ssh host key unknown", "", () => notify({ key: "hostkey", err: true, text: "devbox: unknown host key", tip: "Connect once with ssh devbox in a terminal to trust the host key", act: () => { clearNotice("hostkey"); newTerm(); curTerm().input = "ssh devbox"; renderTerm(); } })],
   ["Mockup: review loading", "", loadReview],
   ["Mockup: review fails to load", "", () => { S.load = "failed"; renderDiff(); }],
+  ["Mockup: your comment changes while an edit is pending", "", () => { const t = THREADS.find((t) => t.msgs.some((m) => m.who === "You")), m = t.msgs.find((m) => m.who === "You"); m.from = m.body; m.edit = m.body + " Two lines are enough."; m.body = "Fine as a constant."; jump(t.file); }],
+  ["Mockup: the comment of a pending edit is gone", "", () => { S.drafts.push({ id: S.nextDraft++, general: true, lost: true, body: "Fine as a constant. Two lines are enough." }); renderTitle(); jump(-1); }],
   ["Mockup: next comment, save or submit fails", "", () => { S.failNext = true; say("The next comment, save or submit will fail"); }],
   ["Mockup: agent exits", "", agentExits],
   ["Mockup: agent asks to run a command", "", agentAsks],
@@ -2018,6 +2069,8 @@ function openPalette(mode) {
   palItems = mode === "files" ? visible().map((i) => [FILES[i].path, "", () => jump(i)])
     : mode === "keys" ? keyRows().flatMap(([g, ks]) => ks.map(([l, k]) => [l, k, KEY_ACTIONS[l], g]))
     : mode === "threads" ? THREADS.filter((t) => isMr() && !S.resolved.has(t.id)).map((t) => [t.msgs[0]?.body ?? "", t.hunk == null ? FILES[t.file].path : `${FILES[t.file].path}:${lineNo(t.file, t.hunk, t.idx)}`, () => goLine(t.file, t.hunk, t.idx)])
+        .concat(isMr() ? OVERVIEW.threads.filter((t) => !t.fixed && !S.resolved.has(t.id)).map((t) => [t.msgs[0].body, "Overview", () => jump(-1)]) : [])
+        .concat(isMr() ? OVERVIEW.outdated.map((t) => [t.msgs[0].body, t.loc, () => jump(-1)]) : [])
         .concat(S.drafts.map((d) => [d.body, draftLoc(d), () => d.outdated ? say("Outdated: post it as a general comment or delete it from Submit") : goToDraft(d)]))
     : ACTIONS();
   $("palIn").placeholder = { actions: "Search commands", files: "Search files", keys: "Search shortcuts", threads: "Search threads" }[mode];

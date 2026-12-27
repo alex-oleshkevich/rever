@@ -436,6 +436,8 @@ fn review(id: u64, files: Vec<FileDiff>) -> Review {
         staging: Arc::default(),
         part: Default::default(),
         diff_refs: None,
+        mr: None,
+        threads: Default::default(),
         load_id: JobId(0),
         message: Default::default(),
     }

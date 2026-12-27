@@ -2,9 +2,9 @@ use gpui_kit::component::menu::ShowContextMenu;
 use gpui_kit::{Action, App, TestAppContext};
 use rever::keymap::bind;
 use rever::review_pane::{
-    AddComment, CancelComment, Comment, NextChange, NextFile, NextLine, NextThread, OpenInEditor,
-    PreviousChange, PreviousFile, PreviousLine, PreviousThread, StageHunk, StageHunkAndPrevious,
-    SuggestChange,
+    AddComment, CancelComment, Comment, CommentNow, NextChange, NextFile, NextLine, NextThread,
+    OpenInEditor, PreviousChange, PreviousFile, PreviousLine, PreviousThread, StageHunk,
+    StageHunkAndPrevious, SuggestChange,
 };
 use rever::settings::{CloseSettings, OpenSettings};
 use rever::workspace::{
@@ -47,11 +47,12 @@ fn start(cx: &mut TestAppContext) {
 // ShowKeyboardShortcuts and ClosePalette has a key binding
 // Superseded 2026-12-23 (E11): THEN each of the 28 default rows has a key binding
 // Superseded 2026-12-24 (E25b): THEN each of the 33 default rows has a key binding
+// Superseded 2026-12-24 (E15, step 2): THEN each of the 34 default rows has a key binding
 #[gpui_kit::test]
 fn defaults_bind_cleanly(cx: &mut TestAppContext) {
     start(cx);
 
-    let defaults: [&dyn Action; 33] = [
+    let defaults: [&dyn Action; 34] = [
         &ToggleSidebar,
         &ToggleAssistant,
         &ToggleTerminal,
@@ -80,6 +81,7 @@ fn defaults_bind_cleanly(cx: &mut TestAppContext) {
         &PreviousThread,
         &AddComment,
         &CancelComment,
+        &CommentNow,
         &StageFile,
         &StageHunk,
         &StageHunkAndPrevious,

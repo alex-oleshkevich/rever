@@ -1,0 +1,598 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use crate::draft::{
+    Draft, DraftInput, LineRef, LineSide, Stored, draft_id_for, put_draft, set_drafts,
+};
+use crate::forge::{DiffRefs, ForgeProject, account_project, host_of, no_account};
+use crate::review::{
+    JobId, Load, Review, ReviewId, Target, ready_repo, repo_path, review_mut, take_id,
+};
+use crate::thread::{Note, Spot, Thread, ThreadList, load_threads, take_list};
+use crate::{Anchor, Effect, NoticeSource, State, retain_notices, show_notice};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ForgeWrite {
+    Comment {
+        draft: Draft,
+        old_path: Option<Arc<str>>,
+    },
+    Resolve {
+        thread_id: Arc<str>,
+        on: bool,
+    },
+    Delete {
+        thread_id: Arc<str>,
+        note_id: u64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PostState {
+    Running,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Post {
+    pub repo: Arc<Path>,
+    pub history: Target,
+    pub diff_refs: DiffRefs,
+    pub write: ForgeWrite,
+    pub state: PostState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostCall {
+    pub repo: Arc<Path>,
+    pub history: Target,
+    pub from: ForgeProject,
+    pub number: u64,
+    pub diff_refs: DiffRefs,
+    pub write: ForgeWrite,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    // the id of the note in GitLab's answer
+    Done(Option<u64>),
+    Refused(String),
+    Unknown(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostReply {
+    pub outcome: Outcome,
+    pub threads: Option<Result<ThreadList, String>>,
+}
+
+struct Route {
+    from: ForgeProject,
+    number: u64,
+    diff_refs: DiffRefs,
+}
+
+impl State {
+    pub fn posts_of(&self, review: &Review) -> impl Iterator<Item = (JobId, &Post)> {
+        let repo = repo_path(self, review.project_id);
+        let history = review.history.clone();
+        self.posts
+            .iter()
+            .filter(move |(_, post)| Some(&post.repo) == repo.as_ref() && post.history == history)
+            .map(|(job_id, post)| (*job_id, post))
+    }
+}
+
+// GitLab runs /merge, /close and the like from any comment
+pub fn outgoing(draft: &Draft) -> String {
+    let text = draft.body.replace('\r', "");
+    let lines: Vec<&str> = text.split('\n').collect();
+
+    // an HTML block, `>>>` or `$$` can swallow a fence line, and then no fence is certain
+    let mut certain = !lines.iter().any(|line| {
+        line.trim_start().starts_with('<') || line.starts_with(">>>") || line.starts_with("$$")
+    });
+    // without the offset a suggestion replaces only the last line of a range
+    let above = match &draft.anchor {
+        Anchor::Line { start, end, .. }
+            if start.side == LineSide::New && end.side == LineSide::New =>
+        {
+            end.line.checked_sub(start.line).filter(|&above| above > 0)
+        }
+        _ => None,
+    };
+
+    let mut fence_end = 0;
+    let mut sent = Vec::with_capacity(lines.len());
+    for (index, &line) in lines.iter().enumerate() {
+        let mut fenced = index < fence_end;
+        let mut suggestion = None;
+        if !fenced && let Some((run, info)) = fence(line) {
+            suggestion = above.filter(|_| info.trim() == "suggestion");
+            let close = lines[index + 1..]
+                .iter()
+                .position(|next| {
+                    fence(next).is_some_and(|(other, info)| {
+                        other.starts_with(run) && info.trim().is_empty()
+                    })
+                })
+                .map(|at| index + 1 + at);
+            // the first line that could close it has to do so beyond doubt
+            certain = certain
+                && line.starts_with(run)
+                && !(run.starts_with('`') && info.contains('`'))
+                && close.is_some_and(|at| lines[at].trim_start_matches(&run[..1]).is_empty());
+            if certain && let Some(at) = close {
+                fence_end = at + 1;
+                fenced = true;
+            }
+        }
+        sent.push(match suggestion {
+            Some(above) => format!("{}:-{above}+0", line.trim_end()),
+            None => escaped(line, fenced),
+        });
+    }
+    sent.join("\n")
+}
+
+fn fence(line: &str) -> Option<(&str, &str)> {
+    let rest = line.trim_start();
+    let mark = rest.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let info = rest.trim_start_matches(mark);
+    let run = &rest[..rest.len() - info.len()];
+    (run.len() >= 3).then_some((run, info))
+}
+
+fn escaped(line: &str, fenced: bool) -> String {
+    if !fenced && line.starts_with('/') && line[1..].starts_with(|c: char| c.is_ascii_alphabetic())
+    {
+        format!("\\{line}")
+    } else {
+        line.to_owned()
+    }
+}
+
+pub(crate) fn post_now(state: &mut State, review_id: ReviewId, input: DraftInput) -> Vec<Effect> {
+    if input.body.trim().is_empty() {
+        return Vec::new();
+    }
+    let Some(review) = state.reviews.get(&review_id) else {
+        return Vec::new();
+    };
+    if on_its_way(state, review, &input.anchor, &input.body) {
+        return Vec::new();
+    }
+
+    let (on_code, old_path) = match &input.anchor {
+        Anchor::Line { path, .. } | Anchor::File { path } => {
+            let file = review.files.iter().find(|file| file.new_path == *path);
+            (true, file.map(|file| file.old_path.clone()))
+        }
+        Anchor::Reply { .. } | Anchor::Edit { .. } | Anchor::General => (false, None),
+    };
+    // with commits unchecked the line numbers belong to another version
+    let other_lines = on_code && review.target != review.history;
+    let highest_listed = review.threads.found.as_ref().map(highest);
+
+    let route = if other_lines {
+        None
+    } else {
+        route(state, review_id)
+    };
+    // a draft that isn't sent gets no mark, or an equal comment would remove it
+    let newest = route.as_ref().and(highest_listed);
+    let draft = Draft {
+        draft_id: draft_id_for(state, review_id, input.draft_id),
+        anchor: input.anchor,
+        quote: input.quote,
+        body: input.body,
+        sent: newest,
+    };
+    let saved = put_draft(state, review_id, draft.clone());
+
+    match route {
+        // the post saves the drafts itself, and sends nothing if that fails
+        Some(route) => start(
+            state,
+            review_id,
+            route,
+            ForgeWrite::Comment { draft, old_path },
+        ),
+        None => saved,
+    }
+}
+
+pub(crate) fn resolve(
+    state: &mut State,
+    review_id: ReviewId,
+    thread_id: Arc<str>,
+    on: bool,
+) -> Vec<Effect> {
+    let Some(review) = state.reviews.get(&review_id) else {
+        return Vec::new();
+    };
+    let running = state.posts_of(review).any(|(_, post)| {
+        matches!(&post.write, ForgeWrite::Resolve { thread_id: other, .. } if *other == thread_id)
+    });
+    if running {
+        return Vec::new();
+    }
+    match route(state, review_id) {
+        Some(route) => start(
+            state,
+            review_id,
+            route,
+            ForgeWrite::Resolve { thread_id, on },
+        ),
+        None => Vec::new(),
+    }
+}
+
+pub(crate) fn delete_note(
+    state: &mut State,
+    review_id: ReviewId,
+    thread_id: Arc<str>,
+    note_id: u64,
+) -> Vec<Effect> {
+    let Some(review) = state.reviews.get(&review_id) else {
+        return Vec::new();
+    };
+    let running = state.posts_of(review).any(|(_, post)| {
+        matches!(&post.write, ForgeWrite::Delete { note_id: other, .. } if *other == note_id)
+    });
+    if running {
+        return Vec::new();
+    }
+    match route(state, review_id) {
+        Some(route) => start(
+            state,
+            review_id,
+            route,
+            ForgeWrite::Delete { thread_id, note_id },
+        ),
+        None => Vec::new(),
+    }
+}
+
+pub(crate) fn posted(state: &mut State, job_id: JobId, reply: PostReply) -> Vec<Effect> {
+    let Some(post) = Arc::make_mut(&mut state.posts).remove(&job_id) else {
+        return Vec::new();
+    };
+    let review_id = state
+        .reviews
+        .values()
+        .find(|review| {
+            review.history == post.history
+                && repo_path(state, review.project_id).as_ref() == Some(&post.repo)
+        })
+        .map(|review| review.review_id);
+
+    let mut effects = Vec::new();
+    let mut read_error = None;
+    // the list answers for a delete even if the review was left or has another version
+    let gone = match (&post.write, &reply.threads) {
+        (ForgeWrite::Delete { note_id, .. }, Some(Ok(found))) => !found
+            .threads
+            .iter()
+            .flat_map(|thread| &thread.notes)
+            .any(|note| note.note_id == *note_id),
+        _ => false,
+    };
+    if let Some(review_id) = review_id {
+        let note_id = match reply.outcome {
+            Outcome::Done(note_id) => note_id,
+            Outcome::Refused(_) | Outcome::Unknown(_) => None,
+        };
+        let mut newest = note_id;
+        // a list read for another version of the MR has its threads on other lines
+        let same_version = state
+            .reviews
+            .get(&review_id)
+            .is_some_and(|review| review.diff_refs.as_ref() == Some(&post.diff_refs));
+        match reply.threads.filter(|_| same_version) {
+            Some(Ok(found)) => {
+                newest = newest.max(Some(highest(&found)));
+                if let Some(review) = state.reviews.get(&review_id) {
+                    // this list is newer than the one a running load asked for
+                    if let Load::Loading { job_id } = review.threads.load {
+                        effects.push(Effect::Cancel(job_id));
+                    }
+                    let old = review.threads.found.clone();
+                    take_list(state, review_id, old, found);
+                }
+            }
+            Some(Err(text)) => {
+                if let Some(review) = review_mut(state, review_id)
+                    && !matches!(review.threads.load, Load::Loading { .. })
+                {
+                    review.threads.load = Load::Failed(text.as_str().into());
+                }
+                read_error = Some(text);
+            }
+            None if !same_version => effects.extend(load_threads(state, review_id)),
+            None => {}
+        }
+        effects.extend(settle_post(
+            state,
+            review_id,
+            &post,
+            &reply.outcome,
+            note_id,
+            newest,
+        ));
+    }
+
+    let unread = review_id
+        .and_then(|review_id| state.reviews.get(&review_id))
+        .is_none_or(|review| review.stored != Stored::Loaded);
+    match reply.outcome {
+        Outcome::Done(_) => {
+            // no drafts in memory to settle, so the file loses it
+            if unread && let ForgeWrite::Comment { draft, .. } = &post.write {
+                effects.push(Effect::ForgetDraft(
+                    post.repo.clone(),
+                    post.history.clone(),
+                    draft.clone(),
+                ));
+            }
+            let done = match &post.write {
+                ForgeWrite::Comment { draft, .. } => match draft.anchor {
+                    Anchor::Edit { .. } => Some("saved"),
+                    _ => Some("posted"),
+                },
+                ForgeWrite::Delete { .. } => Some("deleted"),
+                ForgeWrite::Resolve { .. } => None,
+            };
+            if let (Some(error), Some(done)) = (read_error, done) {
+                let text =
+                    format!("The comment is {done}, but the comments couldn't be loaded: {error}");
+                show_notice(state, NoticeSource::Action, text);
+            }
+        }
+        Outcome::Unknown(_) if gone => {}
+        Outcome::Refused(text) | Outcome::Unknown(text) => {
+            failed(state, review_id, job_id, post, text)
+        }
+    }
+    effects
+}
+
+pub(crate) fn settle(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
+    settle_without(state, review_id, Vec::new())
+}
+
+fn route(state: &mut State, review_id: ReviewId) -> Option<Route> {
+    let review = state.reviews.get(&review_id)?;
+    let Target::Mr { project, number } = &review.history else {
+        return None;
+    };
+    let number = *number;
+    // a post saves the drafts it carries: before they are read that would overwrite the file
+    let diff_refs = review
+        .diff_refs
+        .clone()
+        .filter(|_| review.stored == Stored::Loaded);
+    let Some(diff_refs) = diff_refs else {
+        let text = format!("!{number} isn't loaded yet");
+        show_notice(state, NoticeSource::Action, text);
+        return None;
+    };
+    let repo = ready_repo(state, review.project_id)?;
+
+    let Some(from) = account_project(repo, &state.settings.accounts, project) else {
+        let text = no_account(host_of(project), false);
+        show_notice(state, NoticeSource::Action, text);
+        return None;
+    };
+    Some(Route {
+        from,
+        number,
+        diff_refs,
+    })
+}
+
+fn start(state: &mut State, review_id: ReviewId, route: Route, write: ForgeWrite) -> Vec<Effect> {
+    let Some(review) = state.reviews.get(&review_id) else {
+        return Vec::new();
+    };
+    let Some(repo) = repo_path(state, review.project_id) else {
+        return Vec::new();
+    };
+    let history = review.history.clone();
+    let drafts = review.drafts.clone();
+    retain_notices(state, |notice| notice.source != NoticeSource::Action);
+
+    let job_id = JobId(take_id(state));
+    let post = Post {
+        repo: repo.clone(),
+        history: history.clone(),
+        diff_refs: route.diff_refs.clone(),
+        write: write.clone(),
+        state: PostState::Running,
+    };
+    Arc::make_mut(&mut state.posts).insert(job_id, post);
+    let call = PostCall {
+        repo,
+        history,
+        from: route.from,
+        number: route.number,
+        diff_refs: route.diff_refs,
+        write,
+    };
+    vec![Effect::Post(job_id, call, drafts)]
+}
+
+// draft ids are new after every load from disk, so anchor and text name a draft
+fn on_its_way(state: &State, review: &Review, anchor: &Anchor, body: &str) -> bool {
+    state.posts_of(review).any(|(_, post)| {
+        post.state == PostState::Running
+            && matches!(
+                &post.write,
+                ForgeWrite::Comment { draft, .. }
+                    if draft.anchor == *anchor && *draft.body == *body
+            )
+    })
+}
+
+fn settle_post(
+    state: &mut State,
+    review_id: ReviewId,
+    post: &Post,
+    outcome: &Outcome,
+    note_id: Option<u64>,
+    newest: Option<u64>,
+) -> Vec<Effect> {
+    let Some(review) = state.reviews.get(&review_id) else {
+        return Vec::new();
+    };
+    let mut drafts = review.drafts.to_vec();
+
+    // posts take turns, so no note of this answer belongs to a comment still waiting
+    if let Some(newest) = newest {
+        for draft in &mut drafts {
+            if on_its_way(state, review, &draft.anchor, &draft.body) {
+                draft.sent = draft.sent.map(|sent| sent.max(newest));
+            }
+        }
+    }
+    if let ForgeWrite::Comment { draft: posted, .. } = &post.write
+        && let Some(index) = drafts
+            .iter()
+            .position(|draft| draft.anchor == posted.anchor && draft.body == posted.body)
+    {
+        match outcome {
+            Outcome::Done(_) => {
+                drafts.remove(index);
+            }
+            Outcome::Refused(_) => drafts[index].sent = None,
+            Outcome::Unknown(_) => {}
+        }
+    }
+
+    let mut effects = if drafts[..] == review.drafts[..] {
+        Vec::new()
+    } else {
+        set_drafts(state, review_id, drafts)
+    };
+    if !matches!(outcome, Outcome::Refused(_)) {
+        let taken = note_id.into_iter().collect();
+        effects.extend(settle_without(state, review_id, taken));
+    }
+    effects
+}
+
+// `taken` holds the used notes: one note settles one draft at most
+fn settle_without(state: &mut State, review_id: ReviewId, mut taken: Vec<u64>) -> Vec<Effect> {
+    let Some(review) = state.reviews.get(&review_id) else {
+        return Vec::new();
+    };
+    let Some(found) = &review.threads.found else {
+        return Vec::new();
+    };
+
+    let mut drafts = review.drafts.to_vec();
+    drafts.retain(|draft| {
+        if on_its_way(state, review, &draft.anchor, &draft.body) {
+            return true;
+        }
+        match arrival(draft, found, &taken) {
+            Some(note_id) => {
+                taken.push(note_id);
+                false
+            }
+            None => true,
+        }
+    });
+    if drafts.len() == review.drafts.len() {
+        return Vec::new();
+    }
+    set_drafts(state, review_id, drafts)
+}
+
+fn arrival(draft: &Draft, found: &ThreadList, taken: &[u64]) -> Option<u64> {
+    let sent = draft.sent?;
+    let me = found.me;
+    let text = outgoing(draft);
+    found
+        .threads
+        .iter()
+        .flat_map(|thread| in_place(thread, &draft.anchor))
+        .filter(|note| Some(note.author_id) == me)
+        .filter(|note| match &draft.anchor {
+            Anchor::Edit { note_id, .. } => note.note_id == *note_id,
+            _ => note.note_id > sent && !taken.contains(&note.note_id),
+        })
+        .find(|note| note.body.replace('\r', "").trim_end() == text.trim_end())
+        .map(|note| note.note_id)
+}
+
+// the notes of a thread that a comment at `anchor` can have become
+fn in_place<'a>(thread: &'a Thread, anchor: &Anchor) -> &'a [Note] {
+    let first = thread.notes.get(..1).unwrap_or_default();
+    match (anchor, &thread.spot) {
+        (Anchor::Reply { thread_id } | Anchor::Edit { thread_id, .. }, _)
+            if *thread_id == thread.thread_id =>
+        {
+            &thread.notes
+        }
+        (Anchor::General, Spot::General) => first,
+        (Anchor::Line { .. } | Anchor::File { .. }, Spot::Diff(at))
+            if path_and_end(at) == path_and_end(anchor) =>
+        {
+            first
+        }
+        (Anchor::Line { path, .. } | Anchor::File { path }, Spot::Outdated(at))
+            if path_and_end(at).is_some_and(|(other, _)| other == &**path) =>
+        {
+            first
+        }
+        _ => &[],
+    }
+}
+
+fn path_and_end(anchor: &Anchor) -> Option<(&str, Option<LineRef>)> {
+    match anchor {
+        Anchor::Line { path, end, .. } => Some((path, Some(*end))),
+        Anchor::File { path } => Some((path, None)),
+        Anchor::Reply { .. } | Anchor::Edit { .. } | Anchor::General => None,
+    }
+}
+
+fn highest(found: &ThreadList) -> u64 {
+    found
+        .threads
+        .iter()
+        .flat_map(|thread| &thread.notes)
+        .map(|note| note.note_id)
+        .max()
+        .unwrap_or(0)
+}
+
+fn failed(state: &mut State, review_id: Option<ReviewId>, job_id: JobId, post: Post, text: String) {
+    let review = review_id
+        .and_then(|review_id| state.reviews.get(&review_id))
+        .filter(|review| review.stored == Stored::Loaded);
+    let Some(review) = review else {
+        if let Target::Mr { number, .. } = post.history {
+            show_notice(state, NoticeSource::Action, format!("!{number}: {text}"));
+        }
+        return;
+    };
+
+    if let ForgeWrite::Comment { draft, .. } = &post.write {
+        let there = review
+            .drafts
+            .iter()
+            .any(|other| other.anchor == draft.anchor && other.body == draft.body);
+        // the list showed that it arrived
+        if !there {
+            return;
+        }
+        let post = Post {
+            state: PostState::Failed,
+            ..post
+        };
+        Arc::make_mut(&mut state.posts).insert(job_id, post);
+    }
+    show_notice(state, NoticeSource::Action, text);
+}

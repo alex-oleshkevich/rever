@@ -8,20 +8,25 @@ use std::{
 };
 
 use reqwest::{
-    Certificate, Client, Response, StatusCode, Url,
-    header::{AUTHORIZATION, HeaderValue, LOCATION, RETRY_AFTER},
+    Certificate, Client, Method, Response, StatusCode, Url,
+    header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue, LOCATION, RETRY_AFTER},
     redirect::Policy,
 };
-use rever_model::{Account, AccountCall, AccountError, AccountInput, AccountReply, Secret};
+use rever_model::{
+    Account, AccountCall, AccountError, AccountInput, AccountReply, Secret, display_lines,
+};
 use serde_json::Value;
 use tokio::task::spawn_blocking;
 use tracing::{info, warn};
 
-use crate::tokens::Tokens;
+use crate::{mr::lacks, tokens::Tokens};
 
 const REQUEST_SECS: u64 = 20;
 // a page of 100 merge requests with their descriptions
 const BODY_LIMIT: usize = 16 * 1024 * 1024;
+const PAGE_SIZE: u32 = 100;
+const PAGE_LIMIT: u32 = 50;
+const PAGES_LIMIT: usize = 64 * 1024 * 1024;
 const TEXT_LIMIT: usize = 200;
 const WAIT_SECS: u64 = 60;
 const MAX_WAIT_SECS: u64 = 3600;
@@ -213,6 +218,12 @@ impl Answer {
     }
 }
 
+pub(crate) enum Sent {
+    Done(Option<u64>),
+    Refused(String),
+    Unknown(String),
+}
+
 pub(crate) struct Http {
     client: Client,
     url: Url,
@@ -256,11 +267,41 @@ impl Http {
         })
     }
 
+    pub(crate) fn url(&self) -> &Url {
+        &self.url
+    }
+
     pub(crate) async fn get(&self, path: &str) -> Result<Answer, AccountError> {
+        Ok(self.ask(path).await?.0)
+    }
+
+    pub(crate) async fn get_all(&self, path: &str) -> Result<Answer, AccountError> {
+        let mut all = Vec::new();
+        let mut page = 1;
+        let mut size = 0;
+        loop {
+            let paged = format!("{path}?per_page={PAGE_SIZE}&page={page}");
+            let (answer, next, read) = self.ask(&paged).await?;
+            let entries = match answer {
+                Answer::Found(Value::Array(entries)) => entries,
+                Answer::Found(_) => return Err(not_gitlab(&host(&self.url))),
+                refused => return Ok(refused),
+            };
+            all.extend(entries);
+            size += read;
+            // GitLab hides unreadable entries after paging: a short or empty page isn't the last
+            match next {
+                Some(next) if next > page && next <= PAGE_LIMIT && size <= PAGES_LIMIT => {
+                    page = next
+                }
+                _ => return Ok(Answer::Found(Value::Array(all))),
+            }
+        }
+    }
+
+    async fn ask(&self, path: &str) -> Result<(Answer, Option<u32>, usize), AccountError> {
         let server = host(&self.url);
-        let mut authorization = HeaderValue::from_str(&format!("Bearer {}", self.token.expose()))
-            .map_err(|_| rejected(&server))?;
-        authorization.set_sensitive(true);
+        let authorization = self.authorization()?;
 
         let started = Instant::now();
         let response = self
@@ -272,12 +313,24 @@ impl Http {
             .map_err(|error| self.lost(error))?;
         let status = response.status();
         let elapsed_ms = started.elapsed().as_millis() as u64;
-        info!(path, status = status.as_u16(), elapsed_ms, "forge request");
+        info!(
+            method = "GET",
+            path,
+            status = status.as_u16(),
+            elapsed_ms,
+            "forge request"
+        );
+        // before the body: reading it consumes the response
+        let next = response
+            .headers()
+            .get("x-next-page")
+            .and_then(|value| value.to_str().ok()?.parse().ok());
 
-        match status {
+        let mut size = 0;
+        let answer = match status {
             StatusCode::UNAUTHORIZED => Err(rejected(&server)),
             StatusCode::FORBIDDEN => {
-                if self.json(response).await?["error"] == "insufficient_granular_scope" {
+                if self.json(response).await?.0["error"] == "insufficient_granular_scope" {
                     Ok(Answer::NoPermission)
                 } else {
                     Err(failed(format!(
@@ -285,17 +338,7 @@ impl Http {
                     )))
                 }
             }
-            StatusCode::TOO_MANY_REQUESTS => {
-                let seconds = response
-                    .headers()
-                    .get(RETRY_AFTER)
-                    .and_then(|value| value.to_str().ok()?.parse().ok())
-                    .unwrap_or(WAIT_SECS)
-                    .clamp(1, MAX_WAIT_SECS);
-                Err(failed(format!(
-                    "{server} rate limit: try again in {seconds} s"
-                )))
-            }
+            StatusCode::TOO_MANY_REQUESTS => Err(rate_limited(&server, &response)),
             status if status.is_server_error() => Err(failed(format!(
                 "{server} answered with error {}",
                 status.as_u16()
@@ -303,26 +346,128 @@ impl Http {
             StatusCode::NOT_FOUND => Ok(Answer::NotFound),
             status if status.is_redirection() => self.redirected(&response),
             status if status.is_success() => {
-                let answer = self.json(response).await?;
+                let (answer, read) = self.json(response).await?;
+                size = read;
                 if answer.is_null() {
                     return Err(not_gitlab(&server));
                 }
                 Ok(Answer::Found(answer))
             }
             _ => Err(not_gitlab(&server)),
+        };
+        answer.map(|answer| (answer, next, size))
+    }
+
+    // missing: the text of a 404
+    pub(crate) async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        permission: &str,
+        missing: &str,
+    ) -> Sent {
+        let server = host(&self.url);
+        let authorization = match self.authorization() {
+            Ok(authorization) => authorization,
+            Err(error) => return Sent::Refused(error.text().to_owned()),
+        };
+        let url = format!("{}/api/v4{path}", account_url(&self.url));
+        let mut request = self
+            .client
+            .request(method.clone(), url)
+            .header(AUTHORIZATION, authorization);
+        if let Some(body) = body {
+            request = request
+                .header(CONTENT_TYPE, "application/json")
+                .body(serde_json::to_vec(body).unwrap_or_default());
+        }
+
+        let started = Instant::now();
+        match request.send().await {
+            Ok(response) => {
+                let status = response.status();
+                info!(
+                    method = method.as_str(),
+                    path,
+                    status = status.as_u16(),
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "forge request"
+                );
+                match status {
+                    StatusCode::NO_CONTENT => Sent::Done(None),
+                    StatusCode::OK | StatusCode::CREATED => {
+                        let answer = self.json(response).await.unwrap_or_default().0;
+                        // a proxy's login page answers 200 too
+                        if answer.is_null() {
+                            return Sent::Unknown(not_gitlab(&server).text().to_owned());
+                        }
+                        // a new discussion holds its note, the answer to a reply is the note
+                        let note_id = answer["notes"][0]["id"]
+                            .as_u64()
+                            .or_else(|| answer["id"].as_u64());
+                        // only a POST makes a note: a resolve answers with the thread's old ones
+                        Sent::Done(note_id.filter(|_| method == Method::POST))
+                    }
+                    status if status.is_server_error() => {
+                        Sent::Unknown(format!("{server} answered with error {}", status.as_u16()))
+                    }
+                    status if status.is_success() => {
+                        Sent::Unknown(not_gitlab(&server).text().to_owned())
+                    }
+                    StatusCode::UNAUTHORIZED => Sent::Refused(rejected(&server).text().to_owned()),
+                    StatusCode::FORBIDDEN => {
+                        let answer = self.json(response).await.unwrap_or_default().0;
+                        Sent::Refused(match answer["error"].as_str() {
+                            Some("insufficient_granular_scope") => lacks(permission),
+                            Some("insufficient_scope") => "The token lacks the scope api".into(),
+                            _ => format!("{server} doesn't let your account do this"),
+                        })
+                    }
+                    StatusCode::NOT_FOUND => Sent::Refused(missing.to_owned()),
+                    StatusCode::TOO_MANY_REQUESTS => {
+                        Sent::Refused(rate_limited(&server, &response).text().to_owned())
+                    }
+                    status => {
+                        let answer = self.json(response).await.unwrap_or_default().0;
+                        let message = answer["message"]
+                            .as_str()
+                            .or_else(|| answer["error"].as_str());
+                        Sent::Refused(match message {
+                            Some(message) => {
+                                let message = display_lines(message).replace('\n', " ");
+                                format!("{server} refused this: {}", cut(&message))
+                            }
+                            None => format!("{server} refused this ({})", status.as_u16()),
+                        })
+                    }
+                }
+            }
+            Err(error) if error.is_connect() => Sent::Refused(self.lost(error).text().to_owned()),
+            Err(error) => Sent::Unknown(self.lost(error).text().to_owned()),
         }
     }
 
+    fn authorization(&self) -> Result<HeaderValue, AccountError> {
+        let mut authorization = HeaderValue::from_str(&format!("Bearer {}", self.token.expose()))
+            .map_err(|_| rejected(&host(&self.url)))?;
+        authorization.set_sensitive(true);
+        Ok(authorization)
+    }
+
     // Null: not JSON, or over the limit
-    async fn json(&self, mut response: Response) -> Result<Value, AccountError> {
+    async fn json(&self, mut response: Response) -> Result<(Value, usize), AccountError> {
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|error| self.lost(error))? {
             if body.len() + chunk.len() > BODY_LIMIT {
-                return Ok(Value::Null);
+                return Ok((Value::Null, 0));
             }
             body.extend_from_slice(&chunk);
         }
-        Ok(serde_json::from_slice(&body).unwrap_or_default())
+        Ok((
+            serde_json::from_slice(&body).unwrap_or_default(),
+            body.len(),
+        ))
     }
 
     // of Location only host and port are shown: the rest is the server's text
@@ -350,6 +495,16 @@ impl Http {
             (false, cause) => failed(format!("Couldn't reach {}: {cause}", host(&self.url))),
         }
     }
+}
+
+fn rate_limited(server: &str, response: &Response) -> AccountError {
+    let seconds = response
+        .headers()
+        .get(RETRY_AFTER)
+        .and_then(|value| value.to_str().ok()?.parse().ok())
+        .unwrap_or(WAIT_SECS)
+        .clamp(1, MAX_WAIT_SECS);
+    failed(format!("{server} rate limit: try again in {seconds} s"))
 }
 
 fn certificates(path: &Path) -> Result<Vec<Certificate>, AccountError> {

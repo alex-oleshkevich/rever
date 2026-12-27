@@ -15,10 +15,10 @@ use gpui_kit::{
 };
 
 pub use chrome::{
-    EMPTY_MAX_WIDTH, empty_state, failed_state, icon_button, muted_picker, notice_button,
-    outline_button, page_tab, panel_head, panel_title, picker, primary_button, segment_button,
-    segment_group, setting_row, start_row, status_bar, status_note, tab_button, text_button,
-    title_bar, window_controls,
+    EMPTY_MAX_WIDTH, empty_state, failed_state, icon_button, inset_ring, muted_picker,
+    notice_button, outline_button, page_tab, panel_head, panel_title, picker, primary_button,
+    segment_button, segment_group, setting_row, start_row, status_bar, status_note, tab_button,
+    text_button, title_bar, window_controls,
 };
 pub use keys::{hint, key_text, keycaps};
 pub use menu::{MENU_ROW_HEIGHT, menu, menu_entry, menu_entry_with_disabled};

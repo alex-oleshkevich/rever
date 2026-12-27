@@ -255,7 +255,11 @@ pub fn apply_theme(
             palette.text,
         );
         fill(
-            [&mut colors.muted_foreground, &mut colors.tab_foreground],
+            [
+                &mut colors.muted_foreground,
+                &mut colors.tab_foreground,
+                &mut colors.table_head_foreground,
+            ],
             palette.muted,
         );
         fill(
@@ -266,6 +270,7 @@ pub fn apply_theme(
                 &mut colors.secondary_hover,
                 &mut colors.list_hover,
                 &mut colors.tab_active,
+                &mut colors.table_head,
             ],
             palette.hover,
         );

@@ -6342,6 +6342,7 @@ dependencies = [
  "apple-native-keyring-store",
  "etcetera",
  "keyring-core",
+ "markdown",
  "reqwest",
  "rever-model",
  "rever-testkit",
@@ -6394,6 +6395,7 @@ name = "rever-testkit"
 version = "0.0.0"
 dependencies = [
  "rustls",
+ "serde_json",
  "tempfile",
 ]
 

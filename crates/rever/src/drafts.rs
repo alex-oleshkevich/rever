@@ -5,7 +5,9 @@ use gpui_kit::{
     SharedString,
     component::diff::{DiffLinePosition, DiffLineRange, DiffSide},
 };
-use rever_core::{Anchor, Draft, DraftInput, FileDiff, LineRef, LineSide};
+use rever_core::{
+    Anchor, Draft, DraftInput, FileDiff, LineRef, LineSide, Review, Spot, Target, Thread,
+};
 
 use crate::{
     nav::{NavLine, nav_lines},
@@ -27,11 +29,20 @@ pub enum Place {
     Line(DiffLinePosition),
     File(SharedString),
     Gone,
+    Thread(Arc<str>),
+    Overview,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlacedDraft {
     pub draft: Draft,
+    pub place: Place,
+    pub order: (usize, Option<usize>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlacedThread {
+    pub thread: Arc<Thread>,
     pub place: Place,
     pub order: (usize, Option<usize>),
 }
@@ -64,7 +75,7 @@ pub fn place_drafts(files: &[Arc<FileDiff>], drafts: &[Draft]) -> Arc<[PlacedDra
     let mut placed: Vec<PlacedDraft> = drafts
         .iter()
         .map(|draft| {
-            let (place, order) = locate(files, draft, &mut parsed);
+            let (place, order) = locate(files, &draft.anchor, Some(&draft.quote), &mut parsed);
             PlacedDraft {
                 draft: draft.clone(),
                 place,
@@ -76,8 +87,74 @@ pub fn place_drafts(files: &[Arc<FileDiff>], drafts: &[Draft]) -> Arc<[PlacedDra
     placed.into()
 }
 
+pub fn place_threads(review: &Review) -> Arc<[PlacedThread]> {
+    let Some(found) = &review.threads.found else {
+        return Arc::from([]);
+    };
+
+    // line numbers are the whole MR's: a narrower diff shares only its new side, and only at the head
+    let whole = matches!(review.target, Target::Mr { .. });
+    let at_head = match (&review.target, &review.diff_refs) {
+        (Target::Commit { sha } | Target::Range { to: sha, .. }, Some(refs)) => {
+            *sha == refs.head_sha
+        }
+        _ => false,
+    };
+
+    let mut parsed = HashMap::new();
+    let mut placed: Vec<PlacedThread> = found
+        .threads
+        .iter()
+        .map(|thread| {
+            let (place, order) = match &thread.spot {
+                Spot::Diff(anchor @ Anchor::Line { path, start, end }) => {
+                    #[rustfmt::skip]
+                    let numbers_hold = whole || (at_head && start.side == LineSide::New && end.side == LineSide::New);
+                    if numbers_hold {
+                        locate(&review.files, anchor, None, &mut parsed)
+                    } else {
+                        let file = Anchor::File { path: path.clone() };
+                        locate(&review.files, &file, None, &mut parsed)
+                    }
+                }
+                Spot::Diff(anchor) => locate(&review.files, anchor, None, &mut parsed),
+                Spot::General | Spot::Outdated(_) => (Place::Gone, (usize::MAX, None)),
+            };
+            PlacedThread {
+                thread: thread.clone(),
+                place,
+                order,
+            }
+        })
+        .collect();
+    placed.sort_by_key(|item| item.order);
+    placed.into()
+}
+
+pub(crate) fn edited_note(anchor: &Anchor) -> Option<u64> {
+    match anchor {
+        Anchor::Edit { note_id, .. } => Some(*note_id),
+        _ => None,
+    }
+}
+
+// false for an edit whose note is gone
+pub(crate) fn in_thread(thread: &Thread, anchor: &Anchor) -> bool {
+    match anchor {
+        Anchor::Reply { thread_id } => thread.thread_id == *thread_id,
+        Anchor::Edit { thread_id, note_id } => {
+            thread.thread_id == *thread_id
+                && thread.notes.iter().any(|note| note.note_id == *note_id)
+        }
+        _ => false,
+    }
+}
+
 pub fn location(anchor: &Anchor) -> String {
     match anchor {
+        Anchor::Reply { .. } => "Reply".into(),
+        Anchor::Edit { .. } => "Edit comment".into(),
+        Anchor::General => "Overview".into(),
         Anchor::File { path } => path.to_string(),
         Anchor::Line { path, start, end } => {
             if start.side == end.side && start.line != end.line {
@@ -156,11 +233,16 @@ pub fn export_markdown(title: &str, drafts: &[PlacedDraft]) -> String {
 
 fn locate<'a>(
     files: &'a [Arc<FileDiff>],
-    draft: &Draft,
+    anchor: &Anchor,
+    quote: Option<&str>,
     parsed: &mut HashMap<usize, (Vec<NavLine>, Vec<&'a str>)>,
 ) -> (Place, (usize, Option<usize>)) {
-    let path = match &draft.anchor {
+    let path = match anchor {
         Anchor::Line { path, .. } | Anchor::File { path } => path,
+        Anchor::Reply { thread_id } | Anchor::Edit { thread_id, .. } => {
+            return (Place::Thread(thread_id.clone()), (usize::MAX, None));
+        }
+        Anchor::General => return (Place::Overview, (usize::MAX, None)),
     };
     let Some((file_ix, file)) = files
         .iter()
@@ -172,7 +254,7 @@ fn locate<'a>(
 
     let shown = SharedString::from(path);
     let on_file = (Place::File(shown.clone()), (file_ix, None));
-    let Anchor::Line { start, end, .. } = &draft.anchor else {
+    let Anchor::Line { start, end, .. } = anchor else {
         return on_file;
     };
 
@@ -193,7 +275,7 @@ fn locate<'a>(
         return on_file;
     };
     let picked = build(lines, texts, first, last);
-    if picked.quote != *draft.quote {
+    if quote.is_some_and(|quote| picked.quote != *quote) {
         return on_file;
     }
     (Place::Line(picked.end), (file_ix, Some(last)))

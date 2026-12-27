@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use rever_model::{
     Account, Anchor, Commit, DiffRefs, Draft, DraftInput, Effect, ForgeCall, ForgeProject,
-    ForgeReply, GitJob, GitOutput, JobId, LineRef, LineSide, Listing, Load, Mr, MrGroups, Msg,
-    NoticeSource, Part, ProjectId, Remote, Repo, Review, SavedReview, Settings, Source, State,
-    Target, UiMsg, reads_as_mr, update,
+    ForgeReply, GitJob, GitOutput, JobId, LineRef, LineSide, Listing, Load, Mr, MrGroups, MrInfo,
+    MrState, Msg, NoticeSource, Part, ProjectId, Remote, Repo, Review, SavedReview, Settings,
+    Source, State, Target, ThreadList, UiMsg, reads_as_mr, update,
 };
 
 const GITLAB: &str = "https://gitlab.com";
@@ -128,6 +128,7 @@ fn mr() -> Target {
 fn refs() -> DiffRefs {
     DiffRefs {
         base_sha: "b".repeat(40).into(),
+        start_sha: "s".repeat(40).into(),
         head_sha: "h".repeat(40).into(),
     }
 }
@@ -158,8 +159,30 @@ fn asked() -> (State, JobId) {
     (state, calls[0].0)
 }
 
+fn info() -> MrInfo {
+    MrInfo {
+        title: "Fix token refresh race".into(),
+        state: MrState::Open,
+        author: "devbot".into(),
+        description: "".into(),
+        project_url: "https://gitlab.com/acme/api".into(),
+    }
+}
+
+// the effects of the MR's answer; the threads it asks for arrive at once
 fn answered(state: &mut State, job_id: JobId) -> Vec<Effect> {
-    update(state, Msg::Forge(job_id, Ok(ForgeReply::Refs(refs()))))
+    let mut effects = update(
+        state,
+        Msg::Forge(job_id, Ok(ForgeReply::Opened(refs(), info()))),
+    );
+    let asked = effects
+        .iter()
+        .position(|effect| matches!(effect, Effect::Forge(_, ForgeCall::Threads { .. })));
+    if let Some(Effect::Forge(threads_id, _)) = asked.map(|index| effects.remove(index)) {
+        let found = ForgeReply::Threads(ThreadList::default());
+        update(state, Msg::Forge(threads_id, Ok(found)));
+    }
+    effects
 }
 
 // !482 with 2 commits, the newest first, and a saved draft

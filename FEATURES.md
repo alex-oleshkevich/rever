@@ -227,14 +227,14 @@ Review the MRs of an open repository. Needs: E8, E13.
 
 Read and answer an MR's discussion. Needs: E11, E14.
 
-- 📋 Overview: description, general discussion with replies, outdated threads with their file and line; sanitized markdown
-- 📋 Changes sidebar: the Overview at the top
-- 📋 The MR's title and state in the picker button and the Overview header
-- 📋 Existing threads inline: reply, resolve, unresolve
-- 📋 **Comment now** (`Ctrl+Shift+Enter`): posts at once with a "Posting…" state; on failure the text returns to the composer
-- 📋 Reply now (`Enter` in a reply field), with GitHub's root comment id
-- 📋 Edit and delete your own posted comments, where the forge allows
-- 📋 `Shift+N` / `Shift+P` and "Go to thread…" over unresolved threads
+- ✅ Overview: description, general discussion with replies, outdated threads with their file and line; sanitized markdown
+- ✅ Changes sidebar: the Overview at the top
+- ✅ The MR's title in the picker button, its title and state in the Overview header
+- ✅ Existing threads inline: reply, resolve, unresolve
+- ✅ **Comment now** (`Ctrl+Shift+Enter`): posts at once with a "Posting…" state; on failure the text returns to the composer
+- ✅ Reply now (`Enter` in a reply field)
+- ✅ Edit and delete your own posted comments, where the forge allows
+- ✅ `Shift+N` / `Shift+P` and "Go to thread…" over unresolved threads
 
 ## E16. When the head moves (M)
 

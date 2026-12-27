@@ -41,23 +41,27 @@ use tracing::{debug, info, warn};
 
 use crate::{
     changes::ChangesView,
-    commands::{self, Overlay, short_location},
+    commands::{self, Overlay, ThreadGoal, short_location, thread_rows},
     commit_box::CommitBox,
-    drafts::{Place, PlacedDraft, export_markdown, place_drafts, restore_input},
+    drafts::{
+        Place, PlacedDraft, PlacedThread, export_markdown, place_drafts, place_threads,
+        restore_input,
+    },
     explorer::ExplorerView,
     file_view::{FileView, code_size},
     history::HistoryView,
     keymap,
     review_pane::{
-        AddComment, CancelComment, Comment, NextChange, NextFile, NextLine, NextThread,
+        AddComment, CancelComment, Comment, CommentNow, NextChange, NextFile, NextLine, NextThread,
         OpenInEditor, PaneEvent, PreviousChange, PreviousFile, PreviousLine, PreviousThread,
         ReviewPane, SPLIT_MIN_WIDTH, StageHunk, StageHunkAndPrevious, SuggestChange,
     },
     settings::{OpenSettings, SettingsView, settings_window_options},
-    sidebar::{SidebarEvent, select_first, selected_file},
+    sidebar::{OVERVIEW, SidebarEvent, select_first, selected_file},
     targets::{
         active_project, active_review, display_text, listed_mr, mr_note, mr_sections, open_item,
-        project_sections, split_name, target_items, target_label, text_tooltip, title_target,
+        project_sections, review_label, split_name, target_items, target_label, text_tooltip,
+        title_target,
     },
 };
 
@@ -74,7 +78,7 @@ const TOGGLE_WIDTH: f32 = 26.;
 const TOGGLE_HEIGHT: f32 = 24.;
 const TOGGLE_RADIUS: f32 = 4.;
 const HEAD_BUTTON_HEIGHT: f32 = 24.;
-const MESSAGE_PADDING: f32 = 6.;
+const MESSAGE_PADDING: f32 = 2.;
 const NOTICE_GAP: f32 = 2.;
 const TITLE_GAP: f32 = 2.;
 const START_PADDING: f32 = 24.;
@@ -195,8 +199,9 @@ fn running_job(state: &State) -> Option<JobId> {
     if let ProjectLoad::Loading { job_id } = active_project(state)?.load {
         return Some(job_id);
     }
-    match active_review(state)?.load {
-        Load::Loading { job_id } => Some(job_id),
+    let review = active_review(state)?;
+    match (&review.load, &review.threads.load) {
+        (Load::Loading { job_id }, _) | (_, Load::Loading { job_id }) => Some(*job_id),
         _ => None,
     }
 }
@@ -300,6 +305,7 @@ pub struct Workspace {
     file_view: Entity<FileView>,
     split_hid_assistant: bool,
     drafts: Arc<[PlacedDraft]>,
+    threads: Arc<[PlacedThread]>,
     export: Option<Export>,
     copy_focus: FocusHandle,
     undo: Option<(&'static str, UiMsg)>,
@@ -588,6 +594,7 @@ impl Workspace {
             file_view,
             split_hid_assistant: false,
             drafts: Arc::default(),
+            threads: Arc::default(),
             export: None,
             copy_focus: cx.focus_handle(),
             undo: None,
@@ -681,9 +688,24 @@ impl Workspace {
             }
         }
 
+        let threads_changed = match (active_review(old), review) {
+            (Some(old), Some(new)) => {
+                old.review_id != new.review_id
+                    || !Arc::ptr_eq(&old.files, &new.files)
+                    || old.target != new.target
+                    || old.threads.found != new.threads.found
+                    || old.diff_refs != new.diff_refs
+            }
+            (None, None) => false,
+            _ => true,
+        };
+        if threads_changed {
+            self.threads = review.map_or_else(Arc::default, |review| place_threads(review));
+        }
+
         let job = running_job(&state);
         // a finished job leaves the note: the pane still parses the diff
-        if job.is_some() && job != running_job(old) {
+        if job.is_some() && running_job(old).is_none() {
             self.loading_note = false;
             self.loading_task = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor()
@@ -739,7 +761,9 @@ impl Workspace {
             self.close_pickers(window, cx);
         }
 
-        let shown = review.filter(|review| review.load == Load::Ready || !review.files.is_empty());
+        let shown = review.filter(|review| {
+            review.load == Load::Ready || !review.files.is_empty() || review.mr.is_some()
+        });
         let diff = self.review_pane.read(cx).diff().read(cx).focus_handle(cx);
         let editor = self.file_view.read(cx).editor_focus(cx);
         let diff_gone = diff_shown(old) && !diff_shown(&state) && diff.contains_focused(window, cx);
@@ -772,6 +796,24 @@ impl Workspace {
                     pane.show_drafts(self.drafts.clone(), cx);
                 }
             });
+        }
+        if let Some(review) = review.filter(|_| review_changed) {
+            self.review_pane.update(cx, |pane, cx| {
+                pane.show_threads(review, self.threads.clone(), cx)
+            });
+            // the diff takes the focus with its files, which come later or never
+            if self.overview_on_screen(cx) && self.focus.is_focused(window) {
+                self.restore_focus(window, cx);
+            }
+        }
+        let posts_changed = !Arc::ptr_eq(&old.posts, &state.posts);
+        if let Some(review) = review.filter(|_| review_changed || posts_changed) {
+            let posts: Vec<_> = state
+                .posts_of(review)
+                .map(|(job_id, post)| (job_id, post.clone()))
+                .collect();
+            self.review_pane
+                .update(cx, |pane, cx| pane.show_posts(posts, window, cx));
         }
         if let Some((project, review)) = active_project(&state).zip(review) {
             self.commit_box.update(cx, |commit_box, cx| {
@@ -821,6 +863,11 @@ impl Workspace {
             SidebarEvent::Say(text) => self.say(*text, cx),
             SidebarEvent::Show(part, path) => self.show_file(*part, path.clone(), window, cx),
             SidebarEvent::Change(change) => self.change(change.clone(), cx),
+            SidebarEvent::Overview => {
+                self.close_file();
+                self.review_pane
+                    .update(cx, |pane, cx| pane.open_overview(window, cx));
+            }
         }
     }
 
@@ -915,6 +962,7 @@ impl Workspace {
             .read(cx)
             .selected_row(window, cx)
             .map(|(_, path)| path)
+            .filter(|path| &**path != OVERVIEW)
             .or_else(|| selected_file(&self.explorer.read(cx).tree, window, cx))
     }
 
@@ -1032,8 +1080,9 @@ impl Workspace {
             .drafts
             .iter()
             .find(|placed| placed.draft.draft_id == draft_id && placed.place == Place::Gone)
-            .map(|placed| match &placed.draft.anchor {
-                DraftAnchor::Line { path, .. } | DraftAnchor::File { path } => path.clone(),
+            .and_then(|placed| match &placed.draft.anchor {
+                DraftAnchor::Line { path, .. } | DraftAnchor::File { path } => Some(path.clone()),
+                DraftAnchor::Reply { .. } | DraftAnchor::Edit { .. } | DraftAnchor::General => None,
             });
         if let Some(path) = gone {
             // in a part view the file may just be in the other part
@@ -1047,6 +1096,13 @@ impl Workspace {
         self.close_file();
         self.review_pane
             .update(cx, |pane, cx| pane.go_to_draft(draft_id, cx));
+        self.focus_diff(window, cx);
+    }
+
+    fn go_to_thread(&mut self, thread_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_file();
+        self.review_pane
+            .update(cx, |pane, cx| pane.go_to_thread(thread_id, cx));
         self.focus_diff(window, cx);
     }
 
@@ -1196,6 +1252,12 @@ impl Workspace {
         self.has_diff() && !file_shown(&self.state)
     }
 
+    // the pane may still hold an older merge request behind a failed one
+    fn overview_on_screen(&self, cx: &App) -> bool {
+        drawn_review(&self.state).is_some_and(|review| review.open_file.is_none())
+            && self.review_pane.read(cx).on_overview()
+    }
+
     fn target_rows(&self, review: &Review, cx: &App) -> PickerRows {
         let query = self.target_picker.read(cx).query(cx);
         let current = title_target(review);
@@ -1252,7 +1314,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         drive: impl FnOnce(&mut ReviewPane, &mut Context<ReviewPane>),
     ) {
-        if self.diff_on_screen() {
+        if self.diff_on_screen() || self.overview_on_screen(cx) {
             self.review_pane.update(cx, drive);
         }
     }
@@ -1272,7 +1334,7 @@ impl Workspace {
     }
 
     fn focus_review(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.has_diff() {
+        if self.has_diff() || self.overview_on_screen(cx) {
             self.review_pane
                 .update(cx, |pane, cx| pane.focus(window, cx));
         } else {
@@ -1463,7 +1525,7 @@ impl Workspace {
                     .size_full()
                     .child(self.file_view.clone())
                     .into_any_element(),
-                _ if !review.files.is_empty() => self
+                _ if !review.files.is_empty() || self.review_pane.read(cx).on_overview() => self
                     .review_pane
                     .clone()
                     .cached(StyleRefinement::default().size_full())
@@ -1693,6 +1755,20 @@ impl Workspace {
         }
     }
 
+    fn comment_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // closed first, or the shortcut sheet takes the focus back from the composer
+        if self.overlay.is_some() {
+            self.escape(window, cx);
+        }
+        if self.review_pane.read(cx).composer_text().is_some() {
+            self.drive_pane(cx, |pane, cx| pane.comment_now(window, cx));
+        } else if active_review(&self.state)
+            .is_some_and(|review| review.mr.is_some() && review.target != review.history)
+        {
+            self.say("Check all commits to comment now", cx);
+        }
+    }
+
     fn set_export(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.export = active_review(&self.state).filter(|_| open).map(|review| {
             let markdown = markdown(review, &self.drafts);
@@ -1744,7 +1820,12 @@ impl Workspace {
     }
 
     fn export_popover(&self, review: &Review, cx: &mut Context<Self>) -> Popover {
-        let count = self.drafts.len();
+        let pane = self.review_pane.read(cx);
+        let count = self
+            .drafts
+            .iter()
+            .filter(|placed| !pane.posting(&placed.draft))
+            .count();
         let trigger =
             primary_button("export-review", "Export review", cx).when(count > 0, |button| {
                 let count = count.to_string();
@@ -1762,7 +1843,9 @@ impl Workspace {
             .trigger(trigger)
             .open(self.export.is_some())
             // Copy is drawn only with drafts, and `Esc` needs the focus on something drawn
-            .when(count > 0, |popover| popover.track_focus(&self.copy_focus))
+            .when(!self.drafts.is_empty(), |popover| {
+                popover.track_focus(&self.copy_focus)
+            })
             .on_open_change(
                 cx.listener(|this, open: &bool, window, cx| this.set_export(*open, window, cx)),
             )
@@ -1809,6 +1892,7 @@ impl Workspace {
                 Textarea::new(&export.text)
                     .readonly(true)
                     .aria_label("Review markdown")
+                    .bg(cx.global::<Palette>().editor)
                     .text_size(code_size(cx))
                     .font_family(cx.theme().mono_font_family.clone()),
             )
@@ -1920,7 +2004,7 @@ impl Render for Workspace {
             .then(|| active_review(&self.state))
             .flatten()
             .map(|review| {
-                let label = target_label(title_target(review));
+                let label = review_label(review);
                 picker_popover(
                     "target-popover",
                     muted_picker("target-picker", "icons/git-branch.svg", label.clone(), cx)
@@ -2126,8 +2210,10 @@ impl Render for Workspace {
             });
         let pane = self.review_pane.read(cx);
         let diff_mode = self.diff_on_screen().then(|| pane.mode());
+        let edit = pane.composer_edits();
         let whitespace_row = active_review(&self.state).map(|_| self.state.hide_whitespace);
         let viewed_row = active_review(&self.state).map(|_| self.state.hide_viewed);
+        let mr = active_review(&self.state).is_some_and(|review| review.mr.is_some());
         let sidebar = self.panel_toggle(
             "toggle-sidebar",
             IconName::PanelLeft,
@@ -2242,6 +2328,7 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &AddComment, window, cx| this.end_comment(true, window, cx)),
             )
+            .on_action(cx.listener(|this, _: &CommentNow, window, cx| this.comment_now(window, cx)))
             .on_action(cx.listener(|this, _: &CancelComment, window, cx| {
                 this.end_comment(false, window, cx)
             }))
@@ -2252,7 +2339,7 @@ impl Render for Workspace {
                 this.drive_pane(cx, |pane, cx| pane.move_thread(false, cx));
             }))
             .on_action(cx.listener(|this, _: &GoToThread, window, cx| {
-                if !this.drafts.is_empty() {
+                if !thread_rows(&this.threads, &this.drafts).is_empty() {
                     this.open(Overlay::Threads, window, cx);
                 }
             }))
@@ -2381,13 +2468,21 @@ impl Render for Workspace {
                     Overlay::Files(_) => self.go_to_paths(),
                     _ => Vec::new(),
                 };
+                let rows = match overlay {
+                    Overlay::Commands(_) | Overlay::Threads(_) => {
+                        thread_rows(&self.threads, &self.drafts)
+                    }
+                    _ => Vec::new(),
+                };
                 let command = commands::view(
                     overlay,
                     diff_mode,
                     whitespace_row,
                     viewed_row,
                     &files,
-                    &self.drafts,
+                    &rows,
+                    mr,
+                    edit,
                     self.change_rows(),
                     window,
                     cx,
@@ -2405,19 +2500,24 @@ impl Render for Workspace {
                             Some(Overlay::Files(_)) => this.go_to_paths().get(index.row).cloned(),
                             _ => None,
                         };
-                        let draft_id = match this.overlay {
-                            Some(Overlay::Threads(_)) => this
-                                .drafts
+                        let goal = match this.overlay {
+                            Some(Overlay::Threads(_)) => thread_rows(&this.threads, &this.drafts)
                                 .get(index.row)
-                                .map(|placed| placed.draft.draft_id),
+                                .map(|row| row.goal.clone()),
                             _ => None,
                         };
                         this.close(window, cx);
                         if let Some(path) = path {
                             this.jump(path, window, cx);
                         }
-                        if let Some(draft_id) = draft_id {
-                            this.go_to_draft(draft_id, window, cx);
+                        match goal {
+                            Some(ThreadGoal::Thread(thread_id)) => {
+                                this.go_to_thread(&thread_id, window, cx)
+                            }
+                            Some(ThreadGoal::Draft(draft_id)) => {
+                                this.go_to_draft(draft_id, window, cx)
+                            }
+                            None => {}
                         }
                     })
                     .ok();

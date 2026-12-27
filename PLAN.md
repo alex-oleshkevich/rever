@@ -42,8 +42,8 @@ Status: design approved for planning. Reviewed by Gemini 4 Neon twice on 2026-12
    - Forgejo, including Codeberg.
    - Gitea gets best-effort support through the Forgejo backend. Each forge's features follow the capability matrix in §6.
 4. **MR overview**
-   - The first entry in the diff list shows the MR description and the general discussion, with replies. Its header names the MR's state when it isn't open: Draft, Merged or Closed.
-   - Threads left outdated by earlier pushes are listed here after the discussion, each with its file and line.
+   - The first row of Changes, and what an MR opens on: the description and the general discussion, with replies, in place of the diff. Any move into the diff leaves it. Its header names the MR's state when it isn't open: Draft, Merged or Closed.
+   - Threads left outdated by earlier pushes are listed here after the discussion, each with its file and line. A resolved thread is one row that opens on a click, here and in the diff.
    - The comment field works like a thread's reply field: `Enter` posts now, `Ctrl+Enter` adds the comment to your review.
 5. **File list**
    - Shown as a tree or a flat list, with a viewed mark per file.
@@ -62,12 +62,12 @@ Status: design approved for planning. Reviewed by Gemini 4 Neon twice on 2026-12
    - File-level comments from a file header's right-click menu, where the forge supports them.
    - `suggestion` blocks, written in each forge's syntax (GitLab's `suggestion:-N+0` for multi-line ones).
    - Existing threads shown inline: reply, resolve, unresolve.
-   - You can edit or delete your own posted comments, where the forge allows it.
+   - You can edit or delete your own posted comments, where the forge allows it. An edit that isn't saved yet stands in the place of its comment; if the comment changed on the forge meanwhile, both show, so nothing is overwritten unseen.
    - `Shift+N` / `Shift+P` jump to the next or previous unresolved thread or draft; "Go to thread…" in the palette lists them.
 8. **Two ways to publish, as on GitHub and GitLab**
    - **Add to review** (`Ctrl+Enter`): the comment becomes a local draft. **Submit** later posts all drafts as one review with a verdict: approve, request changes, or comment. Only verdicts the forge, the MR's state and your permissions allow are offered.
-   - **Comment now** (`Ctrl+Shift+Enter` in the composer): the comment posts at once, outside any review. The block shows "Posting…" until the forge answers, and an error keeps the text in the composer.
-   - In a thread's reply field, `Enter` replies now and `Ctrl+Enter` adds the reply to your review.
+   - **Comment now** (`Ctrl+Shift+Enter` in the composer): the comment posts at once, outside any review. It waits while some commits are unchecked, and for a comment whose line isn't in the merge request: the number would belong to another diff. The block shows "Posting…" until the forge answers, and an error keeps the text in the composer.
+   - In a thread's reply field, `Enter` replies now and `Ctrl+Enter` adds the reply to your review. A pending reply is edited in the normal composer, where `Enter` is a new line.
    - Drafts look different from posted comments, survive a crash and work offline.
    - Only Cancel and `Esc` throw away what you typed, and the status bar offers it back. Every other way out of the composer (another line, another target, closing the window) keeps the text as a draft.
    - The Submit button shows how many drafts are pending. The Submit popover lists every draft with its location; clicking one jumps to it. Outdated drafts are flagged there and can be posted as a general comment, with their file and line quoted, or deleted; Submit never posts them silently.
@@ -160,7 +160,7 @@ The app looks and behaves like a native desktop app, Zed-style. Design rules are
 | Title bar | The app menu (Open folder…, Command palette, Settings, Keyboard shortcuts, Quit; in the menu bar on macOS), project picker (the button shows the folder's name, its tooltip the path; rows show the name, then the folder it is in; ssh remotes and local repos, the latest opened first, then Open folder… and Add ssh remote…), target picker ("Uncommitted changes", then the repository's MRs when its remote is on a forge with an account, then its branches, under "Local" when there are MRs; loading, an error and "Only the latest 100 are listed" stand in one line under the list), Submit review (Export review for non-MR targets), window controls (round buttons on Linux) |
 | Sidebar | Three views: **Explorer** (the whole repository; changed files are colored, and an unchanged file opens read-only in a plain file view), **Changes** (the changed files as a tree, with the MR Overview at the top; in uncommitted changes with something staged, the groups Staged and Unstaged, and under the list the commit box with the message, Commit and Push), **History** (pushes, then commits; checking two pushes compares them, checking commits sets the range, and commits new since your last review carry a dot) |
 | Diff header | +/− totals and the Unified / Split switch |
-| Diff view | Overview, then the files. File headers are sticky and collapsible, with a viewed toggle. Hovering a line inside a hunk shows a + in the gutter that opens the composer for that line, or for the selection if the line is in it. Threads, drafts and the composer are inline blocks under their lines |
+| Diff view | The files, or an MR's Overview in their place. File headers are sticky and collapsible, with a viewed toggle. Hovering a line inside a hunk shows a + in the gutter that opens the composer for that line, or for the selection if the line is in it. Threads, drafts and the composer are inline blocks under their lines |
 | Terminal panel | Under the diff view: a tab bar (tabs, + for a new tab, × on hover) above the selected tab's terminal |
 | Assistant panel | Transcript, then the composer: context chips from selected lines, the input, and a bar with the agent, model and effort pickers (one picker per session option the agent advertises) and Send, which turns into Stop while the agent answers |
 | Status bar | Panel toggles. Text appears only for exceptional state: offline, errors, background work, results of an action, and lasting filters (whitespace hidden, viewed files hidden, some commits hidden, only staged or only unstaged changes shown), each clickable to undo |
@@ -341,7 +341,7 @@ flowchart LR
 | Forge | Diff | Comment anchor |
 |---|---|---|
 | GitHub | `merge-base(base, head)..head` | `commit_id = head`, `path`, `line`, `side`, plus `start_line`/`start_side` for ranges |
-| GitLab | latest MR version `diff_refs`: `base_sha..head_sha` | `position { position_type: "text", base_sha, start_sha, head_sha, old_path, new_path, old_line / new_line }`, plus `line_range` for multi-line comments, whose ends carry `line_code` (`sha1(path)_old_new`) |
+| GitLab | latest MR version `diff_refs`: `base_sha..head_sha` | `position { position_type: "text", base_sha, start_sha, head_sha, old_path, new_path, old_line / new_line }`, plus `line_range` for multi-line comments, whose ends carry their line numbers and side; `line_code` (`sha1(path)_old_new`) is optional |
 | Forgejo / Gitea | `merge-base(base, head)..head` | `{ path, new_position / old_position }`: 1-based file line numbers, the other side `0`; `commit_id = head` goes on the review, not the comment; single line only |
 
 ### Matching the forge's diff
@@ -418,7 +418,7 @@ Rever's drafts are local until Submit, so "Comment now" never collides with a re
 
 - Tokens live in the OS keyring: Secret Service on Linux, Keychain on macOS, Credential Manager on Windows.
 - When the keyring can't store a token (there is none, it is locked, or it fails), rever says so and offers a file that only your user can read: `tokens.json` in the state directory, mode `0600`. `REVER_TOKEN_<HOST>`, `gh` and `glab` as token sources come with GitHub (E29).
-- GitLab: a personal access token with the scope `api`, or a fine-grained one with at least Metadata: Read; opening a merge request also needs Merge Request: Read and Code: Download, and listing them User: Read.
+- GitLab: a personal access token with the scope `api`, or a fine-grained one with at least Metadata: Read; opening a merge request also needs Merge Request: Read and Code: Download, and listing them and telling your own comments apart User: Read; answering also needs Merge Request: Create and Update, and deleting your comments Merge Request: Delete.
 - One account per URL; connecting it again replaces token and CA. `http://` only to this computer and never through a proxy; redirects aren't followed.
 - Tokens never go in `settings.toml`.
 - A token that lacks a scope fails with an error naming the scopes rever needs.

@@ -254,7 +254,8 @@ impl Render for CommitBox {
                 .child(
                     Textarea::new(&self.text)
                         .aria_label("Commit message")
-                        .text_base(),
+                        .text_base()
+                        .bg(palette.editor),
                 )
                 .test_support()
         });

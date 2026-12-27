@@ -80,7 +80,7 @@ fn ghost(
         .h(cx.global::<Metrics>().control)
 }
 
-fn inset_ring(color: Hsla) -> Vec<BoxShadow> {
+pub fn inset_ring(color: Hsla) -> Vec<BoxShadow> {
     vec![
         BoxShadow::new(px(0.), px(0.), color)
             .spread_radius(px(FOCUS_RING_WIDTH))

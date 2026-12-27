@@ -668,6 +668,8 @@ fn review(staging: Staging, message: &str) -> Review {
         staging: Arc::new(staging),
         part: Part::All,
         diff_refs: None,
+        mr: None,
+        threads: Default::default(),
         load_id: JobId(1),
         message: SavedMessage {
             text: message.into(),

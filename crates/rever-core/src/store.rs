@@ -175,6 +175,23 @@ pub fn save_drafts(
         .map_err(|error| format!("Couldn't save drafts: {error}"))
 }
 
+pub fn forget_draft(
+    dir: &Path,
+    repo: &Path,
+    history: &Target,
+    posted: &Draft,
+) -> Result<(), String> {
+    let mut drafts = load_review_state(dir, repo, history).drafts.to_vec();
+    let Some(index) = drafts
+        .iter()
+        .position(|draft| draft.anchor == posted.anchor && draft.body == posted.body)
+    else {
+        return Ok(());
+    };
+    drafts.remove(index);
+    save_drafts(dir, repo, history, &drafts)
+}
+
 pub fn save_message(dir: &Path, repo: &Path, message: &SavedMessage) -> Result<(), String> {
     let history = Target::WorkingTree;
     let path = review_state_path(dir, repo, &history);

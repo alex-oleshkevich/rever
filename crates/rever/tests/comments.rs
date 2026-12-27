@@ -533,6 +533,8 @@ fn review(id: u64, files: Vec<FileDiff>) -> Review {
         staging: Arc::default(),
         part: Default::default(),
         diff_refs: None,
+        mr: None,
+        threads: Default::default(),
         load_id: JobId(0),
         message: Default::default(),
     }
@@ -593,6 +595,7 @@ fn draft(draft_id: u64, line: u32, quote: &str, body: &str) -> Draft {
         anchor: on_lines(new(line), new(line)),
         quote: quote.into(),
         body: body.into(),
+        sent: None,
     }
 }
 
@@ -874,6 +877,7 @@ async fn a_range_is_commented_under_its_last_line(cx: &mut TestAppContext) {
         anchor,
         quote: quote.into(),
         body: "x".into(),
+        sent: None,
     };
     harness.show_drafts(cx, &review, &[saved]);
 

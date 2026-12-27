@@ -116,6 +116,7 @@ fn stored_draft(body: &str) -> Draft {
         anchor: anchor(),
         quote: "+a".into(),
         body: body.into(),
+        sent: None,
     }
 }
 

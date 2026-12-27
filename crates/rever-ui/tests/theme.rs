@@ -316,6 +316,7 @@ fn shadows_follow_the_palette() {
 // GIVEN apply_theme ran with the dark palette, then with the light palette
 // THEN cx.theme() popover is the palette raised, list_active the palette accent_soft
 // AND window_border the palette line_strong, sidebar the palette panel and title_bar the palette chrome
+// Added 2026-12-24 (E15, step 1): table_head is the palette hover and table_head_foreground the palette muted
 #[gpui_kit::test]
 fn the_theme_takes_its_surfaces_from_the_palette(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
@@ -406,6 +407,8 @@ fn assert_surfaces(cx: &App, palette: Palette) {
     assert_eq!(cx.theme().sidebar, palette.panel);
     assert_eq!(cx.theme().sidebar_accent, palette.active);
     assert_eq!(cx.theme().title_bar, palette.chrome);
+    assert_eq!(cx.theme().table_head, palette.hover);
+    assert_eq!(cx.theme().table_head_foreground, palette.muted);
 }
 
 // E27, AC 15

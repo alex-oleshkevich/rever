@@ -2,58 +2,84 @@ use std::{
     collections::HashSet,
     path::{Path, absolute},
     process::ExitStatus,
+    sync::Arc,
     time::Instant,
 };
 
-use rever_model::{AccountError, DiffRefs, ForgeCall, ForgeProject, ForgeReply, Mr, MrGroups};
+use reqwest::Url;
+use rever_model::{
+    AccountError, DiffRefs, ForgeCall, ForgeProject, ForgeReply, Mr, MrGroups, MrInfo, MrState,
+};
 use serde_json::Value;
+use tokio::task::spawn_blocking;
 use tracing::{info, warn};
 
 use crate::{
     forge::{Answer, Http, account_url, address, cut, find_token, host, not_gitlab},
     git::{Git, argv, failure},
+    markdown::shown,
     staging::host_key_failure,
+    threads,
     tokens::Tokens,
 };
 
 const SHA1_LENGTH: usize = 40;
 const SHA256_LENGTH: usize = 64;
 const LIST_LIMIT: usize = 100;
+// GitLab's own limit
+const TITLE_LIMIT: usize = 255;
 
 pub(crate) async fn run(call: ForgeCall, git: Git, tokens: Tokens) -> Result<ForgeReply, String> {
-    let (from, number) = match &call {
-        ForgeCall::OpenMr { from, number, .. } => (from, Some(*number)),
-        ForgeCall::ListMrs { from } => (from, None),
+    let (action, from, number) = match &call {
+        ForgeCall::OpenMr { from, number, .. } => ("open", from.clone(), Some(*number)),
+        ForgeCall::ListMrs { from } => ("list", from.clone(), None),
+        ForgeCall::Threads { from, number, .. } => ("threads", from.clone(), Some(*number)),
     };
-    // a refused address is never logged, it can be a token
-    let server = address(&from.account.url).map_or_else(|_| "-".to_owned(), |url| host(&url));
-    let project = from.project.clone();
-    let project = &*project;
     let started = Instant::now();
 
     let result = match call {
         ForgeCall::OpenMr { repo, from, number } => open(&repo, &from, number, git, tokens)
             .await
-            .map(ForgeReply::Refs),
+            .map(|(diff_refs, mr)| ForgeReply::Opened(diff_refs, mr)),
         ForgeCall::ListMrs { from } => list(&from, tokens).await.map(ForgeReply::Mrs),
+        ForgeCall::Threads {
+            from,
+            number,
+            diff_refs,
+        } => async {
+            let (_, http) = connect(&from, tokens).await?;
+            threads::load(&http, &from.project, number, &diff_refs).await
+        }
+        .await
+        .map(ForgeReply::Threads),
     };
 
+    let error = result.as_ref().err().map(String::as_str);
+    log_call(&from, action, number, started, error);
+    result
+}
+
+pub(crate) fn log_call(
+    from: &ForgeProject,
+    action: &str,
+    number: Option<u64>,
+    started: Instant,
+    error: Option<&str>,
+) {
+    // a refused address is never logged, it can be a token
+    let server = address(&from.account.url).map_or_else(|_| "-".to_owned(), |url| host(&url));
+    let project = &*from.project;
     let elapsed_ms = started.elapsed().as_millis() as u64;
-    match &result {
-        Ok(_) => info!(
+    match error {
+        None => info!(
             host = server.as_str(),
-            project, number, elapsed_ms, "forge call"
+            action, project, number, elapsed_ms, "forge call"
         ),
-        Err(error) => warn!(
+        Some(error) => warn!(
             host = server.as_str(),
-            project,
-            number,
-            elapsed_ms,
-            error = error.as_str(),
-            "forge call failed"
+            action, project, number, elapsed_ms, error, "forge call failed"
         ),
     }
-    result
 }
 
 async fn open(
@@ -62,7 +88,7 @@ async fn open(
     number: u64,
     git: Git,
     tokens: Tokens,
-) -> Result<DiffRefs, String> {
+) -> Result<(DiffRefs, MrInfo), String> {
     let url = address(&from.account.url).map_err(text)?;
     let token = find_token(&url, &tokens).await.map_err(text)?;
     let http = Http::open(&url, token.clone(), from.account.ca.clone())
@@ -74,16 +100,7 @@ async fn open(
         "/projects/{}/merge_requests/{number}",
         project.replace('/', "%2F")
     );
-    let mr = match http.get(&path).await.map_err(text)? {
-        Answer::Found(mr) => mr,
-        Answer::NoPermission => return Err(lacks("Merge Request: Read")),
-        Answer::NotFound => {
-            return Err(format!(
-                "!{number} isn't in {project}, or your account can't see it"
-            ));
-        }
-        Answer::Moved => return Err(moved(project)),
-    };
+    let mr = mr_answer(http.get(&path).await.map_err(text)?, project, number)?;
 
     let refs = &mr["diff_refs"];
     if refs.is_null() {
@@ -93,8 +110,9 @@ async fn open(
         ));
     }
     let base_sha = refs["base_sha"].as_str().unwrap_or_default();
+    let start_sha = refs["start_sha"].as_str().unwrap_or_default();
     let head_sha = refs["head_sha"].as_str().unwrap_or_default();
-    if !(is_sha(base_sha) && is_sha(head_sha)) {
+    if !(is_sha(base_sha) && is_sha(start_sha) && is_sha(head_sha)) {
         return Err(text(not_gitlab(&host(&url))));
     }
 
@@ -158,18 +176,49 @@ async fn open(
     if !status.success() {
         return Err(explain(&stderr, status, &host(&url), number));
     }
-    Ok(DiffRefs {
+    let diff_refs = DiffRefs {
         base_sha: base_sha.into(),
+        start_sha: start_sha.into(),
         head_sha: head_sha.into(),
-    })
+    };
+    let project_url = format!("{}/{project}", account_url(&url));
+    Ok((diff_refs, mr_info(&mr, project_url.into()).await))
 }
 
-async fn list(from: &ForgeProject, tokens: Tokens) -> Result<MrGroups, String> {
+async fn mr_info(mr: &Value, project_url: Arc<str>) -> MrInfo {
+    let description = mr["description"].as_str().unwrap_or_default().to_owned();
+    let base = project_url.clone();
+    let description = spawn_blocking(move || shown(&description, &base))
+        .await
+        .unwrap_or_default();
+
+    let title = mr["title"].as_str().unwrap_or_default();
+    let state = match mr["state"].as_str() {
+        Some("merged") => MrState::Merged,
+        Some("closed") => MrState::Closed,
+        _ if mr["draft"] == true => MrState::Draft,
+        _ => MrState::Open,
+    };
+    MrInfo {
+        title: title.chars().take(TITLE_LIMIT).collect::<String>().into(),
+        state,
+        author: cut(mr["author"]["name"].as_str().unwrap_or_default()).into(),
+        description,
+        project_url,
+    }
+}
+
+pub(crate) async fn connect(from: &ForgeProject, tokens: Tokens) -> Result<(Url, Http), String> {
     let url = address(&from.account.url).map_err(text)?;
     let token = find_token(&url, &tokens).await.map_err(text)?;
     let http = Http::open(&url, token, from.account.ca.clone())
         .await
         .map_err(text)?;
+    Ok((url, http))
+}
+
+async fn list(from: &ForgeProject, tokens: Tokens) -> Result<MrGroups, String> {
+    let (url, http) = connect(from, tokens).await?;
     let server = host(&url);
     let project = &*from.project;
     let get =
@@ -225,6 +274,19 @@ async fn answer(
     }
 }
 
+pub(crate) fn mr_answer(answer: Answer, project: &str, number: u64) -> Result<Value, String> {
+    match answer {
+        Answer::Found(value) => Ok(value),
+        Answer::NoPermission => Err(lacks("Merge Request: Read")),
+        Answer::NotFound => Err(missing_mr(project, number)),
+        Answer::Moved => Err(moved(project)),
+    }
+}
+
+pub(crate) fn missing_mr(project: &str, number: u64) -> String {
+    format!("!{number} isn't in {project}, or your account can't see it")
+}
+
 // None: not GitLab's list
 fn merge_requests(answer: &Value) -> Option<Vec<Mr>> {
     answer
@@ -240,11 +302,11 @@ fn merge_requests(answer: &Value) -> Option<Vec<Mr>> {
         .collect()
 }
 
-fn text(error: AccountError) -> String {
+pub(crate) fn text(error: AccountError) -> String {
     error.text().to_owned()
 }
 
-fn lacks(permission: &str) -> String {
+pub(crate) fn lacks(permission: &str) -> String {
     format!("The token lacks a permission: rever needs {permission}")
 }
 
@@ -252,7 +314,7 @@ fn moved(project: &str) -> String {
     format!("{project} has moved: change the address of your git remote, then reopen the project")
 }
 
-fn is_sha(text: &str) -> bool {
+pub(crate) fn is_sha(text: &str) -> bool {
     matches!(text.len(), SHA1_LENGTH | SHA256_LENGTH)
         && text
             .bytes()

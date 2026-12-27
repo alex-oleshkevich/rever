@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use crate::draft::{Draft, DraftId, SavedReview, Stored};
 use crate::forge::{self, DiffRefs};
+use crate::post::settle;
 use crate::staging::{Part, SavedMessage, Staging, Work, drop_landed};
+use crate::thread::{MrInfo, Threads, load_threads};
 use crate::{Effect, NoticeSource, Settings, State, show_notice};
 
 const MIN_GIT: (u32, u32) = (2, 40);
@@ -141,6 +143,8 @@ pub struct Review {
     pub staging: Arc<Staging>,
     pub part: Part,
     pub diff_refs: Option<DiffRefs>,
+    pub mr: Option<Arc<MrInfo>>,
+    pub threads: Threads,
     pub load_id: JobId,
     pub message: SavedMessage,
 }
@@ -460,9 +464,15 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
                 (old.target != target)
                     .then(|| old.diff_refs.clone())
                     .flatten(),
+                old.mr.clone(),
+                Threads {
+                    load: Load::Ready,
+                    found: old.threads.found.clone(),
+                },
+                old.threads.load != Load::Ready,
             )
         });
-    let (history, commits, viewed, drafts, stored, message, diff_refs) =
+    let (history, commits, viewed, drafts, stored, message, diff_refs, mr, threads, reload_threads) =
         carried.unwrap_or_else(|| {
             (
                 target.clone(),
@@ -472,6 +482,9 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
                 Stored::Loading,
                 SavedMessage::default(),
                 None,
+                None,
+                Threads::default(),
+                false,
             )
         });
 
@@ -508,6 +521,8 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
         staging: Arc::default(),
         part: Part::All,
         diff_refs,
+        mr,
+        threads,
         load_id: job_id,
         message,
     };
@@ -530,6 +545,9 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
             repo.path.clone(),
             history,
         ));
+    }
+    if reload_threads {
+        effects.extend(load_threads(state, review_id));
     }
     effects
 }
@@ -700,6 +718,9 @@ fn close_review(state: &mut State) -> Vec<Effect> {
         if let Load::Loading { job_id } = review.load {
             effects.push(Effect::Cancel(job_id));
         }
+        if let Load::Loading { job_id } = review.threads.load {
+            effects.push(Effect::Cancel(job_id));
+        }
         if let Listing::Loading { job_id } = review.listing {
             effects.push(Effect::Cancel(job_id));
         }
@@ -853,6 +874,7 @@ pub(crate) fn review_state_loaded(
     if had_drafts {
         effects.push(Effect::SaveDrafts(repo, history, drafts));
     }
+    effects.extend(settle(state, review_id));
     effects
 }
 

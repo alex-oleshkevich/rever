@@ -1,8 +1,9 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread;
+use std::thread::{self, JoinHandle};
 
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -10,11 +11,14 @@ use rustls::{ServerConfig, ServerConnection, StreamOwned};
 
 #[derive(Clone)]
 pub struct Request {
+    pub method: String,
     pub path: String,
     pub authorization: Option<String>,
+    pub body: Vec<u8>,
 }
 
 pub struct Answer {
+    // 0 closes the connection without a byte
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
@@ -25,6 +29,8 @@ type Answerer = dyn Fn(&Request) -> Answer + Send + Sync;
 pub struct FakeGitLab {
     pub url: String,
     requests: Arc<Mutex<Vec<Request>>>,
+    stopped: Arc<AtomicBool>,
+    listening: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl FakeGitLab {
@@ -45,13 +51,33 @@ impl FakeGitLab {
         let answer: Arc<Answerer> = Arc::new(answer);
         let requests = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&requests);
-        thread::spawn(move || {
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&stopped);
+        let listening = thread::spawn(move || {
             for stream in listener.incoming().flatten() {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
                 let (config, answer, log) = (config.clone(), Arc::clone(&answer), Arc::clone(&log));
                 thread::spawn(move || serve(stream, config, &log, &*answer));
             }
         });
-        FakeGitLab { url, requests }
+        FakeGitLab {
+            url,
+            requests,
+            stopped,
+            listening: Mutex::new(Some(listening)),
+        }
+    }
+
+    // closes the port: a later connection is refused
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        let (_, address) = self.url.split_once("://").expect("fake GitLab address");
+        TcpStream::connect(address).expect("wake the fake GitLab");
+        if let Some(listening) = self.listening.lock().expect("listener").take() {
+            listening.join().expect("stop the fake GitLab");
+        }
     }
 
     pub fn requests(&self) -> Vec<Request> {
@@ -120,6 +146,9 @@ fn respond(mut stream: impl Read + Write, log: &Mutex<Vec<Request>>, answer: &An
     };
     log.lock().expect("request log").push(request.clone());
     let reply = answer(&request);
+    if reply.status == 0 {
+        return;
+    }
     let _ = stream.write_all(&render(&reply));
     let _ = stream.flush();
 }
@@ -128,16 +157,23 @@ fn read_request(stream: impl Read) -> Option<Request> {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     reader.read_line(&mut line).ok()?;
-    let path = line.split_whitespace().nth(1)?.to_owned();
+    let mut words = line.split_whitespace();
+    let method = words.next()?.to_owned();
+    let path = words.next()?.to_owned();
     let mut authorization = None;
+    let mut length = 0;
     loop {
         line.clear();
         reader.read_line(&mut line).ok()?;
         let header = line.trim_end();
         if header.is_empty() {
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).ok()?;
             return Some(Request {
+                method,
                 path,
                 authorization,
+                body,
             });
         }
         let Some((name, value)) = header.split_once(':') else {
@@ -145,6 +181,9 @@ fn read_request(stream: impl Read) -> Option<Request> {
         };
         if name.eq_ignore_ascii_case("authorization") {
             authorization = Some(value.trim().to_owned());
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            length = value.trim().parse().ok()?;
         }
     }
 }

@@ -7,14 +7,17 @@ use serde::{Deserialize, Serialize};
 mod account;
 mod draft;
 mod forge;
+mod post;
 mod review;
 mod staging;
+mod thread;
 
 pub use account::{
     Account, AccountCall, AccountCheck, AccountError, AccountInput, AccountReply, Secret,
 };
 pub use draft::{Anchor, Draft, DraftId, DraftInput, LineRef, LineSide, SavedReview, Stored};
 pub use forge::{DiffRefs, ForgeCall, ForgeProject, ForgeReply, Mr, MrGroups, MrList, reads_as_mr};
+pub use post::{ForgeWrite, Outcome, Post, PostCall, PostReply, PostState, outgoing};
 pub use review::{
     Branch, Commit, FileDiff, FileKind, FileLoad, FileStatus, FileText, GitCheck, GitJob,
     GitOutput, JobId, Listing, Load, OpenFile, Project, ProjectId, ProjectLoad, Remote, Repo,
@@ -25,6 +28,9 @@ pub use staging::{
     Change, Entry, Files, GitAction, GitWrite, HunkAction, Part, PushTo, SavedMessage, SeenFile,
     Staging, Work, WriteError, batch_ssh, blocked, file_name, index_line, moved_on_text, pick_hunk,
     plain_output, read_status, unfinished_text,
+};
+pub use thread::{
+    MrInfo, MrState, Note, Spot, Thread, ThreadList, Threads, display_lines, link_url,
 };
 
 const DEFAULT_UI_FONT_SIZE: u16 = 14;
@@ -462,6 +468,9 @@ pub struct State {
     pub hide_viewed: bool,
     pub account_check: AccountCheck,
     pub mr_lists: Arc<BTreeMap<ProjectId, MrList>>,
+    pub posts: Arc<BTreeMap<JobId, Post>>,
+    // the refs the thread list on screen was read against
+    listed_refs: Option<DiffRefs>,
     next_id: u64,
 }
 
@@ -494,6 +503,11 @@ pub enum UiMsg {
     OpenReview(ProjectId, Target),
     OpenMr(ProjectId, String),
     ListMrs(ProjectId),
+    LoadThreads(ReviewId),
+    PostNow(ReviewId, DraftInput),
+    Resolve(ReviewId, Arc<str>, bool),
+    DeleteNote(ReviewId, Arc<str>, u64),
+    DismissPost(JobId),
     CheckGit,
     SetProjectSetting(String, Setting),
     ResetProjectSetting(String, SettingKey),
@@ -526,6 +540,7 @@ pub enum Msg {
     Keymap(Result<Vec<Binding>, String>),
     Git(JobId, Result<GitOutput, String>),
     Forge(JobId, Result<ForgeReply, String>),
+    Posted(JobId, PostReply),
     GitChecked(GitCheck),
     ActionFailed(String),
     Projects(Vec<(Source, Arc<str>)>),
@@ -542,6 +557,8 @@ pub enum Effect {
     SaveLayout(Layout),
     Git(JobId, GitJob),
     Forge(JobId, ForgeCall),
+    // saves the drafts first, and sends nothing if that fails
+    Post(JobId, PostCall, Arc<[Draft]>),
     Cancel(JobId),
     CheckGit,
     SaveProjectSettings(Arc<ProjectSettings>),
@@ -549,6 +566,7 @@ pub enum Effect {
     LoadReviewState(ReviewId, Arc<Path>, Target),
     SaveReviewState(Arc<Path>, Target, Arc<BTreeMap<Arc<str>, Arc<str>>>),
     SaveDrafts(Arc<Path>, Target, Arc<[Draft]>),
+    ForgetDraft(Arc<Path>, Target, Draft),
     WriteExport(PathBuf, Arc<str>),
     OpenInEditor(PathBuf, u32),
     SaveProjects(Vec<String>),
@@ -651,11 +669,24 @@ fn step(state: &mut State, msg: Msg) -> Vec<Effect> {
         }
         Msg::Ui(UiMsg::OpenMr(project_id, text)) => forge::open_mr(state, project_id, &text),
         Msg::Ui(UiMsg::ListMrs(project_id)) => forge::list_mrs(state, project_id),
+        Msg::Ui(UiMsg::LoadThreads(review_id)) => thread::load_threads(state, review_id),
         Msg::Ui(UiMsg::HideWhitespace(on)) => review::hide_whitespace(state, on),
         Msg::Ui(UiMsg::ExpandFile(review_id, path)) => review::expand_file(state, review_id, path),
         Msg::Ui(UiMsg::CheckGit) => vec![Effect::CheckGit],
         Msg::Git(job_id, result) => review::git_done(state, job_id, result),
-        Msg::Forge(job_id, result) => forge::forge_done(state, job_id, result),
+        Msg::Forge(job_id, result) => thread::forge_answered(state, job_id, result),
+        Msg::Posted(job_id, reply) => post::posted(state, job_id, reply),
+        Msg::Ui(UiMsg::PostNow(review_id, input)) => post::post_now(state, review_id, input),
+        Msg::Ui(UiMsg::Resolve(review_id, thread_id, on)) => {
+            post::resolve(state, review_id, thread_id, on)
+        }
+        Msg::Ui(UiMsg::DeleteNote(review_id, thread_id, note_id)) => {
+            post::delete_note(state, review_id, thread_id, note_id)
+        }
+        Msg::Ui(UiMsg::DismissPost(job_id)) => {
+            Arc::make_mut(&mut state.posts).remove(&job_id);
+            Vec::new()
+        }
         Msg::ReviewState(review_id, saved) => review::review_state_loaded(state, review_id, saved),
         Msg::Ui(UiMsg::MarkViewed(review_id, path, on)) => {
             review::mark_viewed(state, review_id, path, on)

@@ -321,6 +321,7 @@ fn add_branch(origin: &MrOrigin, name: &str) {
 // THEN the button "target-picker" reads "!482"
 // AND src/log.rs is in the review's files
 // Superseded 2026-12-24 (E14, step 2): the rows are "!482 Fix token refresh race devbot", "Open !482"
+// Superseded 2026-12-24 (E15, step 1): the button reads "!482 Fix token refresh race"
 #[gpui_kit::test]
 async fn a_number_opens_the_mr(cx: &mut TestAppContext) {
     let mut env = start(cx, true, false, Core::state).await;
@@ -340,7 +341,7 @@ async fn a_number_opens_the_mr(cx: &mut TestAppContext) {
     settle(cx, env.window);
     assert_eq!(
         label(cx, env.window, "target-picker").as_deref(),
-        Some("!482")
+        Some("!482 Fix token refresh race")
     );
 }
 
@@ -351,6 +352,7 @@ async fn a_number_opens_the_mr(cx: &mut TestAppContext) {
 // WHEN "<S>/acme/api/-/merge_requests/482/diffs" is typed and its row is clicked
 // THEN the button "target-picker" reads "!482"
 // AND src/log.rs is in the review's files
+// Superseded 2026-12-24 (E15, step 1): the button reads "!482 Fix token refresh race"
 #[gpui_kit::test]
 async fn a_url_opens_the_mr(cx: &mut TestAppContext) {
     let mut env = start(cx, true, false, Core::state).await;
@@ -376,7 +378,7 @@ async fn a_url_opens_the_mr(cx: &mut TestAppContext) {
     settle(cx, env.window);
     assert_eq!(
         label(cx, env.window, "target-picker").as_deref(),
-        Some("!482")
+        Some("!482 Fix token refresh race")
     );
 }
 
@@ -433,6 +435,7 @@ async fn without_an_account_the_review_stays(cx: &mut TestAppContext) {
 // WHEN History is opened and the newest commit is unchecked
 // THEN the button "target-picker" reads "!482"
 // AND "Some commits hidden" shows
+// Superseded 2026-12-24 (E15, step 1): the button reads "!482 Fix token refresh race"
 #[gpui_kit::test]
 async fn narrowing_keeps_the_number(cx: &mut TestAppContext) {
     let mut env = start(cx, true, false, Core::state).await;
@@ -446,7 +449,7 @@ async fn narrowing_keeps_the_number(cx: &mut TestAppContext) {
     wait_for_label(cx, env.window, "Some commits hidden").await;
     assert_eq!(
         label(cx, env.window, "target-picker").as_deref(),
-        Some("!482")
+        Some("!482 Fix token refresh race")
     );
 }
 
@@ -632,6 +635,7 @@ fn the_sections_of_the_list() {
 // THEN the rows are "Uncommitted changes", !482, !475, !468, then the branches
 // WHEN "!482 Fix token refresh race devbot" is clicked
 // THEN the button "target-picker" reads "!482"
+// Superseded 2026-12-24 (E15, step 1): the button reads "!482 Fix token refresh race"
 #[gpui_kit::test]
 async fn a_listed_mr_opens(cx: &mut TestAppContext) {
     let serve = |origin: &MrOrigin| {
@@ -665,7 +669,7 @@ async fn a_listed_mr_opens(cx: &mut TestAppContext) {
     settle(cx, env.window);
     assert_eq!(
         label(cx, env.window, "target-picker").as_deref(),
-        Some("!482")
+        Some("!482 Fix token refresh race")
     );
 }
 
@@ -789,7 +793,10 @@ async fn every_row_opens_its_target(cx: &mut TestAppContext) {
     for (row, shown) in [
         ("topic", "topic"),
         ("!468 Document the retry limits Priya Raman", "!468"),
-        ("!482 Fix token refresh race devbot", "!482"),
+        (
+            "!482 Fix token refresh race devbot",
+            "!482 Fix token refresh race",
+        ),
     ] {
         click_row(cx, env.window, |label| label == row);
         within(
