@@ -84,6 +84,7 @@ pub fn target_label(target: &Target) -> String {
         Target::Commit { sha } => short(sha),
         Target::Range { from, to } => format!("{}..{}", short(from), short(to)),
         Target::Mr { number, .. } => format!("!{number}"),
+        Target::Pushes { from, to, .. } => format!("push {} to push {}", from.number, to.number),
     }
 }
 

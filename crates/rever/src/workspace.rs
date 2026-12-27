@@ -33,8 +33,9 @@ use gpui_kit::{
 use rever_core::{
     Anchor as DraftAnchor, Appearance, Change, Core, DiffView, DraftId, Files, ForgeWrite,
     GitCheck, JobId, Layout, Listing, Load, PanelLayout, Part, PostState, Project, ProjectLoad,
-    Refresh, Repo, Review, Setting, Settings, Source, State, Target, Theme, UiMsg, Verdict,
-    WindowLayout, Work, active_settings, blocked, is_shown, reads_as_mr, target_choices,
+    Rebase, Refresh, Repo, Review, Setting, Settings, Source, State, Target, Theme, UiMsg, Verdict,
+    WindowLayout, Work, active_settings, blocked, has_hidden_new, is_shown, new_target,
+    reads_as_mr, target_choices,
 };
 use rever_ui::{
     EMPTY_MAX_WIDTH, KIT_REM_SCALE, Metrics, Palette, Panel, Panels, PanelsChanged, PickerOpened,
@@ -54,7 +55,7 @@ use crate::{
     drafts::{Place, PlacedDraft, PlacedThread, export_markdown, place_drafts, place_threads},
     explorer::ExplorerView,
     file_view::{FileView, code_size},
-    history::HistoryView,
+    history::{HistoryView, rebase_toggle},
     keymap,
     review_pane::{
         AddComment, CancelComment, Comment, CommentNow, NextChange, NextFile, NextLine, NextThread,
@@ -140,6 +141,9 @@ gpui_kit::actions!(
         SwitchProject,
         SwitchReview,
         ToggleCommit,
+        ShowNew,
+        ShowAllCommits,
+        ToggleRebaseChanges,
         GoToThread,
         ExportReview,
         SubmitReview,
@@ -948,6 +952,7 @@ impl Workspace {
                 self.review_pane
                     .update(cx, |pane, cx| pane.open_overview(window, cx));
             }
+            SidebarEvent::ShowNew => self.show_new(cx),
         }
     }
 
@@ -978,6 +983,41 @@ impl Workspace {
         if let Some(review) = active_review(&self.state) {
             self.core.send(UiMsg::ShowPart(review.review_id, Part::All));
         }
+    }
+
+    fn show_new(&mut self, cx: &mut Context<Self>) {
+        let Some(review) = active_review(&self.state) else {
+            return;
+        };
+        let Some(target) = new_target(review) else {
+            return;
+        };
+        let rewritten = review.past.since.rewritten;
+        if target != review.target {
+            self.send(UiMsg::OpenReview(review.project_id, target), cx);
+        }
+        // after `send`, which can say that the comment is kept
+        if rewritten {
+            self.say("History was rewritten, showing the full diff", cx);
+        }
+    }
+
+    fn show_all_commits(&mut self, cx: &mut Context<Self>) {
+        let Some(review) = active_review(&self.state) else {
+            return;
+        };
+        let message = UiMsg::OpenReview(review.project_id, review.history.clone());
+        self.send(message, cx);
+    }
+
+    fn toggle_rebase_changes(&mut self, cx: &mut Context<Self>) {
+        let Some(review) = active_review(&self.state) else {
+            return;
+        };
+        let Some((_, target)) = rebase_toggle(review) else {
+            return;
+        };
+        self.send(UiMsg::OpenReview(review.project_id, target), cx);
     }
 
     fn change(&mut self, change: Change, cx: &mut Context<Self>) {
@@ -1129,11 +1169,33 @@ impl Workspace {
     }
 
     fn change_rows(&self) -> Vec<(&'static str, Box<dyn Action>)> {
-        let Some(review) = drawn_review(&self.state)
-            .filter(|review| review.target == Target::WorkingTree && !review.staging.conflicts)
-        else {
+        let Some(review) = drawn_review(&self.state) else {
             return Vec::new();
         };
+        if matches!(review.history, Target::Mr { .. }) {
+            let rebase = rebase_toggle(review).map(|(label, _)| label);
+            let rows: [(bool, &'static str, Box<dyn Action>); 3] = [
+                (
+                    has_hidden_new(review),
+                    "Show changes since last review",
+                    Box::new(ShowNew),
+                ),
+                (
+                    review.target != review.history,
+                    "Show all changes",
+                    Box::new(ShowAllCommits),
+                ),
+                (
+                    rebase.is_some(),
+                    rebase.unwrap_or_default(),
+                    Box::new(ToggleRebaseChanges),
+                ),
+            ];
+            return listed_rows(rows);
+        }
+        if review.target != Target::WorkingTree || review.staging.conflicts {
+            return Vec::new();
+        }
         let staging = &review.staging;
         let staged = !staging.staged.is_empty();
         let file_label = if review.part == Part::Staged {
@@ -1159,10 +1221,7 @@ impl Workspace {
             (staged, "Write commit message", Box::new(WriteCommit)),
             (staging.push.is_some(), "Push", Box::new(Push)),
         ];
-        rows.into_iter()
-            .filter(|(listed, ..)| *listed)
-            .map(|(_, label, action)| (label, action))
-            .collect()
+        listed_rows(rows)
     }
 
     fn stop_writing(&mut self, cx: &mut Context<Self>) {
@@ -1738,22 +1797,36 @@ impl Workspace {
 
     fn no_changes(&self, review: &Review, cx: &mut Context<Self>) -> AnyElement {
         let target = &review.target;
-        let title = if self.state.hide_whitespace {
-            "No changes with whitespace hidden"
-        } else if review.part == Part::Staged {
-            "Nothing is staged"
-        } else if review.part == Part::Unstaged {
-            "Everything is staged"
-        } else if !review.staging.staged.is_empty() {
-            "The staged changes are undone on disk"
-        } else if *target == Target::WorkingTree {
-            "No uncommitted changes"
-        } else {
-            "No changed files"
+        let compared = match target {
+            Target::Pushes { from, to, .. } => Some((from.number, to.number)),
+            _ => None,
         };
-        let show_all = (!self.state.hide_whitespace && review.part != Part::All).then(|| {
-            outline_button("show-all", "Show all changes", cx)
-                .on_click(cx.listener(|this, _, _, _| this.show_all()))
+        let title: SharedString = if self.state.hide_whitespace {
+            "No changes with whitespace hidden".into()
+        } else if let Some((from, to)) = compared {
+            format!("No changes between push {from} and push {to}").into()
+        } else if review.part == Part::Staged {
+            "Nothing is staged".into()
+        } else if review.part == Part::Unstaged {
+            "Everything is staged".into()
+        } else if !review.staging.staged.is_empty() {
+            "The staged changes are undone on disk".into()
+        } else if *target == Target::WorkingTree {
+            "No uncommitted changes".into()
+        } else {
+            "No changed files".into()
+        };
+        let narrowed = compared.is_some() || review.part != Part::All;
+        let show_all = (!self.state.hide_whitespace && narrowed).then(|| {
+            outline_button("show-all", "Show all changes", cx).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    if compared.is_some() {
+                        this.show_all_commits(cx);
+                    } else {
+                        this.show_all();
+                    }
+                },
+            ))
         });
         let offers_another = self.target_choices.iter().any(|choice| choice != target);
         let pick_branch = outline_button("pick-branch", "Pick a branch", cx).on_click(cx.listener(
@@ -2757,8 +2830,31 @@ impl Render for Workspace {
             .filter(|review| *title_target(review) != review.target)
             .map(|review| {
                 let (project_id, history) = (review.project_id, review.history.clone());
-                notice_button("commits-hidden", "Some commits hidden", palette.muted, cx)
-                    .tooltip("Show all commits")
+                let (label, tooltip): (SharedString, SharedString) = match &review.target {
+                    Target::Pushes { from, to, rebase } => {
+                        let pair = format!("Push {} to push {}", from.number, to.number);
+                        let label = if from.diff_refs.base_sha == to.diff_refs.base_sha {
+                            pair
+                        } else if *rebase == Rebase::Hidden {
+                            format!("{pair}, rebase-only changes hidden")
+                        } else {
+                            format!("{pair}, rebase changes included")
+                        };
+                        let tooltip = if *rebase == Rebase::Conflicts {
+                            format!(
+                                "Push {} conflicts with the new base. Click to show all changes",
+                                from.number
+                            )
+                            .into()
+                        } else {
+                            "Show all changes".into()
+                        };
+                        (label.into(), tooltip)
+                    }
+                    _ => ("Some commits hidden".into(), "Show all commits".into()),
+                };
+                notice_button("commits-hidden", label, palette.muted, cx)
+                    .tooltip(tooltip)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.send(UiMsg::OpenReview(project_id, history.clone()), cx);
                     }))
@@ -2853,6 +2949,11 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &Push, _, cx| this.change(Change::Push, cx)))
             .on_action(cx.listener(|this, _: &RefreshReview, _, cx| this.refresh_review(cx)))
+            .on_action(cx.listener(|this, _: &ShowNew, _, cx| this.show_new(cx)))
+            .on_action(cx.listener(|this, _: &ShowAllCommits, _, cx| this.show_all_commits(cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleRebaseChanges, _, cx| this.toggle_rebase_changes(cx)),
+            )
             .on_action(cx.listener(|this, _: &MarkViewedAndNext, window, cx| {
                 if this.diff_on_screen() {
                     let highlighted = this.highlighted_file(window, cx);
@@ -3109,6 +3210,15 @@ impl Drop for Workspace {
 // drafts belong to the history, not to the commits checked right now
 fn markdown(review: &Review, drafts: &[PlacedDraft]) -> Arc<str> {
     export_markdown(&target_label(&review.history), drafts).into()
+}
+
+fn listed_rows<const COUNT: usize>(
+    rows: [(bool, &'static str, Box<dyn Action>); COUNT],
+) -> Vec<(&'static str, Box<dyn Action>)> {
+    rows.into_iter()
+        .filter(|(listed, ..)| *listed)
+        .map(|(_, label, action)| (label, action))
+        .collect()
 }
 
 // the review `center` draws: a failed project or review shows its error instead

@@ -675,6 +675,7 @@ fn review(staging: Staging, message: &str) -> Review {
             text: message.into(),
             parent: None,
         },
+        past: Default::default(),
     }
 }
 

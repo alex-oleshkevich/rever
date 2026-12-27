@@ -4,8 +4,8 @@ use std::sync::Arc;
 use rever_model::{
     Account, Anchor, Commit, DiffRefs, Draft, DraftInput, Effect, ForgeCall, ForgeProject,
     ForgeReply, GitJob, GitOutput, JobId, LineRef, LineSide, Listing, Load, Mr, MrGroups, MrInfo,
-    MrState, Msg, NoticeSource, Part, ProjectId, Remote, Repo, Review, SavedReview, Settings,
-    Source, State, Target, ThreadList, UiMsg, reads_as_mr, update,
+    MrState, Msg, NoticeSource, Part, ProjectId, Pushes, Remote, Repo, Review, SavedReview,
+    Settings, Source, State, Target, ThreadList, UiMsg, reads_as_mr, update,
 };
 
 const GITLAB: &str = "https://gitlab.com";
@@ -173,7 +173,10 @@ fn info() -> MrInfo {
 fn answered(state: &mut State, job_id: JobId) -> Vec<Effect> {
     let mut effects = update(
         state,
-        Msg::Forge(job_id, Ok(ForgeReply::Opened(refs(), info()))),
+        Msg::Forge(
+            job_id,
+            Ok(ForgeReply::Opened(refs(), info(), Pushes::Unread)),
+        ),
     );
     let asked = effects
         .iter()

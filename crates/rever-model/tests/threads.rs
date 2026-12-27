@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use rever_model::{
     Account, Commit, DiffRefs, Effect, ForgeCall, ForgeProject, ForgeReply, GitJob, GitOutput,
-    JobId, Load, MrInfo, MrState, Msg, Note, Part, Remote, Repo, Review, Settings, Source, Spot,
-    State, Target, Thread, ThreadList, Threads, UiMsg, link_url, update,
+    JobId, Load, MrInfo, MrState, Msg, Note, Part, Pushes, Remote, Repo, Review, Settings, Source,
+    Spot, State, Target, Thread, ThreadList, Threads, UiMsg, link_url, update,
 };
 
 const GITLAB: &str = "https://gitlab.com";
@@ -152,7 +152,10 @@ fn asked() -> (State, JobId) {
 fn opened(state: &mut State, job_id: JobId) -> Vec<Effect> {
     update(
         state,
-        Msg::Forge(job_id, Ok(ForgeReply::Opened(refs(), info()))),
+        Msg::Forge(
+            job_id,
+            Ok(ForgeReply::Opened(refs(), info(), Pushes::Unread)),
+        ),
     )
 }
 

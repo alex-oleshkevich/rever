@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::{fs, mem};
 
@@ -13,6 +13,7 @@ use crate::repo::{Git, init};
 const FIRST_PAGE: usize = 4;
 const FIRST_NEW_NOTE_ID: u64 = 2000;
 const FIRST_DRAFT_NOTE_ID: u64 = 501;
+const FIRST_VERSION_ID: usize = 110;
 const VERSION: &str = "19.6.2-ee";
 // the first release whose bulk_publish takes `ids`
 const IDS_SINCE: (u64, u64) = (19, 7);
@@ -38,7 +39,11 @@ pub struct MrOrigin {
     pub next_head: String,
     pub rebased_base: String,
     pub rebased_head: String,
-    pushed: Arc<AtomicBool>,
+    pub third_head: String,
+    pub fourth_base: String,
+    pub fourth_head: String,
+    pub rebase_only_head: String,
+    pushed: Arc<AtomicUsize>,
     kept: Arc<Mutex<Kept>>,
 }
 
@@ -64,6 +69,24 @@ struct Kept {
     may_approve: bool,
     approved: bool,
     reviewer_state: String,
+}
+
+struct Version {
+    base: String,
+    start: String,
+    head: String,
+    created_at: &'static str,
+}
+
+impl Version {
+    fn new(base: &str, start: &str, head: &str, created_at: &'static str) -> Version {
+        Version {
+            base: base.into(),
+            start: start.into(),
+            head: head.into(),
+            created_at,
+        }
+    }
 }
 
 struct Publishing {
@@ -177,6 +200,69 @@ pub fn build_mr_origin(dir: &Path) -> MrOrigin {
     g.commit("2026-01-09T00:00:00Z", "Rename the client");
     let rebased_head = g.git(&["rev-parse", "HEAD"]);
     g.git(&["push", "-q", "origin", "HEAD:refs/keep-around/490-next"]);
+
+    let commit = |date: &str, message: &str, files: &[(&str, &str)]| {
+        for (path, contents) in files {
+            g.write(path, contents);
+        }
+        g.git(&["add", "-A"]);
+        g.commit(date, message);
+        g.git(&["rev-parse", "HEAD"])
+    };
+    let retried = "pub fn refresh() {\n    retry();\n}\n";
+    let counted = "// Retries once.\npub fn refresh() {\n    retry();\n}\n";
+    let logged_all = "pub fn refreshed() { log_all(); }\n";
+
+    g.git(&["checkout", "-q", "-b", "third", &start]);
+    commit(
+        "2026-01-10T00:00:00Z",
+        "Retry a failed refresh",
+        &[("src/token.rs", retried)],
+    );
+    commit(
+        "2026-01-11T00:00:00Z",
+        "Log every refresh",
+        &[("src/log.rs", "pub fn refreshed() {}\n")],
+    );
+    let rebase_only_head = commit(
+        "2026-01-12T00:00:00Z",
+        "Count the retries",
+        &[
+            ("src/token.rs", counted),
+            ("src/log.rs", "pub fn refreshed() { log(); }\n"),
+        ],
+    );
+    g.git(&[
+        "push",
+        "-q",
+        "origin",
+        "HEAD:refs/keep-around/482-rebase-only",
+    ]);
+    let third_head = commit(
+        "2026-01-13T00:00:00Z",
+        "Log all refreshes",
+        &[("src/log.rs", logged_all)],
+    );
+    g.git(&["push", "-q", "origin", "HEAD:refs/keep-around/482-third"]);
+
+    g.git(&["checkout", "-q", "-b", "fourth", &start]);
+    let fourth_base = commit(
+        "2026-01-14T00:00:00Z",
+        "Return a flag",
+        &[("src/token.rs", "pub fn refresh() -> bool { true }\n")],
+    );
+    let fourth_head = commit(
+        "2026-01-15T00:00:00Z",
+        "Retry a failed refresh",
+        &[
+            (
+                "src/token.rs",
+                "pub fn refresh() -> bool {\n    retry()\n}\n",
+            ),
+            ("src/log.rs", logged_all),
+        ],
+    );
+    g.git(&["push", "-q", "origin", "HEAD:refs/keep-around/482-fourth"]);
     origin.git(&["update-server-info"]);
 
     let kept = Kept {
@@ -202,6 +288,10 @@ pub fn build_mr_origin(dir: &Path) -> MrOrigin {
         next_head,
         rebased_base,
         rebased_head,
+        third_head,
+        fourth_base,
+        fourth_head,
+        rebase_only_head,
         pushed: Arc::default(),
         kept: Arc::new(Mutex::new(kept)),
     };
@@ -211,7 +301,24 @@ pub fn build_mr_origin(dir: &Path) -> MrOrigin {
 
 impl MrOrigin {
     pub fn push(&self) {
-        self.pushed.store(true, Ordering::SeqCst);
+        self.pushed.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn forget_first_versions(&self) {
+        let bare = self.root.join("acme/api.git");
+        let home = self.repo.with_file_name("home");
+        let origin = Git {
+            dir: &bare,
+            home: &home,
+        };
+        for refname in [
+            "refs/merge-requests/482/head",
+            "refs/tags/wip",
+            "refs/keep-around/482-next",
+        ] {
+            origin.git(&["update-ref", "-d", refname]);
+        }
+        origin.git(&["gc", "-q", "--prune=now"]);
     }
 
     pub fn set_version(&self, version: &str) {
@@ -273,10 +380,58 @@ impl MrOrigin {
     ) -> impl Fn(&Request) -> Answer + Send + Sync + 'static + use<> {
         let bearer = format!("Bearer {token}");
         let root = self.root.clone();
-        let mr = |iid: u64, state: &str, head: &str, about: &str| {
+        let token_versions = [
+            Version::new(
+                &self.base,
+                &self.start,
+                &self.head,
+                "2026-01-04T09:30:00.000Z",
+            ),
+            Version::new(
+                &self.base,
+                &self.start,
+                &self.next_head,
+                "2026-01-07T14:05:00.000Z",
+            ),
+            Version::new(
+                &self.start,
+                &self.start,
+                &self.third_head,
+                "2026-01-13T08:00:00.000+02:00",
+            ),
+            Version::new(
+                &self.fourth_base,
+                &self.fourth_base,
+                &self.fourth_head,
+                "2026-01-15T16:20:00.000Z",
+            ),
+        ];
+        let session_versions = [Version::new(
+            &self.base,
+            &self.start,
+            &self.merged_head,
+            "2026-01-05T00:00:00.000Z",
+        )];
+        let rename_versions = [
+            Version::new(
+                &self.base,
+                &self.start,
+                &self.renamed_head,
+                "2026-01-06T00:00:00.000Z",
+            ),
+            Version::new(
+                &self.rebased_base,
+                &self.rebased_base,
+                &self.rebased_head,
+                "2026-01-09T00:00:00.000Z",
+            ),
+        ];
+        let mr = |iid: u64, state: &str, version: &Version, about: &str| {
+            let Version {
+                base, start, head, ..
+            } = version;
             format!(
-                r#"{{"iid":{iid},"state":"{state}",{about},"diff_refs":{{"base_sha":"{}","start_sha":"{}","head_sha":"{head}"}}}}"#,
-                self.base, self.start
+                r#"{{"iid":{iid},"state":"{state}",{about},"diff_refs":{{"base_sha":"{base}","start_sha":"{start}","head_sha":"{head}"}}}}"#
             )
         };
         let listed = |iid: u64, title: &str, author_id: u64, username: &str, name: &str| {
@@ -296,33 +451,31 @@ impl MrOrigin {
         let review_requested = format!("[{first}]");
         let mine = format!("[{second}]");
         let all = format!("[{first},{second},{third}]");
-        let opened = mr(
-            482,
-            "opened",
-            &self.head,
-            r#""title":"Fix token refresh race","description":"Concurrent requests could each refresh the token.\n\n![spikes](/uploads/0123456789abcdef/spikes.png){width=900}\n\nOnly one caller refreshes now.","draft":false,"author":{"id":9,"username":"devbot","name":"devbot"}"#,
-        );
+        let opened = token_versions.each_ref().map(|version| {
+            mr(
+                482,
+                "opened",
+                version,
+                r#""title":"Fix token refresh race","description":"Concurrent requests could each refresh the token.\n\n![spikes](/uploads/0123456789abcdef/spikes.png){width=900}\n\nOnly one caller refreshes now.","draft":false,"author":{"id":9,"username":"devbot","name":"devbot"}"#,
+            )
+        });
         let merged = mr(
             471,
             "merged",
-            &self.merged_head,
+            &session_versions[0],
             r#""title":"Drop legacy session store","description":"","draft":false,"author":{"id":7,"username":"dan","name":"Dan Hale"}"#,
         );
-        let renamed = mr(
-            490,
-            "opened",
-            &self.renamed_head,
-            r#""title":"Rename the client","description":"","draft":false,"author":{"id":9,"username":"devbot","name":"devbot"}"#,
-        );
-        let opened_next = opened.replace(&self.head, &self.next_head);
-        let renamed_next = renamed
-            .replace(&self.renamed_head, &self.rebased_head)
-            .replace(&self.base, &self.rebased_base)
-            .replace(&self.start, &self.rebased_base);
+        let renamed = rename_versions.each_ref().map(|version| {
+            mr(
+                490,
+                "opened",
+                version,
+                r#""title":"Rename the client","description":"","draft":false,"author":{"id":9,"username":"devbot","name":"devbot"}"#,
+            )
+        });
         let (head, next_head) = (self.head.clone(), self.next_head.clone());
         let pushed = Arc::clone(&self.pushed);
         let kept = Arc::clone(&self.kept);
-        let (base, start) = (self.base.clone(), self.start.clone());
         // GitLab sends the header on the last page too, with nothing in it
         let page = |body: &str, next: &str| {
             let mut answer = json(200, body);
@@ -337,7 +490,7 @@ impl MrOrigin {
                 .unwrap_or((request.path.as_str(), ""));
             let sent = request.authorization.as_deref();
             if request.method == "POST" && path == "/push" {
-                pushed.store(true, Ordering::SeqCst);
+                pushed.fetch_add(1, Ordering::SeqCst);
                 return json(200, "{}");
             }
             if request.method == "POST" && path == "/draft" {
@@ -346,7 +499,10 @@ impl MrOrigin {
                 kept.add_draft_note(&json!({ "note": body }));
                 return json(200, "{}");
             }
-            let pushed = pushed.load(Ordering::SeqCst);
+            let pushes = pushed.load(Ordering::SeqCst);
+            let token_at = pushes.min(token_versions.len() - 1);
+            let rename_at = pushes.min(rename_versions.len() - 1);
+            let newest = &token_versions[token_at];
             if path.starts_with("/api/v4/") {
                 if sent != Some(bearer.as_str()) {
                     return json(401, r#"{"message":"401 Unauthorized"}"#);
@@ -372,16 +528,15 @@ impl MrOrigin {
                 if let Some(rest) = below.and_then(|below| below.strip_prefix("482/draft_notes")) {
                     let mut sent: Value = serde_json::from_slice(&request.body).unwrap_or_default();
                     // GitLab traces a draft for an older version to the newest one as it stores it
-                    let newest = if pushed { &next_head } else { &head };
                     if sent["position"]["head_sha"]
                         .as_str()
-                        .is_some_and(|sha| sha != newest)
+                        .is_some_and(|sha| sha != newest.head)
                     {
                         let position = &mut sent["position"];
                         move_position(position, &head, &next_head);
-                        position["base_sha"] = base.as_str().into();
-                        position["start_sha"] = start.as_str().into();
-                        position["head_sha"] = newest.as_str().into();
+                        position["base_sha"] = newest.base.as_str().into();
+                        position["start_sha"] = newest.start.as_str().into();
+                        position["head_sha"] = newest.head.as_str().into();
                     }
                     let mut kept = kept.lock().expect("fixture");
                     return kept.draft_note_call(&request.method, rest, &sent);
@@ -405,17 +560,19 @@ impl MrOrigin {
                     below.and_then(|below| below.strip_prefix("482/"))
                 {
                     let sent: Value = serde_json::from_slice(&request.body).unwrap_or_default();
-                    let newest = if pushed { &next_head } else { &head };
                     let mut kept = kept.lock().expect("fixture");
-                    return kept.review_call(&request.method, action, &sent, newest);
+                    return kept.review_call(&request.method, action, &sent, &newest.head);
                 }
                 return match below {
-                    Some("482") => json(200, if pushed { &opened_next } else { &opened }),
+                    Some("482") => json(200, &opened[token_at]),
                     Some("471") => json(200, &merged),
-                    Some("490") => json(200, if pushed { &renamed_next } else { &renamed }),
+                    Some("490") => json(200, &renamed[rename_at]),
+                    Some("482/versions") => versions(&token_versions[..=token_at]),
+                    Some("471/versions") => versions(&session_versions),
+                    Some("490/versions") => versions(&rename_versions[..=rename_at]),
                     Some("482/discussions") => {
                         let mut threads = kept.lock().expect("fixture").discussions.clone();
-                        if pushed {
+                        if pushes > 0 {
                             move_positions(&mut threads, &head, &next_head);
                         }
                         let (first, last) = threads.split_at(FIRST_PAGE.min(threads.len()));
@@ -863,6 +1020,26 @@ impl Kept {
             }
         }
     }
+}
+
+// GitLab lists the newest first
+fn versions(pushed: &[Version]) -> Answer {
+    let list: Vec<Value> = pushed
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(index, version)| {
+            json!({
+                "id": FIRST_VERSION_ID + index,
+                "head_commit_sha": version.head,
+                "base_commit_sha": version.base,
+                "start_commit_sha": version.start,
+                "created_at": version.created_at,
+                "state": "collected",
+            })
+        })
+        .collect();
+    json(200, &Value::from(list).to_string())
 }
 
 // GitLab calls a position outdated when its file changed, and moves the other lines

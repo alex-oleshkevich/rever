@@ -9,7 +9,7 @@ use std::{
 use reqwest::Url;
 use rever_model::{
     AccountError, DiffRefs, ForgeCall, ForgeProject, ForgeReply, Mr, MrGroups, MrInfo, MrState,
-    Secret,
+    Push, Pushes, Secret,
 };
 use serde_json::Value;
 use tokio::task::spawn_blocking;
@@ -29,6 +29,8 @@ const SHA256_LENGTH: usize = 64;
 const LIST_LIMIT: usize = 100;
 // GitLab's own limit
 const TITLE_LIMIT: usize = 255;
+// the start of `created_at` that is shown, `d` for a digit
+const DATE_SHAPE: &[u8] = b"dddd-dd-ddTdd:dd";
 
 pub(crate) async fn run(
     call: ForgeCall,
@@ -41,6 +43,7 @@ pub(crate) async fn run(
         ForgeCall::ListMrs { from } => ("list", from.clone(), None),
         ForgeCall::Threads { from, number, .. } => ("threads", from.clone(), Some(*number)),
         ForgeCall::DraftNotes { from, number, .. } => ("drafts", from.clone(), Some(*number)),
+        ForgeCall::FetchPushes { from, number, .. } => ("pushes", from.clone(), Some(*number)),
         ForgeCall::Refresh {
             from,
             number,
@@ -56,7 +59,7 @@ pub(crate) async fn run(
     let result = match call {
         ForgeCall::OpenMr { repo, from, number } => open(&repo, &from, number, git, tokens)
             .await
-            .map(|(diff_refs, mr)| ForgeReply::Opened(diff_refs, mr)),
+            .map(|(diff_refs, mr, pushes)| ForgeReply::Opened(diff_refs, mr, pushes)),
         ForgeCall::ListMrs { from } => list(&from, tokens).await.map(ForgeReply::Mrs),
         ForgeCall::Threads {
             from,
@@ -75,6 +78,14 @@ pub(crate) async fn run(
             shown,
             fetch,
         } => refresh(&repo, &from, number, &shown, fetch, git, tokens).await,
+        ForgeCall::FetchPushes {
+            repo,
+            from,
+            number,
+            heads,
+        } => fetch_pushes(&repo, &from, number, &heads, git, tokens)
+            .await
+            .map(|()| ForgeReply::Fetched),
         ForgeCall::DraftNotes {
             repo,
             history,
@@ -178,14 +189,49 @@ async fn fetch_head(
     current: &Current,
     git: Git,
 ) -> Result<(), String> {
-    let Current {
-        url,
-        token,
-        diff_refs,
-        ..
-    } = current;
+    let head_sha = &current.diff_refs.head_sha;
+    let refspec = format!("+{head_sha}:refs/rever/mr/{number}/head");
+    let Current { url, token, .. } = current;
+    fetch(repo, from, number, url, token, &[refspec], git).await
+}
+
+// without a destination nothing gets a ref, and git may drop an old push again
+async fn fetch_pushes(
+    repo: &Path,
+    from: &ForgeProject,
+    number: u64,
+    heads: &[Arc<str>; 2],
+    git: Git,
+    tokens: Tokens,
+) -> Result<(), String> {
+    let cli = git.cli().ok_or("git not found")?;
+    let mut missing = Vec::new();
+    for head in heads {
+        let commit = format!("{head}^{{commit}}");
+        let args = argv(&["cat-file", "-e", "--end-of-options", &commit]);
+        let (status, ..) = cli.output(cli.command(repo), repo, args, None).await?;
+        if !status.success() {
+            missing.push(head.to_string());
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let url = address(&from.account.url).map_err(text)?;
+    let token = find_token(&url, &tokens).await.map_err(text)?;
+    fetch(repo, from, number, &url, &token, &missing, git).await
+}
+
+async fn fetch(
+    repo: &Path,
+    from: &ForgeProject,
+    number: u64,
+    url: &Url,
+    token: &Secret,
+    refspecs: &[String],
+    git: Git,
+) -> Result<(), String> {
     let project = &from.project;
-    let head_sha = &diff_refs.head_sha;
     let cli = git.cli().ok_or("git not found")?;
     let mut command = cli.remote_command(repo).await?;
     // hooks a config defines ignore hooksPath and would see the token
@@ -229,7 +275,6 @@ async fn fetch_head(
             remote
         }
     };
-    let refspec = format!("+{head_sha}:refs/rever/mr/{number}/head");
     args.extend(argv(&[
         "fetch",
         "--no-tags",
@@ -239,8 +284,8 @@ async fn fetch_head(
         "--no-recurse-submodules",
         "--",
         &remote,
-        &refspec,
     ]));
+    args.extend(refspecs.iter().map(Into::into));
 
     let (status, _, stderr) = cli.output(command, repo, args, None).await?;
     if !status.success() {
@@ -255,10 +300,79 @@ async fn open(
     number: u64,
     git: Git,
     tokens: Tokens,
-) -> Result<(DiffRefs, MrInfo), String> {
+) -> Result<(DiffRefs, MrInfo, Pushes), String> {
     let current = read_mr(from, number, tokens).await?;
-    fetch_head(repo, from, number, &current, git).await?;
-    Ok((current.diff_refs, current.mr))
+    let (fetched, pushes) = tokio::join!(
+        fetch_head(repo, from, number, &current, git),
+        pushes(&current.http, &from.project, number),
+    );
+    fetched?;
+    Ok((current.diff_refs, current.mr, pushes))
+}
+
+// a list that can't be read never fails the call around it
+async fn pushes(http: &Http, project: &str, number: u64) -> Pushes {
+    let path = format!(
+        "/projects/{}/merge_requests/{number}/versions",
+        project.replace('/', "%2F")
+    );
+    let found = match http.get_all(&path).await {
+        Ok(answer) => mr_answer(answer, project, number),
+        Err(error) => Err(text(error)),
+    };
+    match found {
+        Ok(versions) => Pushes::Listed(read_pushes(&versions).into()),
+        Err(reason) => Pushes::Failed(reason.into()),
+    }
+}
+
+fn read_pushes(versions: &Value) -> Vec<Push> {
+    // GitLab's page counts without the empty ones
+    let counted: Vec<&Value> = versions
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|version| version["state"] != "empty")
+        .collect();
+    let count = counted.len();
+    counted
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, version)| {
+            let sha = |field: &str| -> Option<Arc<str>> {
+                version[field]
+                    .as_str()
+                    .filter(|sha| is_sha(sha))
+                    .map(Arc::from)
+            };
+            Some(Push {
+                number: u32::try_from(count - index).ok()?,
+                at: written_at(version["created_at"].as_str().unwrap_or_default()),
+                diff_refs: DiffRefs {
+                    base_sha: sha("base_commit_sha")?,
+                    start_sha: sha("start_commit_sha")?,
+                    head_sha: sha("head_commit_sha")?,
+                },
+            })
+        })
+        .collect()
+}
+
+// only a known shape gets through, so no control character reaches the screen
+fn written_at(created_at: &str) -> Arc<str> {
+    let shaped = created_at.len() >= DATE_SHAPE.len()
+        && created_at
+            .bytes()
+            .zip(DATE_SHAPE)
+            .all(|(byte, &wanted)| match wanted {
+                b'd' => byte.is_ascii_digit(),
+                _ => byte == wanted,
+            });
+    if shaped {
+        created_at[..DATE_SHAPE.len()].replace('T', " ").into()
+    } else {
+        "".into()
+    }
 }
 
 async fn refresh(
@@ -272,9 +386,23 @@ async fn refresh(
 ) -> Result<ForgeReply, String> {
     let current = read_mr(from, number, tokens).await?;
     let same_version = current.diff_refs == *shown;
-    if fetch && !same_version {
-        fetch_head(repo, from, number, &current, git).await?;
-    }
+    let (fetched, pushes) = tokio::join!(
+        async {
+            if fetch && !same_version {
+                fetch_head(repo, from, number, &current, git).await
+            } else {
+                Ok(())
+            }
+        },
+        async {
+            if fetch {
+                Some(pushes(&current.http, &from.project, number).await)
+            } else {
+                None
+            }
+        },
+    );
+    fetched?;
 
     let threads = if fetch || same_version {
         let found = threads::load(&current.http, &from.project, number, &current.diff_refs).await?;
@@ -286,6 +414,7 @@ async fn refresh(
         current.diff_refs,
         current.mr,
         threads,
+        pushes,
     ))
 }
 

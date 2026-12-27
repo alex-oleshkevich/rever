@@ -8,6 +8,7 @@ mod account;
 mod draft;
 mod forge;
 mod post;
+mod pushes;
 mod refresh;
 mod review;
 mod staging;
@@ -25,6 +26,9 @@ pub use forge::{DiffRefs, ForgeCall, ForgeProject, ForgeReply, Mr, MrGroups, MrL
 pub use post::{
     ForgeWrite, Outcome, Post, PostCall, PostReply, PostState, arrivals, comparable, highest,
     name_of, outgoing,
+};
+pub use pushes::{
+    Past, Push, Pushes, Rebase, Since, compare, first_new_push, has_hidden_new, new_target,
 };
 use refresh::Next;
 pub use refresh::Refresh;
@@ -588,6 +592,7 @@ pub enum Effect {
     LoadReviewState(ReviewId, Arc<Path>, Target),
     SaveReviewState(Arc<Path>, Target, Arc<BTreeMap<Arc<str>, Arc<str>>>),
     SaveDrafts(Arc<Path>, Target, Arc<[Draft]>),
+    SaveReviewed(Arc<Path>, Target, Arc<str>),
     ForgetDraft(Arc<Path>, Target, Draft),
     KeepDraft(Arc<Path>, Target, Draft),
     WriteExport(PathBuf, Arc<str>),

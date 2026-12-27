@@ -196,6 +196,7 @@ fn ready_project_opens_default_target() {
             threads: Default::default(),
             load_id: JobId(3),
             message: SavedMessage::default(),
+            past: Default::default(),
         }
     );
     assert_eq!(

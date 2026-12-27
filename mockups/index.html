@@ -569,9 +569,9 @@ const COMMITS = [
   { sha: "1e09bd4", subject: "Add request id header to outgoing calls" },
 ];
 const PUSHES = [
-  { v: 1, when: "Dec 3" },
-  { v: 2, when: "Dec 5", rebase: true },
-  { v: 3, when: "Dec 7" },
+  { v: 1, when: "Dec 3", at: "2026-12-03 16:42, 77c3a5f" },
+  { v: 2, when: "Dec 5", at: "2026-12-05 09:10, 0d5b7e8", newBase: true },
+  { v: 3, when: "Dec 7", at: "2026-12-07 11:25, 4f2a91c", fresh: true },
 ];
 const KEYS = [
   ["Navigate", [["Next or previous line", "J / K"], ["Next or previous change", "N / P"], ["Next or previous thread", "Shift+N / Shift+P"], ["Next or previous file", "] / ["], ["Go to file", "Ctrl+P"], ["Open in editor", "Ctrl+O"]]],
@@ -815,7 +815,7 @@ const S = {
     { id: 2, file: at("src/http/client.rs"), hunk: null, old: "src/http/client.rs:41", outdated: true, body: "Stop retrying once the timeout is spent, not after five attempts.", sugg: null },
     { id: 3, file: REFRESH, hunk: null, old: "src/auth/refresh.rs:530", body: "Does this still need the lock after the retry moved?", sugg: null },
     { id: 4, file: at("src/auth/token.rs"), hunk: 0, start: 2, end: 2, body: "Expiry is checked twice here. Keep one?", sugg: null }],
-  nextDraft: 5, pushes: new Set(), hideRebase: true, hideViewed: false, summary: "", verdict: "Commented", browser: [], check: null, submitting: false, problem: null, composer: null, sel: null, cursor: { file: REFRESH, hunk: 1, idx: 11 }, side: null,
+  nextDraft: 5, pushes: new Set(), hideRebase: true, replay: "", noPushes: false, hideViewed: false, summary: "", verdict: "Commented", browser: [], check: null, submitting: false, problem: null, composer: null, sel: null, cursor: { file: REFRESH, hunk: 1, idx: 11 }, side: null,
   active: -1, chips: [], agent: AGENTS[0], busy: false, notices: [], load: null, exp: null, pv: null, failNext: false, offline: false, exited: false, empty: null,
   chgClosed: new Set(), sw: { scope: "user", page: "appearance", q: "", x: null, y: null, notices: [] },
   cfg: { user: { theme: "system", uiFont: "", codeFont: "", uiSize: 14, codeSize: 13, statusBar: true, shell: "", shellArgs: "", mode: "unified", ws: false, context: 3, generated: true, singleKeys: true, agent: "claude" }, project: {} },
@@ -840,13 +840,19 @@ const guides = (depth) => Array.from({ length: depth }, (_, i) => `<span class="
 const isMr = () => !!S.target.mr;
 const targets = () => S.project.forge ? [BRANCHES[0], ...(S.mrNote && S.mrNote !== MR_NOTES.cut ? [] : MRS), ...BRANCHES.slice(1).map((b) => ({ ...b, group: "Local" }))] : BRANCHES;
 const FRESH = COMMITS.filter((c) => c.fresh).map((c) => c.sha);
+const comparing = () => S.pushes.size === 2;
+const compared = () => [...S.pushes].sort((a, b) => a - b);
+const basesDiffer = () => { const [a, b] = compared(); return PUSHES.some((p) => p.newBase && p.v > a && p.v <= b); };
+const canHideRebase = () => comparing() && basesDiffer() && S.replay !== "conflict";
+const rebaseShown = () => S.replay === "conflict" || !S.hideRebase;
+const inCompare = (f) => S.replay === "same" && !rebaseShown() ? false : f.fresh || (basesDiffer() && rebaseShown() && f.path === "Cargo.lock");
 const sinceOnly = () => S.commits.size === FRESH.length && FRESH.every((s) => S.commits.has(s));
 const inPart = (has) => S.target.id !== "wt" || (S.git.part !== "unstaged" && has(S.git.staged)) || (S.git.part !== "staged" && has(S.git.unstaged));
 const hunkShown = (fi, hi) => inPart((side) => side.get(fi)?.includes(hi));
-const diffFiles = () => FILES.map((f, i) => i).filter((i) => (!sinceOnly() || FILES[i].fresh) && inPart((side) => side.has(i)));
+const diffFiles = () => FILES.map((f, i) => i).filter((i) => (comparing() ? inCompare(FILES[i]) : !sinceOnly() || FILES[i].fresh) && inPart((side) => side.has(i)));
 const visible = () => diffFiles().filter((i) => !(S.hideViewed && S.viewed.has(i)));
 const isCollapsed = (fi) => S.collapsed.has(fi) || (S.hideViewed && S.viewed.has(fi));
-const resetCommits = () => { S.commits = S.target.id === "wt" ? new Set() : new Set(COMMITS.map((c) => c.sha)); };
+const resetCommits = () => { S.pushes.clear(); S.replay = ""; S.hideRebase = true; S.commits = S.target.id === "wt" ? new Set() : new Set(COMMITS.map((c) => c.sha)); };
 const effMode = () => S.mode === "split" && $("diff").clientWidth < 760 ? "unified" : S.mode;
 
 const KW = new Set("fn let mut pub use struct impl if else match return async await self Self crate mod const static for in while loop where as move ref enum trait type dyn".split(" "));
@@ -993,33 +999,40 @@ function renderLeft() {
   document.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === S.tab));
   if (S.tab === "explorer") return renderExplorer();
   if (S.tab === "history") {
-    const pushes = isMr() ? `<div class="group">Pushes</div>` + PUSHES.slice().reverse().map((p) => `<label class="commit" data-push="${p.v}">
-      <input type="checkbox" ${S.pushes.has(p.v) ? "checked" : ""} aria-label="Compare push ${p.v}"><span class="nsp"></span><span class="subject">Push ${p.v}</span>${p.rebase ? `<span class="meta">rebased</span>` : ""}<span class="meta">${p.when}</span></label>`).join("") + `<div class="group">Commits</div>` : "";
+    const dot = `<span class="new" title="New since your last review"></span>`, noDot = `<span class="nsp"></span>`;
+    const failed = `<div class="commit" title="Couldn't load the pushes: ${host()} answered with error 503"><span class="subject">Couldn't load the pushes: ${host()} answered with error 503</span><button class="tb outline" data-pushes-retry>Retry</button></div>`;
+    const pushes = !isMr() ? "" : `<div class="group">Pushes</div>` + (S.noPushes ? failed : PUSHES.slice().reverse().map((p) => `<label class="commit" data-push="${p.v}" title="${p.at}">
+      <input type="checkbox" ${S.pushes.has(p.v) ? "checked" : ""} aria-label="Push ${p.v}${p.fresh ? ", new since your last review" : ""}">${p.fresh ? dot : noDot}<span class="subject">Push ${p.v}</span>${p.newBase ? `<span class="meta">new base</span>` : ""}<span class="meta">${p.when}</span></label>`).join("")) + `<div class="group">Commits</div>`;
     $("leftBody").innerHTML = pushes + COMMITS.map((c) => `<label class="commit" data-sha="${c.sha}" title="${esc(c.subject)}  ${c.sha}">
       <input type="checkbox" ${S.commits.has(c.sha) ? "checked" : ""} ${S.target.id !== "wt" && S.commits.size === 1 && S.commits.has(c.sha) ? "disabled" : ""} aria-label="Include ${c.sha}">
-      ${c.fresh && isMr() ? `<span class="new" title="New since your last review"></span>` : `<span class="nsp"></span>`}<span class="subject">${esc(c.subject)}</span><span class="sha">${c.sha}</span></label>`).join("");
+      ${c.fresh && isMr() ? dot : noDot}<span class="subject">${esc(c.subject)}</span><span class="sha">${c.sha}</span></label>`).join("");
     $("leftBody").querySelectorAll("[data-push]").forEach((row) => {
       row.querySelector("input").onchange = (e) => {
         const v = +row.dataset.push;
-        e.target.checked ? S.pushes.add(v) : S.pushes.delete(v);
-        if (S.pushes.size > 2) S.pushes.delete([...S.pushes][0]);
-        if (S.pushes.size === 2) { const [a, b] = [...S.pushes].sort(); S.commits = new Set(FRESH); say(`Push ${a} to push ${b}${S.hideRebase ? ", rebase-only changes hidden" : ""}`); }
-        else S.commits = new Set(COMMITS.map((c) => c.sha));
+        if (keepComposer()) say("Comment kept as a draft");
+        const on = new Set(compared()), was = comparing();
+        e.target.checked ? on.add(v) : on.delete(v);
+        if (on.size > 2) on.delete(Math.min(...[...on].filter((n) => n !== v)));
+        if (was || on.size === 2) resetCommits();
+        S.pushes = on;
+        if (comparing()) S.commits = new Set();
         refreshRange();
       };
-      row.oncontextmenu = (e) => menu(e, [[S.hideRebase ? "Show rebase-only changes" : "Hide rebase-only changes", "", () => { S.hideRebase = !S.hideRebase; renderDiff(); }]]);
+      row.oncontextmenu = (e) => canHideRebase() ? menu(e, [[rebaseRow(), "", toggleRebase]]) : e.preventDefault();
     });
+    const again = $("leftBody").querySelector("[data-pushes-retry]");
+    if (again) again.onclick = () => { S.noPushes = false; refreshReview(); renderLeft(); };
     $("leftBody").querySelectorAll("[data-sha]").forEach((row) => {
       row.querySelector("input").onchange = (e) => {
         if (keepComposer()) say("Comment kept as a draft");
         const shas = COMMITS.map((c) => c.sha), i = shas.indexOf(row.dataset.sha), on = shas.flatMap((s, k) => S.commits.has(s) ? [k] : []);
         const [lo, hi] = e.target.checked ? [Math.min(on[0] ?? i, i), Math.max(on.at(-1) ?? i, i)] : on.length === 1 ? (S.target.id === "wt" ? [0, -1] : [on[0], on[0]]) : i === on[0] ? [on[0] + 1, on.at(-1)] : [on[0], i - 1];
-        S.commits = new Set(shas.slice(lo, hi + 1));
+        resetCommits(); S.commits = new Set(shas.slice(lo, hi + 1));
         if (S.active < 0) S.active = visible()[0] ?? -1;
         refreshRange();
       };
       if (S.target.id !== "wt") row.oncontextmenu = (e) => menu(e, [
-        ["Select new since last review", "", selectSince],
+        ...(hasHiddenNew() ? [["Select new since last review", "", selectSince]] : []),
         ["Select all", "", selectAll],
       ]);
     });
@@ -1128,7 +1141,7 @@ function leaveOverview() {
 }
 function renderDiff() {
   renderBox();
-  const none = !S.preview && !S.load && !onOverview() && (S.empty || !diffFiles().length);
+  const none = !S.preview && !S.load && (!onOverview() || comparing()) && (S.empty || !diffFiles().length);
   $("toolbar").hidden = !!S.preview || !!S.load || !!none || onOverview();
   if (S.preview) return renderPreview();
   if (none) return emptyState();
@@ -1209,6 +1222,7 @@ function emptyState() {
   const [text, acts] = part === "staged" ? ["Nothing is staged", all] : part === "unstaged" ? ["Everything is staged", all]
     : S.empty === "clean" && S.ws ? ["No changes with whitespace hidden", []]
     : S.empty === "clean" || wt ? ["No uncommitted changes", [["Pick a branch", () => $("targetPicker").click()]]]
+    : comparing() ? [`No changes between push ${compared()[0]} and push ${compared()[1]}`, [["Show all changes", selectAll]]]
     : ["No changed files", []];
   $("diff").innerHTML = `<div class="empty"><div class="box"><span>${text}</span>${acts.map((a, i) => `<button class="tb outline" data-empty="${i}">${a[0]}</button>`).join("")}</div></div>`;
   $("diff").querySelectorAll("[data-empty]").forEach((b) => b.onclick = acts[+b.dataset.empty][1]);
@@ -1409,9 +1423,9 @@ function showPush() {
   S.newer = false; clearNotice("head");
   if (!COMMITS.some((c) => c.sha === "9c1e2f4")) {
     COMMITS.unshift({ sha: "9c1e2f4", subject: "Note why SKEW is a constant", fresh: true });
-    FRESH.push("9c1e2f4"); PUSHES.push({ v: 4, when: "Dec 7" });
+    FRESH.push("9c1e2f4"); PUSHES.push({ v: 4, when: "Dec 7", at: "2026-12-07 14:03, 9c1e2f4", fresh: true });
   }
-  S.commits = new Set(COMMITS.map((c) => c.sha));
+  resetCommits();
   const d = S.drafts.find((x) => x.id === 4);
   if (d && !d.outdated) { Object.assign(d, { old: draftLoc(d), hunk: null, outdated: true }); say("1 draft is outdated"); }
   renderLeft(); renderDiff(); renderTitle();
@@ -1447,7 +1461,10 @@ function renderFlags() {
   if (S.target.id === "wt" && S.git.part !== "all") f.push(`<button class="tb" data-flag="part" title="Show all changes">${S.git.part === "staged" ? "Staged" : "Unstaged"} changes only</button>`);
   if (S.ws) f.push(`<button class="tb" data-flag="ws" title="Show whitespace changes">Whitespace hidden</button>`);
   if (S.hideViewed) f.push(`<button class="tb" data-flag="viewed" title="Show viewed files">Viewed files hidden</button>`);
-  if (narrowed()) f.push(`<button class="tb" data-flag="commits" title="Show all commits">Some commits hidden</button>`);
+  if (comparing()) {
+    const [a, b] = compared(), tip = S.replay === "conflict" ? `Push ${a} conflicts with the new base. Click to show all changes` : "Show all changes";
+    f.push(`<button class="tb" data-flag="commits" title="${tip}">Push ${a} to push ${b}${!basesDiffer() ? "" : rebaseShown() ? ", rebase changes included" : ", rebase-only changes hidden"}</button>`);
+  } else if (narrowed()) f.push(`<button class="tb" data-flag="commits" title="Show all commits">Some commits hidden</button>`);
   $("flags").innerHTML = f.join("");
   $("flags").querySelectorAll("[data-flag]").forEach((b) => b.onclick = () => ({ ws: () => setWs(false), viewed: () => setHideViewed(false), commits: selectAll, part: showAll })[b.dataset.flag]());
 }
@@ -1506,8 +1523,12 @@ function jump(fi) {
   renderDiff(); renderLeft();
   const el = $("file-" + fi); if (el) $("diff").scrollTop = el.offsetTop;
 }
-function selectSince() { S.commits = new Set(FRESH); refreshRange(); }
-function selectAll() { S.commits = new Set(COMMITS.map((c) => c.sha)); refreshRange(); }
+const hasHiddenNew = () => isMr() && FRESH.length > 0 && !sinceOnly();
+const rebaseRow = () => S.hideRebase ? "Show rebase-only changes" : "Hide rebase-only changes";
+function toggleRebase() { S.hideRebase = !S.hideRebase; refreshRange(); }
+function selectSince() { resetCommits(); S.commits = new Set(FRESH); refreshRange(); }
+function selectAll() { resetCommits(); refreshRange(); }
+function comparePushes(a, b, replay) { resetCommits(); S.pushes = new Set([a, b]); S.replay = replay; S.commits = new Set(); S.tab = "history"; refreshRange(); }
 function refreshRange() {
   const v = visible();
   if (S.active >= 0 && !v.includes(S.active)) S.active = isMr() ? -1 : S.target.id !== "wt" ? v[0] : v.find((i) => i > S.active) ?? v.at(-1) ?? -1;
@@ -2031,7 +2052,9 @@ const ACTIONS = () => [
   ["New terminal", "Ctrl+Shift+`", newTerm],
   ["Toggle zen mode", "Ctrl+K Z", toggleZen],
   [effMode() === "split" ? "Unified diff" : "Split diff", "U", () => setMode(effMode() === "split" ? "unified" : "split", true)],
-  [sinceOnly() ? "Show all changes" : "Show changes since last review", "", () => sinceOnly() ? selectAll() : selectSince()],
+  ...(hasHiddenNew() ? [["Show changes since last review", "", selectSince]] : []),
+  ...(comparing() || narrowed() ? [["Show all changes", "", selectAll]] : []),
+  ...(canHideRebase() ? [[rebaseRow(), "", toggleRebase]] : []),
   [S.ws ? "Show whitespace changes" : "Hide whitespace changes", "", () => setWs(!S.ws)],
   [S.hideViewed ? "Show viewed files" : "Hide viewed files", "", () => setHideViewed(!S.hideViewed)],
   ["Go to thread…", "", () => setTimeout(() => openPalette("threads"))],
@@ -2064,7 +2087,10 @@ const ACTIONS = () => [
   [S.git.detached ? "Mockup: back on a branch" : "Mockup: detached head", "", () => { toUncommitted(); S.git.detached = !S.git.detached; refreshRange(); }],
   ["Mockup: nothing staged, something to push", "", () => { toUncommitted(); [...S.git.staged.keys()].forEach((i) => moveHunks(S.git.staged, S.git.unstaged, i)); Object.assign(S.git, { part: "all", detached: false, ahead: S.git.ahead || 1, failed: null }); refreshRange(); }],
   [S.git.tracked ? "Mockup: long branch name" : "Mockup: branch main", "", () => { toUncommitted(); Object.assign(S.git, S.git.tracked ? { branch: "agent/share-one-refresh-between-concurrent-callers", tracked: false, detached: false, ahead: S.git.ahead || 1 } : { branch: "main", tracked: true }); refreshRange(); }],
-  ["Mockup: history rewritten", "", () => notify({ key: "rewrite", text: "History was rewritten, showing the full diff", tip: "Your last reviewed head is no longer in the branch", act: () => clearNotice("rewrite") })],
+  ["Mockup: history rewritten", "", () => { selectAll(); say("History was rewritten, showing the full diff"); }],
+  ["Mockup: replay conflicts", "", () => comparePushes(1, 3, "conflict")],
+  ["Mockup: only a rebase", "", () => comparePushes(1, 2, "same")],
+  ["Mockup: pushes failed", "", () => { S.noPushes = true; S.tab = "history"; resetCommits(); renderLeft(); }],
   [S.offline ? "Mockup: go online" : "Mockup: go offline", "", toggleOffline],
   ["Mockup: token rejected", "", () => notify({ key: "auth", err: true, text: `${host()} rejected the token`, tip: "Open Accounts", act: () => { clearNotice("auth"); openSettings({ scope: "user", page: "accounts" }); } })],
   ["Mockup: no account for this remote", "", () => notify({ key: "account", err: true, text: "No GitLab account for github.com. Add it in Settings, Accounts", tip: "No GitLab account for github.com. Add it in Settings, Accounts", act: () => clearNotice("account") })],

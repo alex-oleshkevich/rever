@@ -116,7 +116,8 @@ pub(crate) fn checked(state: &mut State, result: Result<ForgeReply, String>) -> 
             ForgeReply::Opened(..)
             | ForgeReply::Mrs(_)
             | ForgeReply::Threads(_)
-            | ForgeReply::Refreshed(..),
+            | ForgeReply::Refreshed(..)
+            | ForgeReply::Fetched,
         ) => Vec::new(),
         Err(text) => {
             state.submission.load = Some(Load::Failed(text.into()));

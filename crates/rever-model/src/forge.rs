@@ -4,6 +4,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::draft::{Draft, move_drafts};
+use crate::pushes::{Pushes, find_new};
 use crate::review::{
     JobId, Load, ProjectId, Remote, Repo, Target, active_settings, load_job, open_review,
     ready_repo, repo_path, review_mut, take_id,
@@ -71,6 +72,12 @@ pub enum ForgeCall {
         shown: DiffRefs,
         fetch: bool,
     },
+    FetchPushes {
+        repo: Arc<Path>,
+        from: ForgeProject,
+        number: u64,
+        heads: [Arc<str>; 2],
+    },
     DraftNotes {
         repo: Arc<Path>,
         history: Target,
@@ -82,11 +89,13 @@ pub enum ForgeCall {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ForgeReply {
-    Opened(DiffRefs, MrInfo),
+    Opened(DiffRefs, MrInfo, Pushes),
     Mrs(MrGroups),
     Threads(ThreadList),
     // no list: another version than the one shown, and no fetch was asked
-    Refreshed(DiffRefs, MrInfo, Option<ThreadList>),
+    Refreshed(DiffRefs, MrInfo, Option<ThreadList>, Option<Pushes>),
+    // the commits of both pushes are in the repository
+    Fetched,
     DraftNotes {
         browser: Arc<[BrowserDraft]>,
         lost: Arc<[BrowserDraft]>,
@@ -383,6 +392,7 @@ pub(crate) fn forge_done(
                 ForgeReply::Opened(..)
                 | ForgeReply::Threads(_)
                 | ForgeReply::Refreshed(..)
+                | ForgeReply::Fetched
                 | ForgeReply::DraftNotes { .. },
             ) => {}
             Err(text) => {
@@ -406,6 +416,7 @@ pub(crate) fn forge_done(
                 ForgeReply::Opened(..)
                 | ForgeReply::Mrs(_)
                 | ForgeReply::Refreshed(..)
+                | ForgeReply::Fetched
                 | ForgeReply::DraftNotes { .. },
             ) => {}
             Err(text) => threads.load = Load::Failed(text.into()),
@@ -431,18 +442,24 @@ pub(crate) fn forge_done(
     };
 
     match result {
-        Ok(ForgeReply::Opened(diff_refs, mr)) => {
+        Ok(ForgeReply::Opened(diff_refs, mr, pushes)) => {
             review.diff_refs = Some(diff_refs);
             review.mr = Some(Arc::new(mr));
+            review.past.pushes = pushes;
             let mut effects = match load_job(review, repo, hide_whitespace, collapse_generated) {
                 Some(job) => vec![Effect::Git(job_id, job)],
                 None => Vec::new(),
             };
             effects.extend(load_threads(state, review_id));
             effects.extend(move_drafts(state));
+            effects.extend(find_new(state));
             state.newer = None;
             effects
         }
+        Ok(ForgeReply::Fetched) => load_job(review, repo, hide_whitespace, collapse_generated)
+            .map(|job| Effect::Git(job_id, job))
+            .into_iter()
+            .collect(),
         Ok(
             ForgeReply::Mrs(_)
             | ForgeReply::Threads(_)

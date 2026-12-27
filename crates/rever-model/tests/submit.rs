@@ -4,9 +4,9 @@ use std::sync::Arc;
 use rever_model::{
     Account, Anchor, BrowserDraft, Commit, DiffRefs, Draft, DraftId, DraftInput, Effect, FileDiff,
     FileKind, FileStatus, ForgeCall, ForgeReply, ForgeWrite, GitJob, GitOutput, JobId, LineRef,
-    LineSide, Load, MrInfo, MrState, Msg, Note, Outcome, PostCall, PostReply, PostState, Remote,
-    Repo, Review, SavedReview, Settings, Source, Spot, State, Submission, SubmitInput, Target,
-    Thread, ThreadList, UiMsg, Verdict, arrivals, update,
+    LineSide, Load, MrInfo, MrState, Msg, Note, Outcome, PostCall, PostReply, PostState, Pushes,
+    Remote, Repo, Review, SavedReview, Settings, Source, Spot, State, Submission, SubmitInput,
+    Target, Thread, ThreadList, UiMsg, Verdict, arrivals, update,
 };
 
 fn ui(state: &mut State, msg: UiMsg) -> Vec<Effect> {
@@ -255,7 +255,10 @@ fn open_again(state: &mut State) -> (JobId, JobId) {
     let job_id = forge_calls(&effects).first().expect("an OpenMr call").0;
     let effects = update(
         state,
-        Msg::Forge(job_id, Ok(ForgeReply::Opened(refs(), info()))),
+        Msg::Forge(
+            job_id,
+            Ok(ForgeReply::Opened(refs(), info(), Pushes::Unread)),
+        ),
     );
     let threads_id = forge_calls(&effects).first().expect("a Threads call").0;
     (job_id, threads_id)
@@ -888,7 +891,10 @@ fn a_draft_on_its_way_is_not_posted_or_moved() {
     let open_id = forge_calls(&effects).first().expect("an OpenMr call").0;
     let effects = update(
         &mut state,
-        Msg::Forge(open_id, Ok(ForgeReply::Opened(v2(), info()))),
+        Msg::Forge(
+            open_id,
+            Ok(ForgeReply::Opened(v2(), info(), Pushes::Unread)),
+        ),
     );
     assert!(no_post(&effects), "{effects:?}");
     assert_eq!(drafts(&state).len(), 1);

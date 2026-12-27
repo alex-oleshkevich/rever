@@ -841,6 +841,7 @@ fn pane_review(files: Vec<FileDiff>, viewed: &Arc<BTreeMap<Arc<str>, Arc<str>>>)
         threads: Default::default(),
         load_id: JobId(0),
         message: Default::default(),
+        past: Default::default(),
     }
 }
 

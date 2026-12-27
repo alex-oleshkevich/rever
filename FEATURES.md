@@ -260,11 +260,11 @@ Publish a review the way GitHub and GitLab do it. Needs: E16.
 
 Follow a change across pushes, including force-pushes. Needs: E17.
 
-- 📋 Last reviewed head stored per MR at each submit
-- 📋 New commits marked in History; "Select new since last review", also on right-click
-- 📋 Every push recorded; History lists pushes above commits
-- 📋 Compare any two pushes through `git merge-tree --write-tree`, hiding changes that come only from a rebase (right-click to show them); a conflicting replay shows the plain diff and says so
-- 📋 Force push that breaks "since last review" falls back to the full diff and says so
+- ✅ Last reviewed head stored per MR at each submit
+- ✅ New commits marked in History; "Select new since last review", also on right-click
+- ✅ Every push listed from GitLab's versions; History lists pushes above commits
+- ✅ Compare any two pushes through `git merge-tree --write-tree`, hiding changes that come only from a rebase (right-click to show them); a conflicting replay shows the plain diff and says so
+- ✅ Force push that breaks "since last review" falls back to the full diff and says so
 
 ## E30. MR checkout (M)
 

@@ -373,6 +373,13 @@ async fn wait_for_text(cx: &mut TestAppContext, window: AnyWindowHandle, text: &
     .await;
 }
 
+async fn wait_for_label(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) {
+    cx.wait_for(window, TIMEOUT, |window, _| {
+        !window.find_all_by_label(label).is_empty()
+    })
+    .await;
+}
+
 fn label_bounds(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) -> Bounds<Pixels> {
     cx.update_window(window, |_, window, _| window.find_by_label(label).bounds())
         .unwrap()
@@ -629,6 +636,7 @@ fn review_of(target: Target, files: Vec<Arc<FileDiff>>, threads: Vec<Arc<Thread>
         },
         load_id: JobId(0),
         message: Default::default(),
+        past: Default::default(),
     }
 }
 
@@ -1816,6 +1824,7 @@ async fn a_narrow_resolved_row_keeps_its_state(cx: &mut TestAppContext) {
     let name = "Resolved thread by You";
     wait_state!(cx, env, |s| resolved_state(s, &thread_id('5'))
         == Some(true));
+    wait_for_label(cx, env.window, name).await;
 
     cx.simulate_window_resize(env.window, NARROW_WINDOW);
 
@@ -1862,6 +1871,7 @@ async fn resolve_and_unresolve(cx: &mut TestAppContext) {
     click_point(cx, env.window, at);
     wait_state!(cx, env, |s| resolved_state(s, &thread_id('3'))
         == Some(true));
+    wait_for_label(cx, env.window, "Resolved thread by You").await;
     let row = label_bounds(cx, env.window, "Resolved thread by You");
     assert_eq!(row.size.height, RESOLVED_ROW);
     for text in ["Should this retry more than once?", "Resolved"] {

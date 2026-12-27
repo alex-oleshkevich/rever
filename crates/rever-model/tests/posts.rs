@@ -6,8 +6,8 @@ use rever_model::{
     Account, Anchor, Commit, DiffRefs, Draft, DraftId, DraftInput, Effect, FileDiff, FileKind,
     FileStatus, ForgeCall, ForgeProject, ForgeReply, ForgeWrite, GitJob, GitOutput, JobId, LineRef,
     LineSide, Load, MrInfo, MrState, Msg, Note, Outcome, Post, PostCall, PostReply, PostState,
-    Remote, Repo, Review, SavedReview, Settings, Source, Spot, State, Target, Thread, ThreadList,
-    UiMsg, comparable, outgoing, update,
+    Pushes, Remote, Repo, Review, SavedReview, Settings, Source, Spot, State, Target, Thread,
+    ThreadList, UiMsg, comparable, outgoing, update,
 };
 
 const GITLAB: &str = "https://gitlab.com";
@@ -266,7 +266,10 @@ fn opening_at(diff_refs: DiffRefs) -> (State, JobId, JobId) {
     let job_id = forge_calls(&effects).first().expect("an OpenMr call").0;
     let effects = update(
         &mut state,
-        Msg::Forge(job_id, Ok(ForgeReply::Opened(diff_refs, info()))),
+        Msg::Forge(
+            job_id,
+            Ok(ForgeReply::Opened(diff_refs, info(), Pushes::Unread)),
+        ),
     );
     let threads_id = forge_calls(&effects).first().expect("a Threads call").0;
     (state, job_id, threads_id)
@@ -898,7 +901,10 @@ fn a_list_of_another_version_is_ignored() {
     };
     let effects = update(
         &mut state,
-        Msg::Forge(open_id, Ok(ForgeReply::Opened(pushed.clone(), info()))),
+        Msg::Forge(
+            open_id,
+            Ok(ForgeReply::Opened(pushed.clone(), info(), Pushes::Unread)),
+        ),
     );
     let threads_id = forge_calls(&effects).first().expect("a Threads call").0;
     diff_arrives(&mut state, open_id);
@@ -1470,7 +1476,10 @@ fn a_delete_is_looked_up_after_the_mr_moved_on() {
         };
         let effects = update(
             state,
-            Msg::Forge(open_id, Ok(ForgeReply::Opened(refs, info()))),
+            Msg::Forge(
+                open_id,
+                Ok(ForgeReply::Opened(refs, info(), Pushes::Unread)),
+            ),
         );
         let threads_id = forge_calls(&effects).first().expect("a Threads call").0;
         diff_arrives(state, open_id);
@@ -1588,7 +1597,10 @@ fn opened_again(state: &mut State, diff_refs: DiffRefs) -> (Vec<Effect>, JobId) 
     let open_id = forge_calls(&effects).first().expect("an OpenMr call").0;
     let effects = update(
         state,
-        Msg::Forge(open_id, Ok(ForgeReply::Opened(diff_refs, info()))),
+        Msg::Forge(
+            open_id,
+            Ok(ForgeReply::Opened(diff_refs, info(), Pushes::Unread)),
+        ),
     );
     let threads_id = forge_calls(&effects).first().expect("a Threads call").0;
     (effects, threads_id)

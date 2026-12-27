@@ -78,7 +78,7 @@ States: `unreviewed`, `reviewed`, `requested_changes`, `approved`, `unapproved`,
 "diff_refs":{"base_sha":"1162f719d711319a2efb2a35566f3bfdadee8bab","head_sha":"e82eb4a098e32c796079ca3915e07487fc4db24c","start_sha":"1162f719d711319a2efb2a35566f3bfdadee8bab"}
 ```
 
-**Versions:** `GET .../versions` → newest first, paginated (20 by default) [src, `lib/api/merge_request_diffs.rb`]. One version per push, at most 1,000 per MR [doc]. `GET .../versions/:version_id` adds `commits` and `diffs` (rever uses git instead). From 19.7 these count toward a diff read limit of 300 a minute, behind a flag that is off.
+**Versions:** `GET .../versions` → newest first, paginated (20 by default) [src, `lib/api/merge_request_diffs.rb`]. One version per push, at most 1,000 per MR [doc]; a change of the target branch makes one too, so two versions can share a head. GitLab holds each version's head with a `refs/keep-around/` ref, so `git fetch <sha>` finds it after a force push [src]. `state` is `empty` for the version of an MR without commits. `GET .../versions/:version_id` adds `commits` and `diffs` (rever uses git instead). From 19.7 these count toward a diff read limit of 300 a minute, behind a flag that is off.
 
 ```json
 [{"id":110,"head_commit_sha":"33e2ee85…","base_commit_sha":"eeb57dff…","start_commit_sha":"eeb57dff…",

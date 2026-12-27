@@ -84,7 +84,7 @@ pub enum UiMsg {
     SaveDraft(ReviewId, DraftInput), DeleteDraft(ReviewId, DraftId), RestoreDraft(ReviewId, Draft), PostNow(ReviewId, DraftInput), DismissPost(JobId),   // a reply is a PostNow with the anchor Reply
     Resolve(ReviewId, Arc<str>, bool), DeleteNote(ReviewId, Arc<str>, u64),   // an edit is a PostNow with the anchor Edit
     MarkViewed(ReviewId, Arc<str>, bool), CheckSubmit(ReviewId), Submit(ReviewId, SubmitInput), Export(PathBuf, Arc<str>),
-    ComparePushes(ReviewId, PushIx, PushIx), ExpandFile(ReviewId, Arc<str>),
+    ExpandFile(ReviewId, Arc<str>),
     StartChat(ReviewId, AgentId), Prompt(ChatId, String, PromptContext), CancelPrompt(ChatId), RefreshAgentOptions(AgentId),
     ConnectAccount(AccountInput), TestAccount(String), RemoveAccount(String),
     SetSetting(Scope, SettingKey, Value), ReloadSettings, DismissNotice(NoticeId), ClearCache, LoadThreads(ReviewId),
@@ -116,7 +116,8 @@ pub struct State {
 
 pub struct Review {
     pub source: Source, pub target: Target, pub mr: Option<Arc<MrInfo>>, // title, state (open, draft, merged, closed), author, description ready to draw, the project's address
-    pub heads: Arc<[Push]>, pub diff_refs: Option<DiffRefs>, // an MR's base_sha, start_sha and head_sha, none before the forge answered
+    pub past: Past,                                    // the head you reviewed last, the commits new since then, the pushes
+    pub diff_refs: Option<DiffRefs>, // an MR's base_sha, start_sha and head_sha, none before the forge answered
     pub files: Arc<[Arc<FileDiff>]>,
     pub threads: Threads,                              // their own `Load`, and what the last list found: none before one arrived
     pub drafts: Arc<[Draft]>, pub viewed: Arc<BTreeMap<Arc<str>, Arc<str>>>,  // path to blob sha
@@ -128,7 +129,7 @@ pub struct Review {
 }
 
 pub enum Source { Local { path }, Ssh { host, path }, Forge { account_id, repo } }
-pub enum Target { WorkingTree, Branch { base, head }, Mr { project, number }, Commit { sha }, Range { from, to } }
+pub enum Target { WorkingTree, Branch { base, head }, Mr { project, number }, Commit { sha }, Range { from, to }, Pushes { from: Push, to: Push, rebase } }   // rebase: what only the newer base changed is hidden, shown, or part of the diff because the replay conflicts
 pub struct FileDiff { old_path: Arc<str>, new_path: Arc<str>, status, old_mode: u32, new_mode: u32, kind /* text|binary|symlink|submodule|lfs */, added: u32, removed: u32, patch: Arc<str>, generated: bool, full_context: bool }
 pub enum Anchor { Line { path, start: LineRef, end: LineRef }, File { path }, Reply { thread_id }, Edit { thread_id, note_id }, General }   // LineRef { side, line }: a range can start on the old side
 pub struct Draft { draft_id, anchor: Anchor, quote: Arc<str>, body: Arc<str>, sent: Option<u64>, at: Option<DiffRefs>, outdated: bool }   // quote: the patch lines as they were; sent: the newest note when it was posted, so a list can tell that it arrived; at: the version its line numbers belong to. What a submit has on GitLab is in `<review>.uploads`, not on the draft

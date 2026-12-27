@@ -632,6 +632,7 @@ fn empty_review(listing: Listing, open_file: Option<OpenFile>) -> Review {
         threads: Default::default(),
         load_id: JobId(0),
         message: Default::default(),
+        past: Default::default(),
     }
 }
 

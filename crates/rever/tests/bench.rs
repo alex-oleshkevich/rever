@@ -22,6 +22,7 @@ use gpui_kit::{FutureExt as _, MouseButton, MouseDownEvent, MouseUpEvent};
 use mimalloc::MiMalloc;
 use rever::{
     drafts::{Place, place_drafts, place_threads},
+    history::HistoryView,
     review_pane::ReviewPane,
     spike::SpikeView,
     workspace::apply_settings,
@@ -32,9 +33,9 @@ use rever::{
     workspace::{Workspace, bind_keys},
 };
 use rever_core::{
-    Anchor, DiffRefs, Draft, DraftId, FileDiff, FileKind, FileStatus, Highlights, JobId, LineRef,
-    LineSide, Listing, Load, MrInfo, MrState, Note, ProjectId, Review, ReviewId, Settings, Spot,
-    Stored, Target, Thread, ThreadList, Threads,
+    Anchor, Commit, DiffRefs, Draft, DraftId, FileDiff, FileKind, FileStatus, Highlights, JobId,
+    LineRef, LineSide, Listing, Load, MrInfo, MrState, Note, Past, ProjectId, Push, Pushes, Review,
+    ReviewId, Settings, Spot, Stored, Target, Thread, ThreadList, Threads,
 };
 #[cfg(unix)]
 use rever_core::{Core, CoreConfig, DraftInput, Source, UiMsg};
@@ -57,6 +58,8 @@ const VIEWED_MARKS: usize = 50;
 const VIEWED_FILES: usize = 100;
 const TYPED_LINES: usize = 20;
 const DRAFT_FILES: usize = 200;
+const HISTORY_COMMITS: usize = 1_000;
+const HISTORY_PUSHES: u32 = 100;
 const PLACE_RUNS: usize = 20;
 const FRAME_FLOOR_MS: f64 = 8.3;
 const TYPICAL_FIRST: usize = 2;
@@ -380,6 +383,7 @@ async fn review_suite(cx: &mut TestAppContext) {
         threads: Default::default(),
         load_id: JobId(0),
         message: Default::default(),
+        past: Default::default(),
     };
 
     let (handle, pane): (_, Entity<ReviewPane>) = cx
@@ -616,6 +620,7 @@ fn review_with(files: &Arc<[Arc<FileDiff>]>, viewed: Arc<BTreeMap<Arc<str>, Arc<
         threads: Default::default(),
         load_id: JobId(0),
         message: Default::default(),
+        past: Default::default(),
     }
 }
 
@@ -996,6 +1001,93 @@ async fn threads_suite(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+// E18, step 2
+// GIVEN an MR with 1,000 commits and 100 pushes
+// WHEN History shows it and is scrolled to the end
+// THEN the times are printed
+async fn history_suite(cx: &mut TestAppContext) {
+    let commits: Arc<[Commit]> = (0..HISTORY_COMMITS)
+        .map(|number| Commit {
+            sha: format!("{number:040x}").into(),
+            subject: format!("Commit {number}").into(),
+        })
+        .collect();
+    let pushes: Arc<[Push]> = (1..=HISTORY_PUSHES)
+        .rev()
+        .map(|number| {
+            let sha: Arc<str> = format!("{number:040x}").into();
+            Push {
+                number,
+                at: "2026-01-07 14:05".into(),
+                diff_refs: DiffRefs {
+                    base_sha: sha.clone(),
+                    start_sha: sha.clone(),
+                    head_sha: sha,
+                },
+            }
+        })
+        .collect();
+    let review = Arc::new(Review {
+        commits,
+        past: Past {
+            pushes: Pushes::Listed(pushes),
+            ..Past::default()
+        },
+        ..mr_review(&Arc::from([]), Vec::new())
+    });
+
+    let (handle, history): (_, Entity<HistoryView>) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| cx.new(HistoryView::new),
+            )
+        })
+        .await
+        .unwrap();
+    let handle: WindowHandle<gpui_kit::component::Root> = handle.downcast().unwrap();
+    let shown = timed(cx, handle, |_, cx| {
+        history.update(cx, |view, cx| view.show(&review, cx))
+    });
+    cx.run_until_parked();
+    timed(cx, handle, |_, _| {});
+
+    let last = format!("Commit {}", HISTORY_COMMITS - 1);
+    let mut frames = Vec::new();
+    let mut at_end = false;
+    while !at_end && frames.len() < SCROLL_FRAME_CAP {
+        frames.push(timed(cx, handle, |window, cx| {
+            wheel(window, SCROLL_STEP, cx)
+        }));
+        cx.update_window(handle.into(), |_, window, _| {
+            at_end = texts(window)
+                .iter()
+                .any(|shown| shown.visible() && shown.text() == last);
+        })
+        .unwrap();
+    }
+    assert!(at_end);
+    println!(
+        "[history] 1,000 commits, 100 pushes: shown in {:.2} ms",
+        shown.as_secs_f64() * 1000.
+    );
+    println!(
+        "[history] {}",
+        Stats(frames).line("1,000 commits, 100 pushes")
+    );
+
+    cx.update_window(handle.into(), |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+}
+
 // E7, AC 13
 // GIVEN fixture files 2 to 21, both sides of each, through one Highlights::default()
 // WHEN the 20 files are colored as rust, the first one first
@@ -1040,6 +1132,7 @@ async fn bench_scroll_jump_toggle(cx: &mut TestAppContext) {
     viewed_suite(cx).await;
     drafts_suite(cx).await;
     threads_suite(cx).await;
+    history_suite(cx).await;
 
     suite(cx, "highlights on, word diff on", true, true).await;
     suite(cx, "highlights off, word diff off", false, false).await;

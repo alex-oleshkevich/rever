@@ -217,6 +217,7 @@ fn reply(status: u16, body: &str) -> Answer {
 // WHEN Refresh is sent
 // THEN there is one fetch, refs/rever/mr/482/head is next_head, the newest commit is "Count the retries"
 // AND thread 3 is on new 3 of src/token.rs, and threads 4 and 7 are outdated
+// Superseded 2026-12-27 (E18, step 2): the refresh also asks for the versions, at no fixed place
 #[tokio::test]
 async fn a_push_is_noticed_and_loaded() {
     let (_dir, origin) = fixture();
@@ -256,7 +257,14 @@ async fn a_push_is_noticed_and_loaded() {
     })
     .await;
 
-    assert_refresh_requests(&s.api(since));
+    let mut seen = s.api(since);
+    let versions = format!("GET {MR}/versions?per_page=100&page=1");
+    let at = seen
+        .iter()
+        .position(|request| *request == versions)
+        .expect("the versions");
+    seen.remove(at);
+    assert_refresh_requests(&seen);
     assert_eq!(s.fetches(), fetches + 1);
     let output = Command::new(s.sandbox.path().join("tools/git"))
         .current_dir(&origin.repo)

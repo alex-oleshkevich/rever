@@ -5,6 +5,7 @@ use std::sync::Arc;
 use crate::draft::{Anchor, Draft, DraftId, SavedReview, Stored, drafts_moved, move_drafts};
 use crate::forge::{self, DiffRefs};
 use crate::post::settle;
+use crate::pushes::{Past, Push, Rebase, Since, fetch_call, find_new, new_found};
 use crate::refresh::{Refresh, show_next, stop};
 use crate::staging::{Part, SavedMessage, Staging, Work, drop_landed};
 use crate::submit::Submission;
@@ -32,12 +33,29 @@ pub enum Source {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     WorkingTree,
-    Branch { base: Arc<str>, head: Arc<str> },
-    Commit { sha: Arc<str> },
+    Branch {
+        base: Arc<str>,
+        head: Arc<str>,
+    },
+    Commit {
+        sha: Arc<str>,
+    },
     // from is the oldest included commit: the diff is from^..to
-    Range { from: Arc<str>, to: Arc<str> },
+    Range {
+        from: Arc<str>,
+        to: Arc<str>,
+    },
     // project is the web address, such as gitlab.com/acme/api
-    Mr { project: Arc<str>, number: u64 },
+    Mr {
+        project: Arc<str>,
+        number: u64,
+    },
+    // two pushes of an MR, `from` the older one
+    Pushes {
+        from: Push,
+        to: Push,
+        rebase: Rebase,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -149,6 +167,7 @@ pub struct Review {
     pub threads: Threads,
     pub load_id: JobId,
     pub message: SavedMessage,
+    pub past: Past,
 }
 
 impl Review {
@@ -254,6 +273,11 @@ pub enum GitJob {
         to: DiffRefs,
         drafts: Vec<Draft>,
     },
+    FindNew {
+        repo: Arc<Path>,
+        reviewed: Arc<str>,
+        to: DiffRefs,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -269,6 +293,15 @@ pub enum GitOutput {
     Moved {
         to: DiffRefs,
         moves: Vec<(Draft, Option<Anchor>)>,
+    },
+    New {
+        reviewed: Arc<str>,
+        to: DiffRefs,
+        since: Since,
+    },
+    Compared {
+        files: Arc<[Arc<FileDiff>]>,
+        conflicts: bool,
     },
 }
 
@@ -322,7 +355,7 @@ pub fn is_shown(review: &Review, file: &FileDiff, hide_viewed: bool) -> bool {
 pub fn commit_span(review: &Review) -> Option<(usize, usize)> {
     let position = |sha: &Arc<str>| review.commits.iter().position(|commit| commit.sha == *sha);
     match &review.target {
-        Target::WorkingTree => None,
+        Target::WorkingTree | Target::Pushes { .. } => None,
         Target::Branch { .. } | Target::Mr { .. } => {
             Some((0, review.commits.len().checked_sub(1)?))
         }
@@ -471,7 +504,10 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
         .next()
         .filter(|old| old.project_id == project_id)
         .filter(|old| {
-            matches!(target, Target::Commit { .. } | Target::Range { .. }) || target == old.history
+            matches!(
+                target,
+                Target::Commit { .. } | Target::Range { .. } | Target::Pushes { .. }
+            ) || target == old.history
         })
         .map(|old| {
             (
@@ -481,7 +517,8 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
                 old.drafts.clone(),
                 old.stored,
                 old.message.clone(),
-                (old.target != target)
+                // only opening the whole MR again asks GitLab for its version
+                (old.target != target || target != old.history)
                     .then(|| old.diff_refs.clone())
                     .flatten(),
                 old.mr.clone(),
@@ -490,23 +527,36 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
                     found: old.threads.found.clone(),
                 },
                 old.threads.load != Load::Ready,
+                old.past.clone(),
             )
         });
-    let (history, commits, viewed, drafts, stored, message, diff_refs, mr, threads, reload_threads) =
-        carried.unwrap_or_else(|| {
-            (
-                target.clone(),
-                Arc::default(),
-                Arc::default(),
-                Arc::default(),
-                Stored::Loading,
-                SavedMessage::default(),
-                None,
-                None,
-                Threads::default(),
-                false,
-            )
-        });
+    let (
+        history,
+        commits,
+        viewed,
+        drafts,
+        stored,
+        message,
+        diff_refs,
+        mr,
+        threads,
+        reload_threads,
+        past,
+    ) = carried.unwrap_or_else(|| {
+        (
+            target.clone(),
+            Arc::default(),
+            Arc::default(),
+            Arc::default(),
+            Stored::Loading,
+            SavedMessage::default(),
+            None,
+            None,
+            Threads::default(),
+            false,
+            Past::default(),
+        )
+    });
 
     let call = match &target {
         Target::Mr { project, number } if diff_refs.is_none() => {
@@ -545,6 +595,7 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
         threads,
         load_id: job_id,
         message,
+        past,
     };
     let job = load_job(
         &review,
@@ -552,12 +603,16 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
         state.hide_whitespace,
         collapse_generated,
     );
+    let call = call.or_else(|| {
+        let accounts = &state.settings.accounts;
+        fetch_call(&repo, accounts, &review.history, &review.target)
+    });
     Arc::make_mut(&mut state.reviews).insert(review_id, Arc::new(review));
     state.active_project_id = Some(project_id);
 
-    effects.extend(match job {
-        Some(job) => Some(Effect::Git(job_id, job)),
-        None => call.map(|call| Effect::Forge(job_id, call)),
+    effects.extend(match call {
+        Some(call) => Some(Effect::Forge(job_id, call)),
+        None => job.map(|job| Effect::Git(job_id, job)),
     });
     if stored == Stored::Loading {
         effects.push(Effect::LoadReviewState(
@@ -580,6 +635,14 @@ pub(crate) fn git_done(
     // no job id is kept: the answer names the version it was made for
     let result = match result {
         Ok(GitOutput::Moved { to, moves }) => return drafts_moved(state, &to, moves),
+        Ok(GitOutput::New {
+            reviewed,
+            to,
+            since,
+        }) => {
+            new_found(state, &reviewed, &to, since);
+            return Vec::new();
+        }
         other => other,
     };
 
@@ -628,11 +691,24 @@ pub(crate) fn git_done(
                     review.part = Part::All;
                 }
             }
+            Ok(GitOutput::Compared { files, conflicts }) => {
+                review.load = Load::Ready;
+                if review.files != files {
+                    review.files = files;
+                    review.load_id = job_id;
+                    changed = true;
+                }
+                // kept in the target, so a reload doesn't try the replay again
+                if conflicts && let Target::Pushes { rebase, .. } = &mut review.target {
+                    *rebase = Rebase::Conflicts;
+                }
+            }
             Ok(
                 GitOutput::Repo(_)
                 | GitOutput::Paths(_)
                 | GitOutput::File(_)
-                | GitOutput::Moved { .. },
+                | GitOutput::Moved { .. }
+                | GitOutput::New { .. },
             ) => {
                 review.load = Load::Failed("git: unexpected output".into());
             }
@@ -664,7 +740,9 @@ pub(crate) fn git_done(
                 GitOutput::Repo(_)
                 | GitOutput::Review { .. }
                 | GitOutput::File(_)
-                | GitOutput::Moved { .. },
+                | GitOutput::Moved { .. }
+                | GitOutput::New { .. }
+                | GitOutput::Compared { .. },
             ) => Listing::Failed("git: unexpected output".into()),
             Err(text) => Listing::Failed(text.into()),
         };
@@ -687,7 +765,9 @@ pub(crate) fn git_done(
                 GitOutput::Repo(_)
                 | GitOutput::Review { .. }
                 | GitOutput::Paths(_)
-                | GitOutput::Moved { .. },
+                | GitOutput::Moved { .. }
+                | GitOutput::New { .. }
+                | GitOutput::Compared { .. },
             ) => FileLoad::Failed("git: unexpected output".into()),
             Err(text) => FileLoad::Failed(text.into()),
         };
@@ -703,7 +783,9 @@ fn project_done(state: &mut State, index: usize, result: Result<GitOutput, Strin
             GitOutput::Review { .. }
             | GitOutput::Paths(_)
             | GitOutput::File(_)
-            | GitOutput::Moved { .. },
+            | GitOutput::Moved { .. }
+            | GitOutput::New { .. }
+            | GitOutput::Compared { .. },
         ) => Err("git: unexpected output".into()),
         Err(text) => Err(text),
     };
@@ -910,6 +992,8 @@ pub(crate) fn review_state_loaded(
         review.drafts = drafts.clone();
         review.stored = Stored::Loaded;
         review.message = message.clone();
+        // a submit can end before the file is read
+        review.past.reviewed = review.past.reviewed.take().or(saved.reviewed);
     }
     let dropped = drop_landed(state, review_id);
     if let Some(problem) = saved.problem {
@@ -933,6 +1017,7 @@ pub(crate) fn review_state_loaded(
     }
     effects.extend(settle(state, review_id));
     effects.extend(move_drafts(state));
+    effects.extend(find_new(state));
     effects
 }
 
@@ -974,7 +1059,7 @@ pub(crate) fn check_commit(
     open_review(state, project_id, target)
 }
 
-fn span_target(review: &Review, (lo, hi): (usize, usize)) -> Target {
+pub(crate) fn span_target(review: &Review, (lo, hi): (usize, usize)) -> Target {
     if (lo, hi) == (0, review.commits.len() - 1)
         && matches!(review.history, Target::Branch { .. } | Target::Mr { .. })
     {
@@ -1098,16 +1183,19 @@ pub(crate) fn show_part(state: &mut State, review_id: ReviewId, part: Part) -> V
 }
 
 pub(crate) fn reload(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
-    let Some(repo_path) = active_repo(state).map(|repo| repo.path.clone()) else {
+    let Some(repo) = active_repo(state).cloned() else {
         return Vec::new();
     };
     let collapse_generated = active_settings(state).collapse_generated;
     let hide_whitespace = state.hide_whitespace;
-    let Some(mut job) = state
-        .reviews
-        .get(&review_id)
-        .and_then(|review| load_job(review, repo_path, hide_whitespace, collapse_generated))
-    else {
+    let Some(mut job) = state.reviews.get(&review_id).and_then(|review| {
+        load_job(
+            review,
+            repo.path.clone(),
+            hide_whitespace,
+            collapse_generated,
+        )
+    }) else {
         return Vec::new();
     };
     // a refresh waits for this version, so every load until then is of it
@@ -1116,6 +1204,14 @@ pub(crate) fn reload(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
     {
         *target = version_target(&next.diff_refs);
     }
+    // the commits of an old push may be gone again by now
+    let fetch = match &state.next {
+        Some(_) => None,
+        None => state.reviews.get(&review_id).and_then(|review| {
+            let accounts = &state.settings.accounts;
+            fetch_call(&repo, accounts, &review.history, &review.target)
+        }),
+    };
     let job_id = JobId(take_id(state));
     let Some(review) = review_mut(state, review_id) else {
         return Vec::new();
@@ -1130,7 +1226,10 @@ pub(crate) fn reload(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
             state.refresh = Refresh::Running(job_id);
         }
     }
-    effects.push(Effect::Git(job_id, job));
+    effects.push(match fetch {
+        Some(call) => Effect::Forge(job_id, call),
+        None => Effect::Git(job_id, job),
+    });
     effects
 }
 
@@ -1141,7 +1240,8 @@ pub(crate) fn git_target(review: &Review) -> Option<Target> {
         Target::WorkingTree
         | Target::Branch { .. }
         | Target::Commit { .. }
-        | Target::Range { .. } => Some(review.target.clone()),
+        | Target::Range { .. }
+        | Target::Pushes { .. } => Some(review.target.clone()),
     }
 }
 

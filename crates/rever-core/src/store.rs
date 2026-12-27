@@ -204,6 +204,14 @@ pub fn save_drafts(
         .map_err(|error| format!("Couldn't save drafts: {error}"))
 }
 
+pub fn save_reviewed(dir: &Path, repo: &Path, history: &Target, head: &str) -> Result<(), String> {
+    let path = review_state_path(dir, repo, history);
+    write_field(dir, repo, history, "reviewed", head.into())
+        .inspect(|()| info!(path = ?path, "last reviewed version written"))
+        .inspect_err(|error| warn!(error = %error, "last reviewed version write failed"))
+        .map_err(|error| format!("Couldn't save the last reviewed version: {error}"))
+}
+
 pub fn forget_draft(
     dir: &Path,
     repo: &Path,
@@ -385,6 +393,11 @@ fn target_key(target: &Target) -> String {
         Target::Commit { sha } => format!("commit {sha}"),
         Target::Range { from, to } => format!("range {from}..{to}"),
         Target::Mr { project, number } => format!("mr {project}!{number}"),
+        // never a history, so nothing is saved under it
+        Target::Pushes { from, to, .. } => format!(
+            "pushes {}..{}",
+            from.diff_refs.head_sha, to.diff_refs.head_sha
+        ),
     }
 }
 

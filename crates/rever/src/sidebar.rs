@@ -34,6 +34,7 @@ pub enum SidebarEvent {
     Change(Change),
     Say(&'static str),
     Overview,
+    ShowNew,
 }
 
 pub fn selected_file(tree: &Entity<TreeState>, window: &Window, cx: &App) -> Option<Arc<str>> {

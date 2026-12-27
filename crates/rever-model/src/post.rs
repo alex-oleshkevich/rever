@@ -6,6 +6,7 @@ use crate::draft::{
     put_draft, set_drafts,
 };
 use crate::forge::{DiffRefs, ForgeProject, account_project, host_of, no_account};
+use crate::pushes::reviewed;
 use crate::refresh::{posted_meanwhile, take_newer_list};
 use crate::review::{
     JobId, Load, Review, ReviewId, Target, ready_repo, repo_path, review_mut, take_id,
@@ -343,6 +344,10 @@ pub(crate) fn posted(state: &mut State, job_id: JobId, reply: PostReply) -> Vec<
         .map(|review| review.review_id);
 
     let mut effects = Vec::new();
+    // ahead of the drafts' save, so that the notice of a failed one stays
+    if submitted && matches!(reply.outcome, Outcome::Done(_) | Outcome::Partly(_)) {
+        effects.extend(reviewed(state, review_id, &post));
+    }
     let mut read_error = None;
     // the list answers for a delete even if the review was left or has another version
     let gone = match (&post.write, &reply.threads) {

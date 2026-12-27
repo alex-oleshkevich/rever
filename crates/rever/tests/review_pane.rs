@@ -440,6 +440,7 @@ fn review(id: u64, files: Vec<FileDiff>) -> Review {
         threads: Default::default(),
         load_id: JobId(0),
         message: Default::default(),
+        past: Default::default(),
     }
 }
 

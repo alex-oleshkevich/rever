@@ -5,9 +5,9 @@ use std::sync::Arc;
 use rever_model::{
     Account, Anchor, Commit, DiffRefs, Draft, DraftId, DraftInput, Effect, FileDiff, FileKind,
     FileStatus, FileText, ForgeCall, ForgeProject, ForgeReply, GitJob, GitOutput, JobId, LineRef,
-    LineSide, Listing, Load, MrInfo, MrState, Msg, Note, Outcome, PostCall, PostReply, Refresh,
-    Remote, Repo, Review, ReviewId, SavedReview, Settings, Source, Spot, State, Target, Thread,
-    ThreadList, UiMsg, update,
+    LineSide, Listing, Load, MrInfo, MrState, Msg, Note, Outcome, PostCall, PostReply, Pushes,
+    Refresh, Remote, Repo, Review, ReviewId, SavedReview, Settings, Source, Spot, State, Target,
+    Thread, ThreadList, UiMsg, update,
 };
 
 const GITLAB: &str = "https://gitlab.com";
@@ -289,7 +289,10 @@ fn opening_at(diff_refs: DiffRefs) -> (State, JobId, JobId) {
     let job_id = forge_calls(&effects).first().expect("an OpenMr call").0;
     let effects = update(
         &mut state,
-        Msg::Forge(job_id, Ok(ForgeReply::Opened(diff_refs, info()))),
+        Msg::Forge(
+            job_id,
+            Ok(ForgeReply::Opened(diff_refs, info(), Pushes::Unread)),
+        ),
     );
     let threads_id = forge_calls(&effects).first().expect("a Threads call").0;
     (state, job_id, threads_id)
@@ -364,7 +367,10 @@ fn answered(
 ) -> Vec<Effect> {
     update(
         state,
-        Msg::Forge(job_id, Ok(ForgeReply::Refreshed(diff_refs, mr, found))),
+        Msg::Forge(
+            job_id,
+            Ok(ForgeReply::Refreshed(diff_refs, mr, found, None)),
+        ),
     )
 }
 

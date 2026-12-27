@@ -109,6 +109,7 @@ pub fn place_threads(review: &Review) -> Arc<[PlacedThread]> {
         (Target::Commit { sha } | Target::Range { to: sha, .. }, Some(refs)) => {
             *sha == refs.head_sha
         }
+        (Target::Pushes { to, .. }, Some(refs)) => to.diff_refs.head_sha == refs.head_sha,
         _ => false,
     };
 

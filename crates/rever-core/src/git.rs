@@ -13,9 +13,9 @@ use std::{
 use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
 use rever_model::{
-    Branch, Commit, FileDiff, FileKind, FileStatus, FileText, GitCheck, GitJob, GitOutput,
-    GitWrite, Part, Remote, Repo, Staging, Target, WriteError, read_status, starts_collapsed,
-    tree_order,
+    Branch, Commit, DiffRefs, FileDiff, FileKind, FileStatus, FileText, GitCheck, GitJob,
+    GitOutput, GitWrite, Part, Rebase, Remote, Repo, Since, Staging, Target, WriteError,
+    read_status, starts_collapsed, tree_order,
 };
 use tokio::{
     io::{self, AsyncRead, AsyncReadExt, AsyncWriteExt},
@@ -26,7 +26,7 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 
-use crate::{moves::moves, spawn};
+use crate::{moves::moves, mr::is_sha, spawn};
 
 const CHECK_TIMEOUT_SECS: u64 = 5;
 const CONTEXT_LINES: u32 = 3;
@@ -166,6 +166,14 @@ impl Git {
                 GitJob::MoveDrafts { repo, to, drafts } => {
                     let moves = moves(&cli, &repo, &to, drafts).await;
                     Ok(GitOutput::Moved { to, moves })
+                }
+                GitJob::FindNew { repo, reviewed, to } => {
+                    let since = cli.find_new(&repo, &reviewed, &to).await?;
+                    Ok(GitOutput::New {
+                        reviewed,
+                        to,
+                        since,
+                    })
                 }
             }
         }
@@ -615,6 +623,11 @@ impl Cli {
             Target::Commit { sha } => (self.commit_diff(repo, sha, sha, options).await?, None),
             Target::Range { from, to } => (self.commit_diff(repo, from, to, options).await?, None),
             Target::Mr { .. } => return Err("git: a merge request has no commits here".into()),
+            Target::Pushes { from, to, rebase } => {
+                return self
+                    .compare(repo, &from.diff_refs, &to.diff_refs, *rebase, options)
+                    .await;
+            }
         };
 
         files.sort_by_cached_key(|file| tree_order(&file.new_path));
@@ -624,6 +637,73 @@ impl Cli {
             commits: commits.map(Into::into),
             staging,
         })
+    }
+
+    async fn compare(
+        &self,
+        repo: &Path,
+        from: &DiffRefs,
+        to: &DiffRefs,
+        rebase: Rebase,
+        options: &LoadOptions<'_>,
+    ) -> Result<GitOutput, String> {
+        let replayed = rebase == Rebase::Hidden && from.base_sha != to.base_sha;
+        let tree = if replayed {
+            self.replay(repo, from, &to.base_sha).await?
+        } else {
+            None
+        };
+        let conflicts = replayed && tree.is_none();
+        let old = tree.as_deref().unwrap_or(&from.head_sha);
+        let revisions = vec![old, &*to.head_sha];
+        let mut files = self
+            .tracked_diff(repo, &[], revisions, Some(&to.head_sha), options)
+            .await?;
+        files.sort_by_cached_key(|file| tree_order(&file.new_path));
+        Ok(GitOutput::Compared {
+            files: files.into_iter().map(Arc::new).collect(),
+            conflicts,
+        })
+    }
+
+    // the tree of the older push on the newer base; None: they conflict
+    async fn replay(
+        &self,
+        repo: &Path,
+        from: &DiffRefs,
+        onto: &str,
+    ) -> Result<Option<String>, String> {
+        // attributes can name a merge driver, a program to run: none are read
+        let mut command = self.command(repo);
+        command
+            .env("GIT_ATTR_SOURCE", empty_tree())
+            .env("GIT_ATTR_NOSYSTEM", "1");
+        let merge_base = format!("--merge-base={}", from.base_sha);
+        let args = argv(&[
+            "-c",
+            "core.attributesFile=/dev/null",
+            "-c",
+            // empty is git's own merge; "text" could be a driver of that name
+            "merge.default=",
+            "merge-tree",
+            "--write-tree",
+            "--no-messages",
+            &merge_base,
+            "--end-of-options",
+            onto,
+            &from.head_sha,
+        ]);
+        let (status, stdout, stderr) = self.output(command, repo, args, None).await?;
+        match status.code() {
+            Some(0) => String::from_utf8_lossy(&stdout)
+                .lines()
+                .next()
+                .filter(|tree| is_sha(tree))
+                .map(|tree| Some(tree.to_owned()))
+                .ok_or_else(|| failure(&stderr, status)),
+            Some(1) => Ok(None),
+            _ => Err(failure(&stderr, status)),
+        }
     }
 
     async fn working_tree(
@@ -902,6 +982,42 @@ impl Cli {
         )))
     }
 
+    async fn find_new(&self, repo: &Path, reviewed: &str, to: &DiffRefs) -> Result<Since, String> {
+        // it comes from the review's file and goes to git as a revision
+        if !is_sha(reviewed) {
+            return Err("git: not a commit id".into());
+        }
+        let ancestor = argv(&["merge-base", "--is-ancestor", reviewed, &to.head_sha]);
+        let (status, ..) = self
+            .output(self.command(repo), repo, ancestor, None)
+            .await?;
+
+        let max_count = format!("--max-count={HISTORY_LIMIT}");
+        let not_base = format!("^{}", to.base_sha);
+        let mut args = argv(&[
+            "rev-list",
+            &max_count,
+            "--end-of-options",
+            &to.head_sha,
+            &not_base,
+        ]);
+        // any other code: the commit is gone, and rev-list would fail on it
+        if matches!(status.code(), Some(0 | 1)) {
+            args.push(format!("^{reviewed}").into());
+        }
+        let listed = self.run(repo, args, &[]).await?;
+
+        Ok(Since {
+            new: Arc::new(
+                String::from_utf8_lossy(&listed)
+                    .lines()
+                    .map(Arc::from)
+                    .collect(),
+            ),
+            rewritten: status.code() != Some(0),
+        })
+    }
+
     async fn log(&self, repo: &Path, revisions: &str) -> Result<Vec<Commit>, String> {
         let max_count = format!("--max-count={HISTORY_LIMIT}");
         let stdout = self
@@ -959,6 +1075,7 @@ fn tree_rev(target: &Target) -> Result<&str, String> {
         Target::Branch { head, .. } => Ok(head),
         Target::Commit { sha } => Ok(sha),
         Target::Range { to, .. } => Ok(to),
+        Target::Pushes { to, .. } => Ok(&to.diff_refs.head_sha),
         Target::Mr { .. } => Err("git: a merge request has no commits here".into()),
     }
 }

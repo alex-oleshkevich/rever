@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::draft::move_drafts;
 use crate::forge::{DiffRefs, ForgeCall, ForgeReply, account_project, host_of, no_account};
 use crate::post::settle;
+use crate::pushes::{Pushes, find_new, take_pushes};
 use crate::review::{
     JobId, Listing, Load, Review, ReviewId, Target, open_file, ready_repo, reload, review_mut,
     take_id,
@@ -23,6 +24,7 @@ pub enum Refresh {
 pub(crate) struct Next {
     pub diff_refs: DiffRefs,
     pub threads: ThreadList,
+    pub pushes: Option<Pushes>,
     pub stale: bool,
 }
 
@@ -86,12 +88,15 @@ pub(crate) fn refreshed(state: &mut State, result: Result<ForgeReply, String>) -
     };
     state.refresh = Refresh::Idle;
 
-    let (diff_refs, mr, threads) = match result {
-        Ok(ForgeReply::Refreshed(diff_refs, mr, threads)) => (diff_refs, mr, threads),
+    let (diff_refs, mr, threads, pushes) = match result {
+        Ok(ForgeReply::Refreshed(diff_refs, mr, threads, pushes)) => {
+            (diff_refs, mr, threads, pushes)
+        }
         Ok(
             ForgeReply::Opened(..)
             | ForgeReply::Mrs(_)
             | ForgeReply::Threads(_)
+            | ForgeReply::Fetched
             | ForgeReply::DraftNotes { .. },
         ) => {
             return Vec::new();
@@ -128,6 +133,11 @@ pub(crate) fn refreshed(state: &mut State, result: Result<ForgeReply, String>) -
         } else {
             Refresh::Done(job_id)
         };
+        if let Some(pushes) = pushes
+            && let Some(review) = review_mut(state, review_id)
+        {
+            take_pushes(review, pushes);
+        }
         return replace_threads(state, review_id, threads);
     }
 
@@ -135,6 +145,7 @@ pub(crate) fn refreshed(state: &mut State, result: Result<ForgeReply, String>) -
     let next = Next {
         diff_refs,
         threads,
+        pushes,
         stale: false,
     };
     state.next = Some(next);
@@ -149,6 +160,9 @@ pub(crate) fn show_next(state: &mut State, review_id: ReviewId, next: Next) -> V
     // set before `take_list`, which keeps old places only inside one version
     review.diff_refs = Some(next.diff_refs);
     review.target = review.history.clone();
+    if let Some(pushes) = next.pushes {
+        take_pushes(review, pushes);
+    }
     let listing = std::mem::take(&mut review.listing);
     let open_path = review.open_file.as_ref().map(|open| open.path.clone());
 
@@ -161,6 +175,7 @@ pub(crate) fn show_next(state: &mut State, review_id: ReviewId, next: Next) -> V
         effects.extend(open_file(state, review_id, path));
     }
     effects.extend(move_drafts(state));
+    effects.extend(find_new(state));
     if next.stale {
         effects.extend(load_threads(state, review_id));
     }

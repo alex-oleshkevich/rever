@@ -88,7 +88,8 @@ async fn effects_task(
                     GitJob::OpenRepo { .. }
                     | GitJob::ListFiles { .. }
                     | GitJob::ReadFile { .. }
-                    | GitJob::MoveDrafts { .. } => None,
+                    | GitJob::MoveDrafts { .. }
+                    | GitJob::FindNew { .. } => None,
                 };
                 let work = git_task(job_id, target, git.job(job), results.clone());
                 let handle = tokio::spawn(work);
@@ -282,6 +283,15 @@ async fn effects_task(
                 })
                 .await
             }
+            Effect::SaveReviewed(repo, target, head) => {
+                let dir = paths.reviews_dir.clone();
+                blocking(move || {
+                    store::save_reviewed(&dir, &repo, &target, &head)
+                        .err()
+                        .map(Msg::ActionFailed)
+                })
+                .await
+            }
             Effect::ForgetDraft(repo, target, draft) => {
                 let dir = paths.reviews_dir.clone();
                 blocking(move || {
@@ -395,6 +405,14 @@ async fn git_task(
             elapsed_ms,
             "review loaded"
         ),
+        Ok(GitOutput::Compared { files, conflicts }) => info!(
+            job_id = job_id.0,
+            target = ?target,
+            files = files.len(),
+            conflicts,
+            elapsed_ms,
+            "pushes compared"
+        ),
         Ok(GitOutput::Paths(paths)) => info!(
             job_id = job_id.0,
             paths = paths.len(),
@@ -408,6 +426,13 @@ async fn git_task(
             outdated = moves.iter().filter(|(_, anchor)| anchor.is_none()).count(),
             elapsed_ms,
             "drafts moved"
+        ),
+        Ok(GitOutput::New { since, .. }) => info!(
+            job_id = job_id.0,
+            new = since.new.len(),
+            rewritten = since.rewritten,
+            elapsed_ms,
+            "new commits found"
         ),
         Err(error) => warn!(job_id = job_id.0, error = ?error, "git job failed"),
     }

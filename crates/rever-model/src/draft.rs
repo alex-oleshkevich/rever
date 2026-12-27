@@ -6,7 +6,7 @@ use crate::{
     Effect, ReviewId, State,
     forge::DiffRefs,
     post::settle,
-    review::{GitJob, JobId, Review, repo_path, review_mut, take_id},
+    review::{GitJob, JobId, Review, Target, repo_path, review_mut, take_id},
     staging::SavedMessage,
 };
 
@@ -151,6 +151,7 @@ pub struct SavedReview {
     pub viewed: Arc<BTreeMap<Arc<str>, Arc<str>>>,
     pub drafts: Arc<[Draft]>,
     pub message: SavedMessage,
+    pub reviewed: Option<Arc<str>>,
     #[serde(skip)]
     pub problem: Option<String>,
 }
@@ -187,15 +188,29 @@ pub(crate) fn draft_from(state: &mut State, review_id: ReviewId, input: DraftInp
             body: input.body,
             ..draft
         },
-        None => Draft {
-            draft_id: DraftId(take_id(state)),
-            anchor: input.anchor,
-            quote: input.quote,
-            body: input.body,
-            sent: None,
-            at: input.at,
-            outdated: false,
-        },
+        None => {
+            let target = state.reviews.get(&review_id).map(|review| &review.target);
+            // of two compared pushes only the newer one's line numbers belong to a version
+            let at = match (target, &input.anchor) {
+                (Some(Target::Pushes { to, .. }), Anchor::File { .. }) => {
+                    Some(to.diff_refs.clone())
+                }
+                (Some(Target::Pushes { to, .. }), Anchor::Line { start, end, .. }) => {
+                    (start.side == LineSide::New && end.side == LineSide::New)
+                        .then(|| to.diff_refs.clone())
+                }
+                _ => input.at,
+            };
+            Draft {
+                draft_id: DraftId(take_id(state)),
+                anchor: input.anchor,
+                quote: input.quote,
+                body: input.body,
+                sent: None,
+                at,
+                outdated: false,
+            }
+        }
     }
 }
 

@@ -78,7 +78,7 @@ Status: design approved for planning. Reviewed by Gemini 4 Neon twice on 2026-12
    - Marking a file viewed collapses it. "Hide viewed files" in the palette removes viewed files from the Changes list and Go to file and keeps them collapsed in the diff; the status bar says so while it's on.
 10. **Changes since my last review, and between pushes**
     - A diff from the last head you reviewed to the current head. In History, the new commits carry a dot, and "Select new since last review" picks them.
-    - History lists every push (head) rever has seen above the commits. Checking two pushes compares them, hiding changes that only come from a rebase onto a newer base (right-click to show them). This is what keeps force-pushes from agents reviewable. Pushes made while rever was closed may be gone from the forge, so the list is best effort.
+    - History lists every push above the commits, newest first. Checking two pushes compares them, hiding changes that only come from a rebase onto a newer base (right-click to show them). This is what keeps force-pushes from agents reviewable. On GitLab the list is the merge request's versions, so it is complete, also for the time rever was closed. Where a forge has no such list, rever keeps the heads it has seen: best effort.
 11. **Hand-back to the coder**
     - An MR gets the forge review: any human or agent coder reads the comments there.
     - A branch or uncommitted work gets **Export review**: a markdown task copied to the clipboard or saved to a file you pick. Rever never writes into the repository on its own.
@@ -170,7 +170,7 @@ The app looks and behaves like a native desktop app, Zed-style. Design rules are
 - **Right-click a line:** Comment, Suggest change, Ask assistant, Copy, Open in editor, Hide whitespace changes; in uncommitted changes also Stage hunk or Unstage hunk, by the view. On selected lines they act on the selection, and the editor opens at its first line. In an unchanged file opened from Explorer: Copy, Open in editor.
 - **The cursor:** a motion always leaves it in view. On a file without lines, or a collapsed one, it is drawn in the file's header. The wheel leaves it where it is, and the next key goes on from there. While viewed files are hidden, every motion skips them.
 - **Right-click a file** (in the sidebar or its header): Comment on file, Mark viewed, Open in editor, Copy path; Tree/list in the sidebar. In uncommitted changes also Stage file or Unstage file, by the group or view it is in, and Stage all while there are no groups. **Right-click a group:** Stage all or Unstage all.
-- **Right-click a commit:** Select new since last review, Select all. **Right-click a push:** Show or hide rebase-only changes.
+- **Right-click a commit:** Select new since last review (while there is something new that isn't shown), Select all. **Right-click a push:** Show or hide rebase-only changes, while two pushes on different bases are compared.
 - **Composer:** Add to review (primary) and Comment now, for MRs; Comment for other targets.
 - **Assistant answer:** Draft comment, on hover.
 - **Submit review** opens a popover anchored to the button: verdict (only if there is a choice), summary, your drafts made in the browser, your drafts in rever, the reason of a failure, Submit. `Export review` isn't offered on a merge request.
@@ -188,6 +188,8 @@ Each has one line and one action, nothing else, except the first launch, which l
 | Only unstaged changes shown, everything staged | "Everything is staged" with Show all changes |
 | All changes shown, and what is staged is undone on disk | "The staged changes are undone on disk" |
 | An MR with no changed files | "No changed files" |
+| Two pushes with the same changes | "No changes between push 2 and push 3", with "Show all changes" |
+| The list of pushes doesn't load | A row above the commits: "Couldn't load the pushes: " and the reason, with Retry |
 
 ### Keymap (Ctrl on Linux and Windows, Cmd on macOS)
 
@@ -218,7 +220,7 @@ The Diff keys that are a single letter or bracket work while the sidebar has the
 | `u` | Diff | Switch between unified and split |
 | `Ctrl+O` | Diff | Open in editor |
 | `Ctrl+Enter` | Diff | Ask the assistant about the selection |
-| `Space` | History | Check or uncheck the highlighted commit |
+| `Space` | History | Check or uncheck the highlighted commit or push |
 | `Ctrl+K C` | Workspace | Write the commit message |
 | `Ctrl+Enter` | Commit message | Commit |
 | `Ctrl+Enter` / `Ctrl+Shift+Enter` | Composer | Add to review / comment now |
@@ -265,7 +267,7 @@ The full design is in [docs/architecture.md](docs/architecture.md), including th
 | `diff` | `FileDiff` and hunks from git's patches, which lines take comments, per-file patch text for the GUI's `Diff`. Git's own line diff moves drafts to a new version |
 | `forge` | `enum Forge { GitHub, GitLab, Forgejo }` with a `Capabilities` struct per instance. HTTP calls go through `reqwest` with pagination, conditional requests and rate-limit backoff. GitHub uses REST plus GraphQL |
 | `review` | `State`, `Msg`, `Effect` and the pure `update`: target, pushes, SHAs, files, threads, drafts, pending posts, submit state, viewed marks |
-| `store` | JSON files in the state directory, one per review, project and agent, each replaced atomically: drafts, remote draft ids, viewed marks, last reviewed head, seen pushes, agent options. Plus `layout.json` (panels and window bounds), `projects.json` (the projects' paths, the latest opened first, at most 50) and `project-settings.json` (project setting overrides, keyed by project path). No database (D28) |
+| `store` | JSON files in the state directory, one per review, project and agent, each replaced atomically: drafts, remote draft ids, viewed marks, last reviewed head, agent options. Plus `layout.json` (panels and window bounds), `projects.json` (the projects' paths, the latest opened first, at most 50) and `project-settings.json` (project setting overrides, keyed by project path). No database (D28) |
 | `settings` | Loads and saves `settings.toml` with comments kept; re-reads it when a window regains focus |
 | `highlight` | tree-sitter with a curated set of permissively licensed grammars. `Highlights`, one per shown review, colors a text within 5 s or leaves it plain, and caches the result; the diff view calls it on its background executor, once per hunk side |
 | `agent` | Spawns ACP agents, enforces the permission policy, and runs the MCP tool server on `127.0.0.1` |
@@ -298,7 +300,7 @@ flowchart LR
 |---|---|
 | Branch, commit, range | Your checkout (local or over ssh), with read-only commands only |
 | Uncommitted changes | Your checkout, with read-only commands, and `update-index`, `apply --cached`, `reset`, `commit` and `push`, each only when you ask (D31) |
-| MR / PR | A detached worktree of the MR head, checked out from the project's repository (on this computer or over ssh) and diffed like a branch (D30) |
+| MR / PR | A detached worktree of the MR head, checked out from the project's repository (on this computer or over ssh) and diffed like a branch (D30). Comparing two pushes fetches the old commits and stores the replayed tree, as objects without a ref: `git gc` may drop them |
 
 - **Versions:** git on this computer must be 2.40 or newer, for `merge-tree --write-tree`. A remote host needs 2.30 or newer.
 - **Local sources** run `git` directly, several calls in parallel; nothing goes through a shell, so Windows needs no POSIX `sh`.
@@ -360,8 +362,11 @@ flowchart LR
 
 ### Comparing two pushes
 
-- For an old push `O` on base `Bo` and a new push `N`, rever replays `O`'s changes onto `N`'s base with `git merge-tree --write-tree --merge-base=Bo <N's base> O` and diffs that tree against `N`. What remains is what the author changed; what came from the newer base is gone.
+- For an old push `O` on base `Bo` and a new push `N`, rever replays `O`'s changes onto `N`'s base with `git merge-tree --write-tree --merge-base=Bo <N's base> O` and diffs that tree against `N`. What remains is what the author changed; what came from the newer base is gone. On the same base there is nothing to replay.
+- Exit code 0 is a clean replay, 1 a conflict, anything else an error. `GIT_ATTR_SOURCE` with the empty tree, `core.attributesFile=/dev/null` and an empty `merge.default` keep merge drivers from running.
+- Old commits that the repository doesn't have are fetched by their SHA when you compare them. GitLab keeps them; if one is gone, the page says so.
 - If the replay conflicts, rever shows the plain `O..N` diff and the status bar says rebase changes are included.
+- While two pushes are compared no commit is checked, and the status bar names the pushes; a click on it shows all changes.
 
 ### ssh
 
@@ -540,7 +545,7 @@ Memory: ≤ 150 MB idle on a typical MR (a guess until measured), ≤ 1 GB on th
 | The MR is merged or closed | The Overview header says so; only Comment is offered |
 | GitLab: no `diff_refs` yet, or the fork's branch is gone | The review shows "Couldn't load" with the forge's reason and Retry |
 | The head moves during a review | The status bar offers the new version, the diff stays until the click. Then drafts move with their lines, and those whose line changed are marked outdated (§5) |
-| Force push breaks "since last review" | The last reviewed head is no longer an ancestor, so rever shows the full diff and the status bar says the history was rewritten |
+| Force push breaks "since last review" | The last reviewed head is no longer an ancestor, so rever shows the full diff and the status bar says the history was rewritten. The dots stay on the commits that the reviewed head doesn't have; comparing the two pushes shows the difference |
 | Comment now or reply now fails | The text goes back into the composer or reply field, and the forge's error shows in the status bar. Nothing is lost |
 | Agent exits | The chat shows the exit code and the end of stderr, with a Restart button. The transcript stays |
 | Agent asks to edit or run something | Denied automatically, with a line in the chat |
@@ -613,7 +618,7 @@ Each milestone groups epics from FEATURES.md and produces something you can use.
 | D5 | The git CLI is used for every source. Local sources run git directly; ssh means `sh -s` batches sent over stdin |
 | D6 | The frame budget is half the display's frame interval: 120 Hz is the aim, 60 Hz the floor on reference machines. CI fails above a 16 ms ceiling |
 | D7 | All panels collapse |
-| D8 | Rever writes to your repositories in two cases only: to check out an MR (D30), and when you press Stage, Unstage, Commit or Push on your uncommitted changes (D31). Rever itself never changes a file in your working tree and never forces a push; the assistant has none of these actions |
+| D8 | Rever writes to your repositories in two cases only: to check out an MR (D30), and when you press Stage, Unstage, Commit or Push on your uncommitted changes (D31). Comparing two pushes only adds objects, never a ref. Rever itself never changes a file in your working tree and never forces a push; the assistant has none of these actions |
 | D9 | tree-sitter replaces syntect/two-face, for clear grammar licenses and whole-file highlighting |
 | D10 | M0 is a gpui go/no-go spike on all three OSes, run before any forge, ssh or ACP work |
 | D11 | Native desktop UI. Only the requested surfaces are visible; there are no tags, banners or toasts, and the only counts are the diff's +/− totals and the pending drafts on Submit. Settings live in a separate Zed-style window shared with rest-client, and the sidebar has Explorer, Changes and History |
