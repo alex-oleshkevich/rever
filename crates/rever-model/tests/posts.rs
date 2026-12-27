@@ -7,7 +7,7 @@ use rever_model::{
     FileStatus, ForgeCall, ForgeProject, ForgeReply, ForgeWrite, GitJob, GitOutput, JobId, LineRef,
     LineSide, Load, MrInfo, MrState, Msg, Note, Outcome, Post, PostCall, PostReply, PostState,
     Remote, Repo, Review, SavedReview, Settings, Source, Spot, State, Target, Thread, ThreadList,
-    UiMsg, outgoing, update,
+    UiMsg, comparable, outgoing, update,
 };
 
 const GITLAB: &str = "https://gitlab.com";
@@ -458,7 +458,7 @@ fn outgoing_text() {
 // THEN the one effect is Post with the call, old_path src/token.rs, and one draft with sent 1136
 // AND posts has one that is Running
 // AND a blank text gives no effect
-// AND with an empty list sent is 0, before any list it is None
+// AND with an empty list sent is 0, before any list it is Some(0)
 // AND before the drafts are read from disk there is a draft and no Post
 #[test]
 fn a_comment_is_marked_and_sent() {
@@ -479,7 +479,10 @@ fn a_comment_is_marked_and_sent() {
     };
     assert_eq!(*sent, *slice::from_ref(&draft));
     let write = ForgeWrite::Comment {
-        draft: draft.clone(),
+        draft: Draft {
+            sent: None,
+            ..draft.clone()
+        },
         old_path: Some("src/token.rs".into()),
     };
     assert_eq!(
@@ -518,7 +521,7 @@ fn a_comment_is_marked_and_sent() {
     diff_arrives(&mut state, job_id);
     drafts_read(&mut state, &[]);
     let effects = post_now(&mut state, on_line("src/token.rs", 2), "Why?");
-    assert_eq!(the_post(&effects).2[0].sent, None);
+    assert_eq!(the_post(&effects).2[0].sent, Some(0));
 
     let (mut state, job_id, threads_id) = opening();
     diff_arrives(&mut state, job_id);
@@ -1327,7 +1330,10 @@ fn an_edit_is_a_draft() {
     assert_eq!(
         call.write,
         ForgeWrite::Comment {
-            draft: draft.clone(),
+            draft: Draft {
+                sent: None,
+                ..draft.clone()
+            },
             old_path: None,
         }
     );
@@ -2046,4 +2052,13 @@ fn a_draft_saved_late_is_moved() {
     assert_eq!(effects.len(), 2, "{effects:?}");
     assert!(effects.contains(&saves(&state, &kept)), "{effects:?}");
     the_move(&effects, v2(), &kept);
+}
+
+// AC 30b
+// GIVEN two texts of command lines only, which GitLab may keep as they are
+// THEN they compare as different, and each as equal to itself with other line ends
+#[test]
+fn texts_of_command_lines_only_differ() {
+    assert_ne!(comparable("/usr/bin is gone"), comparable("/etc is gone"));
+    assert_eq!(comparable("/a\r\n/b\r\n"), comparable("/a\n/b"));
 }

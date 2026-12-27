@@ -1,6 +1,6 @@
 use std::{
     collections::HashSet,
-    path::{Path, absolute},
+    path::{Path, PathBuf, absolute},
     process::ExitStatus,
     sync::Arc,
     time::Instant,
@@ -20,7 +20,7 @@ use crate::{
     git::{Git, argv, failure},
     markdown::shown,
     staging::host_key_failure,
-    threads,
+    store, submit, threads,
     tokens::Tokens,
 };
 
@@ -30,11 +30,17 @@ const LIST_LIMIT: usize = 100;
 // GitLab's own limit
 const TITLE_LIMIT: usize = 255;
 
-pub(crate) async fn run(call: ForgeCall, git: Git, tokens: Tokens) -> Result<ForgeReply, String> {
+pub(crate) async fn run(
+    call: ForgeCall,
+    git: Git,
+    tokens: Tokens,
+    reviews_dir: PathBuf,
+) -> Result<ForgeReply, String> {
     let (action, from, number) = match &call {
         ForgeCall::OpenMr { from, number, .. } => ("open", from.clone(), Some(*number)),
         ForgeCall::ListMrs { from } => ("list", from.clone(), None),
         ForgeCall::Threads { from, number, .. } => ("threads", from.clone(), Some(*number)),
+        ForgeCall::DraftNotes { from, number, .. } => ("drafts", from.clone(), Some(*number)),
         ForgeCall::Refresh {
             from,
             number,
@@ -69,6 +75,16 @@ pub(crate) async fn run(call: ForgeCall, git: Git, tokens: Tokens) -> Result<For
             shown,
             fetch,
         } => refresh(&repo, &from, number, &shown, fetch, git, tokens).await,
+        ForgeCall::DraftNotes {
+            repo,
+            history,
+            from,
+            number,
+            drafts,
+        } => {
+            let uploads = store::uploads_path(&reviews_dir, &repo, &history);
+            submit::elsewhere(&from, number, &drafts, &uploads, tokens).await
+        }
     };
 
     let error = result.as_ref().err().map(String::as_str);
@@ -99,15 +115,19 @@ pub(crate) fn log_call(
     }
 }
 
-struct Current {
+pub(crate) struct Current {
     url: Url,
     token: Secret,
-    http: Http,
-    diff_refs: DiffRefs,
+    pub(crate) http: Http,
+    pub(crate) diff_refs: DiffRefs,
     mr: MrInfo,
 }
 
-async fn read_mr(from: &ForgeProject, number: u64, tokens: Tokens) -> Result<Current, String> {
+pub(crate) async fn read_mr(
+    from: &ForgeProject,
+    number: u64,
+    tokens: Tokens,
+) -> Result<Current, String> {
     let url = address(&from.account.url).map_err(text)?;
     let token = find_token(&url, &tokens).await.map_err(text)?;
     let http = Http::open(&url, token.clone(), from.account.ca.clone())

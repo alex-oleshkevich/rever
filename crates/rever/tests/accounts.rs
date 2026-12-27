@@ -504,9 +504,8 @@ async fn a_failed_connect_keeps_the_fields(cx: &mut TestAppContext) {
     within(cx, state.wait_for(|s| !s.account_check.is_running()))
         .await
         .unwrap();
-    settle(cx, settings);
+    wait_for_text(cx, settings, "account-error", &error).await;
 
-    assert!(texts_within(cx, settings, "account-error").contains(&error));
     assert!(!has(cx, settings, "keep"));
     assert_eq!(fake.requests().len(), 2);
     assert_eq!(

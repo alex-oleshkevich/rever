@@ -1073,6 +1073,7 @@ fn a_failed_stage_is_a_notice_and_a_failed_commit_keeps_the_message() {
     );
     assert!(effects.contains(&Effect::SaveMessage(
         Path::new("/r").into(),
+        Target::WorkingTree,
         SavedMessage {
             text: "x".into(),
             parent: None,
@@ -1149,6 +1150,7 @@ fn a_commit_keeps_running_when_another_review_opens() {
         vec![
             Effect::SaveMessage(
                 Path::new("/r").into(),
+                Target::WorkingTree,
                 SavedMessage {
                     text: "x".into(),
                     parent: Some("aa".into()),
@@ -1298,6 +1300,7 @@ fn a_saved_message_is_dropped_once_its_commit_is_in_the_history() {
             let saved = if expected.is_empty() {
                 vec![Effect::SaveMessage(
                     Path::new("/r").into(),
+                    Target::WorkingTree,
                     SavedMessage::default(),
                 )]
             } else {
@@ -1341,6 +1344,7 @@ fn a_message_typed_before_the_read_wins_over_the_loaded_one() {
         effects,
         vec![Effect::SaveMessage(
             Path::new("/r").into(),
+            Target::WorkingTree,
             SavedMessage {
                 text: "new".into(),
                 parent: None,
@@ -1446,7 +1450,7 @@ fn a_message_typed_after_a_commit_stays_whether_it_worked_or_not() {
             .iter()
             .rev()
             .find_map(|effect| match effect {
-                Effect::SaveMessage(_, message) => Some(message),
+                Effect::SaveMessage(_, _, message) => Some(message),
                 _ => None,
             })
             .expect("a SaveMessage");

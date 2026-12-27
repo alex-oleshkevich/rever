@@ -5,9 +5,7 @@ use gpui_kit::{
     SharedString,
     component::diff::{DiffLinePosition, DiffLineRange, DiffSide},
 };
-use rever_core::{
-    Anchor, Draft, DraftInput, FileDiff, LineRef, LineSide, Review, Spot, Target, Thread,
-};
+use rever_core::{Anchor, Draft, FileDiff, LineRef, LineSide, Review, Spot, Target, Thread};
 
 use crate::{
     nav::{NavLine, nav_lines},
@@ -85,7 +83,9 @@ pub fn place_drafts(files: &[Arc<FileDiff>], drafts: &[Draft]) -> Arc<[PlacedDra
                     found => found,
                 }
             } else {
-                locate(files, &draft.anchor, Some(&draft.quote), &mut parsed)
+                // a draft that came back from the browser has no quote
+                let quote = Some(&*draft.quote).filter(|quote| !quote.is_empty());
+                locate(files, &draft.anchor, quote, &mut parsed)
             };
             PlacedDraft {
                 draft: draft.clone(),
@@ -184,17 +184,6 @@ pub fn suggestion(quote: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     fence("suggestion", &body)
-}
-
-// saved without an id: the deleted draft's own is gone
-pub fn restore_input(draft: &Draft) -> DraftInput {
-    DraftInput {
-        draft_id: None,
-        anchor: draft.anchor.clone(),
-        quote: draft.quote.clone(),
-        body: draft.body.clone(),
-        at: draft.at.clone(),
-    }
 }
 
 pub fn segments(body: &str) -> Vec<Segment> {

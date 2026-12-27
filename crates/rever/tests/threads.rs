@@ -2256,9 +2256,9 @@ async fn an_edited_reply_has_its_buttons(cx: &mut TestAppContext) {
 }
 
 // the numbers on the button, which are its count
-fn export_count(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
+fn submit_count(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
     cx.update_window(window, |_, window, _| {
-        let button = window.find("export-review").bounds();
+        let button = window.find("submit-review").bounds();
         texts(window)
             .iter()
             .filter(|shown| shown.visible() && button.contains(&shown.bounds().center()))
@@ -2275,6 +2275,7 @@ fn export_count(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String>
 // THEN "Export review" has no count
 // WHEN the answer is 503 and nothing is stored
 // THEN "Export review" shows "1"
+// Superseded 2026-12-27 (E17, step 1): "Submit review" stands where "Export review" did
 #[gpui_kit::test]
 async fn the_count_leaves_out_what_is_on_its_way(cx: &mut TestAppContext) {
     let (release, hold) = std::sync::mpsc::channel();
@@ -2287,11 +2288,11 @@ async fn the_count_leaves_out_what_is_on_its_way(cx: &mut TestAppContext) {
     input(cx, env.window, "Why?");
     keystrokes(cx, env.window, "secondary-shift-enter");
     wait_for_text(cx, env.window, "Posting…").await;
-    assert_eq!(export_count(cx, env.window), Vec::<String>::new());
+    assert_eq!(submit_count(cx, env.window), Vec::<String>::new());
 
     release.send(()).unwrap();
     wait_gone(cx, env.window, "Posting…").await;
-    assert_eq!(export_count(cx, env.window), ["1"]);
+    assert_eq!(submit_count(cx, env.window), ["1"]);
 }
 
 // the first two writes are stored, but their answer and the list after it are 503
@@ -3372,6 +3373,8 @@ async fn an_outdated_draft_can_be_posted(cx: &mut TestAppContext) {
 // AND the popover of "Export review" shows no "Not in this diff"
 // WHEN its "Edit" is clicked and the text becomes "Keep it? Please."
 // THEN it is saved, still outdated
+// Superseded 2026-12-27 (E17, step 1): THEN the popover of "Submit review" shows "Outdated" and
+// no "Not in this diff"
 #[gpui_kit::test]
 async fn an_outdated_draft_without_a_file_is_on_the_overview(cx: &mut TestAppContext) {
     let mut env = start(cx, fixture_server, Core::state).await;
@@ -3407,8 +3410,10 @@ async fn an_outdated_draft_without_a_file_is_on_the_overview(cx: &mut TestAppCon
             "{text}"
         );
     }
-    click(cx, env.window, "export-review");
-    label_bounds(cx, env.window, "Review markdown");
+    let behind = found(cx, env.window, "Outdated").len();
+    click(cx, env.window, "submit-review");
+    label_bounds(cx, env.window, "Summary");
+    assert!(found(cx, env.window, "Outdated").len() > behind);
     assert!(!shows(cx, env.window, "Not in this diff"));
     keystrokes(cx, env.window, "escape");
 

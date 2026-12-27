@@ -6346,6 +6346,7 @@ dependencies = [
  "reqwest",
  "rever-model",
  "rever-testkit",
+ "serde",
  "serde_json",
  "shlex",
  "tempfile",

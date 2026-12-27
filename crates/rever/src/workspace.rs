@@ -1,4 +1,5 @@
 use std::{
+    ops::Range,
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
@@ -6,13 +7,14 @@ use std::{
 
 use gpui_kit::{
     Action, Anchor, AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, ClipboardItem,
-    Context, Entity, FocusHandle, Focusable as _, FontWeight, Global, InteractiveElement as _,
-    IntoElement, ParentElement as _, PathPromptOptions, Render, Role, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task,
-    TestSupportExt as _, Window, WindowAppearance, WindowBounds,
+    Context, Div, Entity, FocusHandle, Focusable as _, FontWeight, Global, Hsla,
+    InteractiveElement as _, IntoElement, ListSizingBehavior, ParentElement as _,
+    PathPromptOptions, Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled as _, Subscription, Task, TestSupportExt as _, UniformListScrollHandle,
+    Window, WindowAppearance, WindowBounds,
     base::TestTextExt as _,
     component::{
-        ActiveTheme as _, IconName, ThemeMode,
+        ActiveTheme as _, Disableable as _, IconName, ThemeMode,
         button::Button,
         command::CommandState,
         diff::DiffMode,
@@ -21,22 +23,23 @@ use gpui_kit::{
         input::{Textarea, TextareaState},
         menu::DropdownMenu as _,
         popover::Popover,
+        radio::{Radio, RadioGroup},
         v_flex,
     },
     div, point,
     prelude::FluentBuilder as _,
-    px, size,
+    px, size, uniform_list,
 };
 use rever_core::{
-    Anchor as DraftAnchor, Appearance, Change, Core, DiffView, DraftId, Files, GitCheck, JobId,
-    Layout, Listing, Load, PanelLayout, Part, Project, ProjectLoad, Refresh, Repo, Review, Setting,
-    Settings, Source, State, Target, Theme, UiMsg, WindowLayout, Work, active_settings, blocked,
-    is_shown, reads_as_mr, target_choices,
+    Anchor as DraftAnchor, Appearance, Change, Core, DiffView, DraftId, Files, ForgeWrite,
+    GitCheck, JobId, Layout, Listing, Load, PanelLayout, Part, PostState, Project, ProjectLoad,
+    Refresh, Repo, Review, Setting, Settings, Source, State, Target, Theme, UiMsg, Verdict,
+    WindowLayout, Work, active_settings, blocked, is_shown, reads_as_mr, target_choices,
 };
 use rever_ui::{
     EMPTY_MAX_WIDTH, KIT_REM_SCALE, Metrics, Palette, Panel, Panels, PanelsChanged, PickerOpened,
     PickerPicked, PickerRows, PickerSection, PickerState, Side, WorkbenchState, apply_theme,
-    empty_state, failed_state, hint, icon_button, key_text, kit_rem, menu, menu_entry,
+    empty_state, failed_state, hint, icon_button, inset_ring, key_text, kit_rem, menu, menu_entry,
     muted_picker, notice_button, outline_button, palette_layer, panel_head, panel_title, picker,
     picker_popover, popover_frame, primary_button, rem_scope, set_fonts, start_row, status_bar,
     status_note, tab_button, text_button, title_bar, window_controls, workbench,
@@ -46,11 +49,9 @@ use tracing::{debug, info, warn};
 use crate::{
     changes::ChangesView,
     commands::{self, Overlay, ThreadGoal, short_location, thread_rows},
+    comment_view::press_like_a_button,
     commit_box::CommitBox,
-    drafts::{
-        Place, PlacedDraft, PlacedThread, export_markdown, place_drafts, place_threads,
-        restore_input,
-    },
+    drafts::{Place, PlacedDraft, PlacedThread, export_markdown, place_drafts, place_threads},
     explorer::ExplorerView,
     file_view::{FileView, code_size},
     history::HistoryView,
@@ -62,11 +63,13 @@ use crate::{
     },
     settings::{OpenSettings, SettingsView, settings_window_options},
     sidebar::{OVERVIEW, SidebarEvent, select_first, selected_file},
+    submit::{Listed, SubmitForm, done_text, listed},
     targets::{
         active_project, active_review, display_text, listed_mr, mr_note, mr_sections, open_item,
         project_sections, review_label, split_name, target_items, target_label, text_tooltip,
         title_target,
     },
+    thread_view::first_line,
 };
 
 const MESSAGE_SECONDS: u64 = 4;
@@ -106,6 +109,13 @@ const GONE_ROW_PADDING_Y: f32 = 6.;
 const GONE_ROW_GAP: f32 = 8.;
 const GONE_LINE_GAP: f32 = 2.;
 const GONE_META_SIZE: f32 = 12.;
+const SUBMIT_WIDTH: f32 = 380.;
+const SUBMIT_PADDING: f32 = 16.;
+const SUBMIT_GAP: f32 = 12.;
+// kept free below the popover
+const SUBMIT_MARGIN: f32 = 16.;
+const SUBMIT_FAILURE_LINES: usize = 3;
+const FOCUS_RING_ROOM: f32 = 4.;
 
 gpui_kit::actions!(
     rever,
@@ -132,6 +142,7 @@ gpui_kit::actions!(
         ToggleCommit,
         GoToThread,
         ExportReview,
+        SubmitReview,
         StageFile,
         StageAll,
         UnstageAll,
@@ -315,6 +326,9 @@ pub struct Workspace {
     threads: Arc<[PlacedThread]>,
     export: Option<Export>,
     copy_focus: FocusHandle,
+    submit_form: Entity<SubmitForm>,
+    submit_scroll: UniformListScrollHandle,
+    submit_focused: Option<usize>,
     undo: Option<(&'static str, UiMsg)>,
     looked: Option<Instant>,
     editor_watch: Option<Subscription>,
@@ -446,6 +460,12 @@ impl Workspace {
             });
         });
 
+        let submit_form = cx.new(|cx| SubmitForm::new(window, cx));
+        subscriptions.push(cx.subscribe(&submit_form, |this, _, message: &UiMsg, _| {
+            this.core.send(message.clone());
+        }));
+        subscriptions.push(cx.observe(&submit_form, |_, _, cx| cx.notify()));
+
         // Linux says light until the desktop portal answers, and the first call comes without a change
         let mut first_call = cfg!(target_os = "linux");
         subscriptions.push(
@@ -480,8 +500,11 @@ impl Workspace {
         }));
         // the focused element is no longer drawn, so gpui sends keys to nobody
         subscriptions.push(cx.on_focus_lost(window, |this, window, cx| {
-            if this.export.is_some() && !this.drafts.is_empty() {
-                // the popover takes `Esc` only while the focus is inside it
+            // a popover takes `Esc` only while the focus is inside it
+            if this.submit_form.read(cx).is_open() {
+                let summary = this.submit_form.focus_handle(cx);
+                summary.focus(window, cx);
+            } else if this.export.is_some() && !this.drafts.is_empty() {
                 this.copy_focus.focus(window, cx);
             } else {
                 let drawn = this.state.git == GitCheck::Ready && this.diff_on_screen();
@@ -572,6 +595,7 @@ impl Workspace {
             explorer.read(cx).tree.read(cx).focus_handle(cx),
             history.read(cx).focus.clone(),
             commit_box.read(cx).message().read(cx).focus_handle(cx),
+            submit_form.focus_handle(cx),
         ] {
             subscriptions
                 .push(cx.on_focus_in(&handle, window, |this, _, cx| this.stop_writing(cx)));
@@ -606,6 +630,9 @@ impl Workspace {
             threads: Arc::default(),
             export: None,
             copy_focus: cx.focus_handle(),
+            submit_form,
+            submit_scroll: UniformListScrollHandle::new(),
+            submit_focused: None,
             undo: None,
             looked: None,
             editor_watch: None,
@@ -673,6 +700,8 @@ impl Workspace {
         {
             self.undo = None;
             self.export = None;
+            self.submit_form
+                .update(cx, |form, cx| form.set_open(false, cx));
         }
         let drafts_changed = match (active_review(old), review) {
             (Some(old), Some(new)) => {
@@ -855,6 +884,22 @@ impl Workspace {
                 commit_box.show(project, review, window, cx)
             });
         }
+        if let Some(review) = review {
+            self.submit_form
+                .update(cx, |form, cx| form.show(review, window, cx));
+        }
+        let posted = self
+            .submit_form
+            .update(cx, |form, cx| form.follow(&state, window, cx));
+        if let Some((comments, verdict)) = posted
+            && let Some(Target::Mr { number, .. }) = review.map(|review| &review.history)
+        {
+            if self.submit_form.read(cx).is_open() {
+                self.set_submit(false, cx);
+                self.focus_diff(window, cx);
+            }
+            self.say(done_text(*number, comments, verdict), cx);
+        }
 
         if let Some(review) = review {
             let hide_viewed = state.hide_viewed;
@@ -1008,6 +1053,79 @@ impl Workspace {
         if let Some((text, review)) = text.zip(active_review(&self.state)) {
             self.core.send(UiMsg::SetMessage(review.review_id, text));
         }
+        self.save_summary(cx);
+    }
+
+    fn save_summary(&mut self, cx: &mut App) {
+        let message = self
+            .submit_form
+            .update(cx, |form, cx| form.take_unsaved(cx));
+        if let Some(message) = message {
+            self.core.send(message);
+        }
+    }
+
+    fn set_submit(&mut self, open: bool, cx: &mut Context<Self>) {
+        let review_id = active_review(&self.state)
+            .filter(|review| open && matches!(review.history, Target::Mr { .. }))
+            .map(|review| review.review_id);
+        match review_id {
+            Some(review_id) => self.core.send(UiMsg::CheckSubmit(review_id)),
+            None => self.save_summary(cx),
+        }
+        self.submit_form
+            .update(cx, |form, cx| form.set_open(review_id.is_some(), cx));
+        cx.notify();
+    }
+
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        let Some(review) = active_review(&self.state) else {
+            return;
+        };
+        let review_id = review.review_id;
+        let rows = self.submit_rows(review);
+        let draft_ids: Vec<_> = rows
+            .sent
+            .iter()
+            .map(|placed| placed.draft.draft_id)
+            .collect();
+        let browser: Vec<_> = self
+            .state
+            .submission
+            .browser
+            .iter()
+            .map(|draft| draft.draft_note_id)
+            .collect();
+
+        let verdict = self.verdict(cx);
+
+        // a press moves no focus, so no blur saves the summary, and saved later it would come back
+        self.save_summary(cx);
+        let input = self
+            .submit_form
+            .update(cx, |form, cx| form.input(draft_ids, browser, verdict, cx));
+        self.core.send(UiMsg::Submit(review_id, input));
+    }
+
+    fn verdict(&self, cx: &App) -> Verdict {
+        let selected = self.submit_form.read(cx).selected();
+        self.state.submission.verdict(selected)
+    }
+
+    // only a comment on its way by itself leaves the list
+    fn submit_rows(&self, review: &Review) -> Listed<'_> {
+        let comments: Vec<_> = self
+            .state
+            .posts_of(review)
+            .filter(|(_, post)| post.state == PostState::Running)
+            .map(|(_, post)| &post.write)
+            .filter(|write| matches!(write, ForgeWrite::Comment { .. }))
+            .collect();
+        listed(review, &self.drafts, |draft| {
+            comments
+                .iter()
+                .any(|write| write.carries(&draft.anchor, &draft.body))
+        })
     }
 
     fn change_rows(&self) -> Vec<(&'static str, Box<dyn Action>)> {
@@ -1152,6 +1270,10 @@ impl Workspace {
             // in a part view the file may just be in the other part
             if active_review(&self.state).is_some_and(|review| review.part != Part::All) {
                 self.show_file(Part::All, path, window, cx);
+            } else if active_review(&self.state)
+                .is_some_and(|review| matches!(review.history, Target::Mr { .. }))
+            {
+                self.set_submit(true, cx);
             } else {
                 self.set_export(true, window, cx);
             }
@@ -1225,6 +1347,10 @@ impl Workspace {
 
     fn close_pickers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut closed = self.export.take().is_some();
+        if self.submit_form.read(cx).is_open() {
+            self.set_submit(false, cx);
+            closed = true;
+        }
         for picker in [self.project_picker.clone(), self.target_picker.clone()] {
             if picker.read(cx).is_open() {
                 picker.update(cx, |picker, cx| picker.set_open(false, window, cx));
@@ -1723,8 +1849,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.overlay.is_none() {
-            // the export popover closes below, so its focus is nothing to go back to
-            self.before_overlay = window.focused(cx).filter(|_| self.export.is_none());
+            // a popover closes below, so its focus is nothing to go back to
+            let popover = self.export.is_some() || self.submit_form.read(cx).is_open();
+            self.before_overlay = window.focused(cx).filter(|_| !popover);
         }
         self.close_pickers(window, cx);
         let state = cx.new(|cx| CommandState::new(window, cx));
@@ -1843,7 +1970,9 @@ impl Workspace {
     }
 
     fn set_export(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.export = active_review(&self.state).filter(|_| open).map(|review| {
+        let exported = active_review(&self.state)
+            .filter(|review| open && !matches!(review.history, Target::Mr { .. }));
+        self.export = exported.map(|review| {
             let markdown = markdown(review, &self.drafts);
             let text = cx.new(|cx| {
                 TextareaState::new(window, cx)
@@ -1899,17 +2028,7 @@ impl Workspace {
             .iter()
             .filter(|placed| !pane.posting(&placed.draft))
             .count();
-        let trigger =
-            primary_button("export-review", "Export review", cx).when(count > 0, |button| {
-                let count = count.to_string();
-                button.child(
-                    div()
-                        .text_base()
-                        .font_weight(FontWeight::NORMAL)
-                        .child(count.clone())
-                        .test_text(count),
-                )
-            });
+        let trigger = counted(primary_button("export-review", "Export review", cx), count);
 
         let popover = Popover::new("export-popover")
             .anchor(Anchor::TopRight)
@@ -1951,7 +2070,7 @@ impl Workspace {
                     && review.part == Part::All
                     && placed.place == Place::Gone
             })
-            .map(|placed| self.gone_row(review, placed, cx))
+            .map(|placed| self.gone_row(review, placed, true, cx))
             .collect::<Vec<_>>();
         let save = outline_button("export-save", "Save as…", cx)
             .on_click(cx.listener(|this, _, window, cx| this.save_export(window, cx)));
@@ -1991,18 +2110,311 @@ impl Workspace {
             .into_any_element()
     }
 
+    fn submit_popover(
+        &self,
+        review: &Review,
+        project: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Popover {
+        let trigger = if self.state.submitting(review) {
+            primary_button("submit-review", "Submitting…", cx)
+        } else {
+            let count = self.submit_rows(review).sent.len();
+            counted(primary_button("submit-review", "Submit review", cx), count)
+        };
+        let open = self.submit_form.read(cx).is_open();
+        let summary = self.submit_form.focus_handle(cx);
+        // neither the kit nor the frame limits the height
+        let max_height =
+            window.viewport_size().height - cx.global::<Metrics>().title_bar - px(SUBMIT_MARGIN);
+
+        let popover = Popover::new("submit-popover")
+            .anchor(Anchor::TopRight)
+            .trigger(trigger)
+            .open(open)
+            .track_focus(&summary)
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| this.set_submit(*open, cx)))
+            .when(open, |popover| {
+                popover.child(self.submit_body(review, project, cx))
+            });
+
+        popover_frame(popover, cx)
+            .p(px(SUBMIT_PADDING))
+            .w(px(SUBMIT_WIDTH))
+            .max_h(max_height)
+    }
+
+    fn submit_body(&self, review: &Review, project: &str, cx: &mut Context<Self>) -> AnyElement {
+        let palette = *cx.global::<Palette>();
+        let review_id = review.review_id;
+        let submission = &self.state.submission;
+        let submitting = self.state.submitting(review);
+        let rows = self.submit_rows(review);
+        let host = display_text(project.split('/').next().unwrap_or_default());
+        let textarea = self.submit_form.read(cx).summary().clone();
+
+        let verdict = self.verdict(cx);
+        let verdicts = (submission.verdicts.len() > 1).then(|| {
+            let offered = submission.verdicts.clone();
+            let radios = offered.iter().map(|choice| {
+                let (id, label) = match choice {
+                    Verdict::Comment => ("verdict-comment", "Comment"),
+                    Verdict::Approve => ("verdict-approve", "Approve"),
+                    Verdict::RequestChanges => ("verdict-request-changes", "Request changes"),
+                };
+                Radio::new(id).label(label).text_base()
+            });
+            let group = RadioGroup::vertical("verdict-radios")
+                .selected_index(offered.iter().position(|choice| *choice == verdict))
+                .disabled(submitting)
+                .children(radios)
+                .on_click(cx.listener(move |this, &index: &usize, _, cx| {
+                    this.submit_form
+                        .update(cx, |form, cx| form.select(offered[index], cx));
+                }));
+            // the kit's group takes no name of its own
+            div()
+                .id("verdict")
+                .flex_none()
+                .role(Role::Group)
+                .aria_label("Verdict")
+                .child(group)
+                .test_support()
+        });
+
+        let summary = div().flex_none().child(
+            Textarea::new(&textarea)
+                .readonly(submitting)
+                .aria_label("Summary")
+                .text_base()
+                .bg(palette.editor),
+        );
+
+        let heading = (!submission.browser.is_empty()).then(|| {
+            let text = format!("Your drafts on {host} are posted too");
+            div()
+                .px(px(GONE_ROW_PADDING_X))
+                .text_size(px(GONE_META_SIZE))
+                .text_color(palette.faint)
+                .child(text.clone())
+                .test_text(text)
+        });
+        let count = submission.browser.len() + rows.sent.len() + rows.gone.len();
+        let render = cx.processor(Self::submit_list);
+        let list = (count > 0).then(|| {
+            div()
+                .flex_none()
+                .pt(px(GONE_PADDING_TOP))
+                .border_t_1()
+                .border_color(palette.line)
+                .children(heading)
+                .child(
+                    uniform_list("submit-list", count, render)
+                        .with_sizing_behavior(ListSizingBehavior::Infer)
+                        .track_scroll(&self.submit_scroll)
+                        .w_full()
+                        .max_h(px(GONE_MAX_HEIGHT)),
+                )
+        });
+
+        let problem = submission
+            .problem
+            .as_ref()
+            .map(|text| div().flex_none().child(failure_text(text, palette.error)));
+
+        // the check reads the comments too, and either can fail
+        let failed = match (&submission.load, &review.threads.load) {
+            (Some(Load::Failed(reason)), _) | (_, Load::Failed(reason)) => Some(reason),
+            _ => None,
+        };
+        let ready = submission.load == Some(Load::Ready) && review.threads.load == Load::Ready;
+        let checking = (failed.is_none() && !ready && !submitting).then(|| {
+            let text = format!("Checking {host}…");
+            div()
+                .text_size(px(GONE_META_SIZE))
+                .text_color(palette.faint)
+                .child(text.clone())
+                .test_text(text)
+        });
+        let reason = failed.map(|reason| {
+            div()
+                .id("submit-reason")
+                .tooltip(text_tooltip(display_text(reason)))
+                .child(failure_text(reason, palette.muted))
+        });
+        let retry = failed.is_some().then(|| {
+            text_button("submit-retry", "Retry", cx).on_click(cx.listener(move |this, _, _, _| {
+                this.core.send(UiMsg::CheckSubmit(review_id));
+            }))
+        });
+
+        let narrowed = review.target != review.history;
+        let nothing = verdict == Verdict::Comment
+            && rows.sent.is_empty()
+            && submission.browser.is_empty()
+            && textarea.read(cx).value().trim().is_empty();
+        let why_not = if submitting {
+            None
+        } else if narrowed {
+            Some("Check all commits to submit")
+        } else {
+            (ready && nothing).then_some("Nothing to submit yet")
+        };
+        let label = if submitting {
+            "Submitting…"
+        } else {
+            "Submit review"
+        };
+        let send = primary_button("submit-send", label, cx)
+            // without its files the diff can't say which drafts it shows
+            .disabled(submitting || narrowed || !ready || nothing || review.load != Load::Ready)
+            .when_some(why_not, |button, why_not| button.tooltip(why_not))
+            .on_click(cx.listener(|this, _, _, cx| this.submit(cx)));
+
+        v_flex()
+            .min_h_0()
+            .gap(px(SUBMIT_GAP))
+            // in a low window these scroll, and the reason and the button stay
+            .child(
+                v_flex()
+                    .id("submit-fields")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    // else it would cut off the focus ring of the summary
+                    .m(px(-FOCUS_RING_ROOM))
+                    .p(px(FOCUS_RING_ROOM))
+                    .gap(px(SUBMIT_GAP))
+                    .children(verdicts)
+                    .child(summary)
+                    .children(list),
+            )
+            .children(problem)
+            .child(
+                h_flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(EXPORT_BUTTON_GAP))
+                    .child(div().flex_1().min_w_0().children(reason).children(checking))
+                    .children(retry)
+                    .child(send),
+            )
+            .into_any_element()
+    }
+
+    fn submit_list(
+        &mut self,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut focused = None;
+        let rows = range
+            .filter_map(|index| {
+                let focus = window.use_keyed_state(index, cx, |_, cx| cx.focus_handle());
+                let focus = focus.read(cx).clone();
+                let row = self.submit_entry(index, &focus, cx)?;
+                if focus.contains_focused(window, cx) {
+                    focused = Some(index);
+                }
+                let row = div().w_full().child(row);
+                Some(row.into_any_element())
+            })
+            .collect();
+
+        if let Some(index) = focused.filter(|_| focused != self.submit_focused) {
+            let before = self.submit_focused.replace(index);
+            // `Tab` reaches only rows that are drawn, so the next one has to be in view
+            let next = if before.is_some_and(|before| before > index) {
+                index.saturating_sub(1)
+            } else {
+                index + 1
+            };
+            self.submit_scroll
+                .scroll_to_item(next, ScrollStrategy::Nearest);
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+        rows
+    }
+
+    fn submit_entry(
+        &self,
+        index: usize,
+        focus: &FocusHandle,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let review = active_review(&self.state)?;
+        let browser = &self.state.submission.browser;
+        if let Some(draft) = browser.get(index) {
+            let palette = *cx.global::<Palette>();
+            let title = first_line(&draft.body);
+            let location = short_location(&draft.anchor);
+            let row = submit_row(title.clone(), location, false, palette)
+                .id(("browser-draft", draft.draft_note_id))
+                .tooltip(text_tooltip(title));
+            return Some(row.into_any_element());
+        }
+        let rows = self.submit_rows(review);
+        let index = index - browser.len();
+        if let Some(placed) = rows.sent.get(index) {
+            return Some(self.sent_row(placed, focus, cx));
+        }
+        let placed = rows.gone.get(index - rows.sent.len())?;
+        let deletable = !self.state.submitting(review);
+        let row = self.gone_row(review, placed, deletable, cx);
+        // around `Delete`, which takes the focus
+        Some(div().track_focus(focus).child(row).into_any_element())
+    }
+
+    fn sent_row(
+        &self,
+        placed: &PlacedDraft,
+        focus: &FocusHandle,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = *cx.global::<Palette>();
+        let draft_id = placed.draft.draft_id;
+        let title = first_line(&placed.draft.body);
+        let location = short_location(&placed.draft.anchor);
+        submit_row(title.clone(), location, placed.draft.outdated, palette)
+            .id(("submit-row", draft_id.0))
+            .role(Role::Button)
+            .aria_label(title.clone())
+            .on_any_mouse_down(press_like_a_button)
+            .focus_visible(move |row| row.shadow(inset_ring(palette.accent)))
+            .hover(|row| row.bg(palette.hover))
+            .tooltip(text_tooltip(title))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.set_submit(false, cx);
+                this.go_to_draft(draft_id, window, cx);
+            }))
+            .test_support()
+            .track_focus(&focus.clone().tab_stop(true))
+            .into_any_element()
+    }
+
     fn gone_row(
         &self,
         review: &Review,
         placed: &PlacedDraft,
+        deletable: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = *cx.global::<Palette>();
         let (review_id, draft_id) = (review.review_id, placed.draft.draft_id);
         let body = display_text(placed.draft.body.lines().next().unwrap_or_default());
         let location = short_location(&placed.draft.anchor);
-        let restore = UiMsg::SaveDraft(review_id, restore_input(&placed.draft));
+        let restore = UiMsg::RestoreDraft(review_id, placed.draft.clone());
         let outside = "Not in this diff";
+        let delete = deletable.then(|| {
+            text_button(("delete-draft", draft_id.0), "Delete", cx).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.core.send(UiMsg::DeleteDraft(review_id, draft_id));
+                    this.undo = Some(("Draft deleted", restore.clone()));
+                    cx.notify();
+                },
+            ))
+        });
 
         h_flex()
             .flex_none()
@@ -2029,17 +2441,68 @@ impl Workspace {
                             ),
                     ),
             )
-            .child(
-                text_button(("delete-draft", draft_id.0), "Delete", cx).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.core.send(UiMsg::DeleteDraft(review_id, draft_id));
-                        this.undo = Some(("Draft deleted", restore.clone()));
-                        cx.notify();
-                    },
-                )),
-            )
+            .children(delete)
             .into_any_element()
     }
+}
+
+// rever's drafts that a press would post, or that the export holds
+fn counted(button: Button, count: usize) -> Button {
+    button.when(count > 0, |button| {
+        let count = count.to_string();
+        button.child(
+            div()
+                .text_base()
+                .font_weight(FontWeight::NORMAL)
+                .child(count.clone())
+                .test_text(count),
+        )
+    })
+}
+
+fn submit_row(
+    title: SharedString,
+    location: SharedString,
+    outdated: bool,
+    palette: Palette,
+) -> Div {
+    let mark = outdated.then(|| {
+        let text = "Outdated";
+        div()
+            .text_color(palette.modified)
+            .child(text)
+            .test_text(text)
+    });
+    v_flex()
+        .flex_none()
+        .min_w_0()
+        .gap(px(GONE_LINE_GAP))
+        .px(px(GONE_ROW_PADDING_X))
+        .py(px(GONE_ROW_PADDING_Y))
+        .child(div().truncate().child(title.clone()).test_text(title))
+        .child(
+            h_flex()
+                .gap(px(GONE_ROW_GAP))
+                .text_size(px(GONE_META_SIZE))
+                .text_color(palette.faint)
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(location.clone())
+                        .test_text(location),
+                )
+                .children(mark),
+        )
+}
+
+fn failure_text(text: &str, color: Hsla) -> impl IntoElement + use<> {
+    let text = display_text(text);
+    div()
+        .line_clamp(SUBMIT_FAILURE_LINES)
+        .text_color(color)
+        .child(text.clone())
+        .test_text(text)
 }
 
 impl Render for Workspace {
@@ -2105,7 +2568,14 @@ impl Render for Workspace {
                 .child(project_picker)
                 .children(target_picker)
                 .child(div().flex_1())
-                .children(active_review(&self.state).map(|review| self.export_popover(review, cx)))
+                .children(
+                    active_review(&self.state).map(|review| match &review.history {
+                        Target::Mr { project, .. } => {
+                            self.submit_popover(review, project, window, cx)
+                        }
+                        _ => self.export_popover(review, cx),
+                    }),
+                )
                 .child(window_controls(window, cx)),
         );
 
@@ -2298,7 +2768,8 @@ impl Render for Workspace {
         let edit = pane.composer_edits();
         let whitespace_row = active_review(&self.state).map(|_| self.state.hide_whitespace);
         let viewed_row = active_review(&self.state).map(|_| self.state.hide_viewed);
-        let mr = active_review(&self.state).is_some_and(|review| review.mr.is_some());
+        let mr = active_review(&self.state)
+            .is_some_and(|review| matches!(review.history, Target::Mr { .. }));
         let sidebar = self.panel_toggle(
             "toggle-sidebar",
             IconName::PanelLeft,
@@ -2432,6 +2903,7 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &ExportReview, window, cx| this.set_export(true, window, cx)),
             )
+            .on_action(cx.listener(|this, _: &SubmitReview, _, cx| this.set_submit(true, cx)))
             .on_action(
                 cx.listener(|this, _: &OpenInEditor, window, cx| this.open_in_editor(window, cx)),
             )

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Effect, ReviewId, State,
     forge::DiffRefs,
-    post::{ForgeWrite, settle},
+    post::settle,
     review::{GitJob, JobId, Review, repo_path, review_mut, take_id},
     staging::SavedMessage,
 };
@@ -182,9 +182,9 @@ pub(crate) fn draft_from(state: &mut State, review_id: ReviewId, input: DraftInp
     match known {
         // it may have moved while its text was open, so only the text is taken
         Some(draft) => Draft {
-            body: input.body,
             // an edited text must not be settled by the mark of the one that failed
-            sent: None,
+            sent: draft.sent.filter(|_| input.body == draft.body),
+            body: input.body,
             ..draft
         },
         None => Draft {
@@ -209,6 +209,13 @@ pub(crate) fn keep_draft(state: &mut State, review_id: ReviewId, draft: Draft) -
     if other_version {
         effects.extend(move_drafts(state));
     }
+    effects
+}
+
+pub(crate) fn restore_draft(state: &mut State, review_id: ReviewId, draft: Draft) -> Vec<Effect> {
+    let mut effects = keep_draft(state, review_id, draft);
+    // the loaded list can already hold its note
+    effects.extend(settle(state, review_id));
     effects
 }
 
@@ -289,13 +296,9 @@ pub(crate) fn drafts_moved(
 
 // a post finds its draft by place and text, so a draft it carries must not move
 fn has_post(state: &State, review: &Review, draft: &Draft) -> bool {
-    state.posts_of(review).any(|(_, post)| {
-        matches!(
-            &post.write,
-            ForgeWrite::Comment { draft: posted, .. }
-                if posted.anchor == draft.anchor && posted.body == draft.body
-        )
-    })
+    state
+        .posts_of(review)
+        .any(|(_, post)| post.write.carries(&draft.anchor, &draft.body))
 }
 
 pub(crate) fn put_draft(state: &mut State, review_id: ReviewId, draft: Draft) -> Vec<Effect> {

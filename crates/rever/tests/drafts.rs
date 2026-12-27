@@ -298,6 +298,16 @@ fn a_draft_is_placed_on_its_line_only_while_the_text_matches() {
     assert_eq!(place(&[]), Place::Gone);
 }
 
+// AC 50a of E17
+// GIVEN a draft on new 2 that came back from the browser, so without a quote
+// THEN its place is that line
+#[test]
+fn a_draft_without_a_quote_is_placed_on_its_line() {
+    let mine = draft(1, anchor(new_ref(2), new_ref(2)), "", "Why?");
+    let placed = place_drafts(&[file(P)], &[mine]);
+    assert_eq!(placed[0].place, Place::Line(modified(2)));
+}
+
 // AC 34
 // GIVEN drafts made in this order: new 12 of src/a.rs, a line in gone.rs, new 2 of src/a.rs,
 //   and a file comment on src/a.rs

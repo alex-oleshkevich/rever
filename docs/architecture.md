@@ -81,9 +81,9 @@ pub enum Msg {
 
 pub enum UiMsg {
     OpenProject(Source), OpenReview(ProjectId, Target), OpenMr(ProjectId, String), ListMrs(ProjectId), CloseReview(ReviewId), Look(ReviewId), Refresh(ReviewId),
-    SaveDraft(ReviewId, DraftInput), DeleteDraft(ReviewId, DraftId), PostNow(ReviewId, DraftInput), DismissPost(JobId),   // a reply is a PostNow with the anchor Reply
+    SaveDraft(ReviewId, DraftInput), DeleteDraft(ReviewId, DraftId), RestoreDraft(ReviewId, Draft), PostNow(ReviewId, DraftInput), DismissPost(JobId),   // a reply is a PostNow with the anchor Reply
     Resolve(ReviewId, Arc<str>, bool), DeleteNote(ReviewId, Arc<str>, u64),   // an edit is a PostNow with the anchor Edit
-    MarkViewed(ReviewId, Arc<str>, bool), Submit(ReviewId, Verdict, String), Export(PathBuf, Arc<str>),
+    MarkViewed(ReviewId, Arc<str>, bool), CheckSubmit(ReviewId), Submit(ReviewId, SubmitInput), Export(PathBuf, Arc<str>),
     ComparePushes(ReviewId, PushIx, PushIx), ExpandFile(ReviewId, Arc<str>),
     StartChat(ReviewId, AgentId), Prompt(ChatId, String, PromptContext), CancelPrompt(ChatId), RefreshAgentOptions(AgentId),
     ConnectAccount(AccountInput), TestAccount(String), RemoveAccount(String),
@@ -108,6 +108,7 @@ pub struct State {
     pub chats: Arc<BTreeMap<ChatId, Arc<Chat>>>,       // one per (review, agent)
     pub agent_options: Arc<BTreeMap<AgentId, Arc<AgentOptions>>>, // cached, or the agent's start error
     pub posts: Arc<BTreeMap<JobId, Post>>,             // what is on its way to the forge, or was refused; its text is a draft
+    pub submission: Submission,                        // the Submit popover: the check, your drafts in the browser, the last reason; whether a submit runs is in `posts`
     pub terminals: Arc<[Terminal]>,                    // terminal_id, project_id, title, running or exited(code), grid handle
     pub notices: Arc<[Notice]>,                        // status-bar messages with ids, cleared by Tick or DismissNotice
     pub layout: Layout,                                // panels' open and size, window bounds; zen is not saved
@@ -120,7 +121,6 @@ pub struct Review {
     pub threads: Threads,                              // their own `Load`, and what the last list found: none before one arrived
     pub drafts: Arc<[Draft]>, pub viewed: Arc<BTreeMap<Arc<str>, Arc<str>>>,  // path to blob sha
     pub load: Load,                                    // loading, ready, failed(error); a newer version on the forge is State.newer
-    pub submit: SubmitState,                           // idle, sending, failed(error); disabled while offline
     pub pending_review_id: Option<String>,             // GitHub pending review being filled, for resume
     pub staging: Arc<Staging>, pub part: Part,         // uncommitted changes: what `git status` lists as staged and unstaged; the group on screen
     pub load_id: JobId, pub message: SavedMessage,     // the load the screen shows, sent back with every write; the commit message
@@ -131,12 +131,12 @@ pub enum Source { Local { path }, Ssh { host, path }, Forge { account_id, repo }
 pub enum Target { WorkingTree, Branch { base, head }, Mr { project, number }, Commit { sha }, Range { from, to } }
 pub struct FileDiff { old_path: Arc<str>, new_path: Arc<str>, status, old_mode: u32, new_mode: u32, kind /* text|binary|symlink|submodule|lfs */, added: u32, removed: u32, patch: Arc<str>, generated: bool, full_context: bool }
 pub enum Anchor { Line { path, start: LineRef, end: LineRef }, File { path }, Reply { thread_id }, Edit { thread_id, note_id }, General }   // LineRef { side, line }: a range can start on the old side
-pub struct Draft { draft_id, anchor: Anchor, quote: Arc<str>, body: Arc<str>, sent: Option<u64>, at: Option<DiffRefs>, outdated: bool }   // quote: the patch lines as they were; sent: the newest note when it was posted, so a list can tell that it arrived; at: the version its line numbers belong to; E17 adds remote_id
+pub struct Draft { draft_id, anchor: Anchor, quote: Arc<str>, body: Arc<str>, sent: Option<u64>, at: Option<DiffRefs>, outdated: bool }   // quote: the patch lines as they were; sent: the newest note when it was posted, so a list can tell that it arrived; at: the version its line numbers belong to. What a submit has on GitLab is in `<review>.uploads`, not on the draft
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<Effect>;
 ```
 
-- **Every user-visible async state is a field.** `Load`, `SubmitState` and `posts` exist so the UI must draw loading, in-flight and failed states. A text on its way is a saved draft, and `State.posts` says that it is on its way or failed; on a failure the UI puts it back in the composer and sends `DismissPost`.
+- **Every user-visible async state is a field.** `Load`, `Submission` and `posts` exist so the UI must draw loading, in-flight and failed states. A text on its way is a saved draft, and `State.posts` says that it is on its way or failed; on a failure the UI puts it back in the composer and sends `DismissPost`.
 - **Structural sharing.** `Arc` everywhere and `Arc<BTreeMap>` for the few reviews and chats, so publishing a new `Arc<State>` after a message copies a few pointers. Files that didn't change keep their `Arc<FileDiff>`, and the UI compares pointers to see what changed.
 - **Jobs are cancellable.** Each review owns its `JobId`s. `CloseReview`, or opening another target, emits `Effect::Cancel` for every job still running, and late results for unknown jobs are dropped in `update`. **A write (stage, unstage, commit, push) is never cancelled:** it isn't among those jobs, and rever quitting doesn't stop it. Each write names the load the user saw; the core compares branch, head and staged files with it before it writes, and the review reloads after every write, also a refused one.
 - **Time is a message.** `update` never reads a clock; `Tick` carries one. That keeps `update` deterministic in tests.

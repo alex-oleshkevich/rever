@@ -11,6 +11,7 @@ mod post;
 mod refresh;
 mod review;
 mod staging;
+mod submit;
 mod thread;
 
 pub use account::{
@@ -21,7 +22,10 @@ pub use draft::{
     move_anchor,
 };
 pub use forge::{DiffRefs, ForgeCall, ForgeProject, ForgeReply, Mr, MrGroups, MrList, reads_as_mr};
-pub use post::{ForgeWrite, Outcome, Post, PostCall, PostReply, PostState, outgoing};
+pub use post::{
+    ForgeWrite, Outcome, Post, PostCall, PostReply, PostState, arrivals, comparable, highest,
+    name_of, outgoing,
+};
 use refresh::Next;
 pub use refresh::Refresh;
 pub use review::{
@@ -35,6 +39,7 @@ pub use staging::{
     Staging, Work, WriteError, batch_ssh, blocked, file_name, index_line, moved_on_text, pick_hunk,
     plain_output, read_status, unfinished_text,
 };
+pub use submit::{BrowserDraft, ReviewDraft, Submission, SubmitInput, Verdict};
 pub use thread::{
     MrInfo, MrState, Note, Spot, Thread, ThreadList, Threads, display_lines, link_url,
 };
@@ -475,6 +480,7 @@ pub struct State {
     pub account_check: AccountCheck,
     pub mr_lists: Arc<BTreeMap<ProjectId, MrList>>,
     pub posts: Arc<BTreeMap<JobId, Post>>,
+    pub submission: Submission,
     pub refresh: Refresh,
     // the history whose shown version is behind
     pub newer: Option<Target>,
@@ -520,6 +526,8 @@ pub enum UiMsg {
     Resolve(ReviewId, Arc<str>, bool),
     DeleteNote(ReviewId, Arc<str>, u64),
     DismissPost(JobId),
+    CheckSubmit(ReviewId),
+    Submit(ReviewId, SubmitInput),
     CheckGit,
     SetProjectSetting(String, Setting),
     ResetProjectSetting(String, SettingKey),
@@ -535,6 +543,8 @@ pub enum UiMsg {
     OpenInEditor(ReviewId, Arc<str>, u32),
     SaveDraft(ReviewId, DraftInput),
     DeleteDraft(ReviewId, DraftId),
+    // undo of a deleted draft
+    RestoreDraft(ReviewId, Draft),
     Export(PathBuf, Arc<str>),
     Write(ReviewId, JobId, Change),
     ShowPart(ReviewId, Part),
@@ -579,11 +589,12 @@ pub enum Effect {
     SaveReviewState(Arc<Path>, Target, Arc<BTreeMap<Arc<str>, Arc<str>>>),
     SaveDrafts(Arc<Path>, Target, Arc<[Draft]>),
     ForgetDraft(Arc<Path>, Target, Draft),
+    KeepDraft(Arc<Path>, Target, Draft),
     WriteExport(PathBuf, Arc<str>),
     OpenInEditor(PathBuf, u32),
     SaveProjects(Vec<String>),
     Write(JobId, GitWrite),
-    SaveMessage(Arc<Path>, SavedMessage),
+    SaveMessage(Arc<Path>, Target, SavedMessage),
     Account(AccountCall),
     SaveAccount(Account),
     RemoveAccount(String),
@@ -688,6 +699,9 @@ fn step(state: &mut State, msg: Msg) -> Vec<Effect> {
         Msg::Git(job_id, result) => review::git_done(state, job_id, result),
         Msg::Ui(UiMsg::Look(review_id)) => refresh::look(state, review_id),
         Msg::Ui(UiMsg::Refresh(review_id)) => refresh::refresh(state, review_id),
+        Msg::Forge(job_id, result) if state.submission.load == Some(Load::Loading { job_id }) => {
+            submit::checked(state, result)
+        }
         Msg::Forge(job_id, result) => match state.refresh {
             Refresh::Looking(job) | Refresh::Running(job) if job == job_id => {
                 refresh::refreshed(state, result)
@@ -706,6 +720,8 @@ fn step(state: &mut State, msg: Msg) -> Vec<Effect> {
             Arc::make_mut(&mut state.posts).remove(&job_id);
             draft::move_drafts(state)
         }
+        Msg::Ui(UiMsg::CheckSubmit(review_id)) => submit::check(state, review_id),
+        Msg::Ui(UiMsg::Submit(review_id, input)) => submit::submit(state, review_id, input),
         Msg::ReviewState(review_id, saved) => review::review_state_loaded(state, review_id, saved),
         Msg::Ui(UiMsg::MarkViewed(review_id, path, on)) => {
             review::mark_viewed(state, review_id, path, on)
@@ -756,6 +772,9 @@ fn step(state: &mut State, msg: Msg) -> Vec<Effect> {
         Msg::Ui(UiMsg::SaveDraft(review_id, input)) => draft::save_draft(state, review_id, input),
         Msg::Ui(UiMsg::DeleteDraft(review_id, draft_id)) => {
             draft::delete_draft(state, review_id, draft_id)
+        }
+        Msg::Ui(UiMsg::RestoreDraft(review_id, draft)) => {
+            draft::restore_draft(state, review_id, draft)
         }
         Msg::Ui(UiMsg::Export(path, text)) => vec![Effect::WriteExport(path, text)],
         Msg::Ui(UiMsg::Write(review_id, seen, change)) => {

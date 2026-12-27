@@ -2,14 +2,20 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::draft::{
-    Draft, DraftInput, LineRef, LineSide, Stored, draft_from, keep_draft, put_draft, set_drafts,
+    Draft, DraftId, DraftInput, LineRef, LineSide, Stored, draft_from, keep_draft, move_drafts,
+    put_draft, set_drafts,
 };
 use crate::forge::{DiffRefs, ForgeProject, account_project, host_of, no_account};
 use crate::refresh::{posted_meanwhile, take_newer_list};
 use crate::review::{
     JobId, Load, Review, ReviewId, Target, ready_repo, repo_path, review_mut, take_id,
 };
-use crate::thread::{Note, Spot, Thread, ThreadList, load_threads};
+use crate::staging::file_name;
+use crate::submit::{
+    BrowserDraft, ReviewDraft, Verdict, ask, keep_lost, missing_text, not_submitted, pair,
+    take_lost, unseen,
+};
+use crate::thread::{Note, Spot, Thread, ThreadList, display_lines, load_threads};
 use crate::{Anchor, Effect, NoticeSource, State, retain_notices, show_notice};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,6 +32,23 @@ pub enum ForgeWrite {
         thread_id: Arc<str>,
         note_id: u64,
     },
+    Submit {
+        drafts: Arc<[ReviewDraft]>,
+        browser: Arc<[BrowserDraft]>,
+        verdict: Verdict,
+    },
+}
+
+impl ForgeWrite {
+    pub fn carries(&self, anchor: &Anchor, body: &str) -> bool {
+        match self {
+            ForgeWrite::Comment { draft, .. } => draft.anchor == *anchor && *draft.body == *body,
+            ForgeWrite::Submit { drafts, .. } => drafts
+                .iter()
+                .any(|sent| sent.draft.anchor == *anchor && *sent.draft.body == *body),
+            ForgeWrite::Resolve { .. } | ForgeWrite::Delete { .. } => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +82,12 @@ pub enum Outcome {
     Done(Option<u64>),
     Refused(String),
     Unknown(String),
+    Moved,
+    Changed,
+    // how many GitLab didn't take, and those of them only the browser had
+    Missing(usize, Arc<[BrowserDraft]>),
+    // the comments are posted, the verdict isn't
+    Partly(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,7 +96,7 @@ pub struct PostReply {
     pub threads: Option<Result<ThreadList, String>>,
 }
 
-struct Route {
+pub(crate) struct Route {
     from: ForgeProject,
     number: u64,
     diff_refs: DiffRefs,
@@ -145,12 +174,41 @@ fn fence(line: &str) -> Option<(&str, &str)> {
 }
 
 fn escaped(line: &str, fenced: bool) -> String {
-    if !fenced && line.starts_with('/') && line[1..].starts_with(|c: char| c.is_ascii_alphabetic())
-    {
+    if !fenced && is_command(line) {
         format!("\\{line}")
     } else {
         line.to_owned()
     }
+}
+
+fn is_command(line: &str) -> bool {
+    line.starts_with('/') && line[1..].starts_with(|c: char| c.is_ascii_alphabetic())
+}
+
+// a text for comparing with one from the browser, whose commands GitLab runs and removes
+pub fn comparable(text: &str) -> String {
+    let text = text.replace('\r', "");
+    let kept: Vec<&str> = text.split('\n').filter(|line| !is_command(line)).collect();
+    // GitLab removes only commands it knows, so a text of such lines alone can stay as it is
+    match kept.join("\n").trim() {
+        "" => text.trim().to_owned(),
+        kept => kept.to_owned(),
+    }
+}
+
+pub fn name_of(draft: &Draft) -> String {
+    let name = match &draft.anchor {
+        Anchor::Line { path, end, .. } => format!("{}:{}", file_name(path), end.line),
+        Anchor::File { path } => file_name(path).to_owned(),
+        Anchor::Reply { .. } | Anchor::Edit { .. } | Anchor::General => draft
+            .body
+            .trim()
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_owned(),
+    };
+    display_lines(&name)
 }
 
 pub(crate) fn post_now(state: &mut State, review_id: ReviewId, input: DraftInput) -> Vec<Effect> {
@@ -165,15 +223,9 @@ pub(crate) fn post_now(state: &mut State, review_id: ReviewId, input: DraftInput
         return Vec::new();
     }
 
-    let (on_code, old_path) = match &draft.anchor {
-        Anchor::Line { path, .. } | Anchor::File { path } => {
-            let file = review.files.iter().find(|file| file.new_path == *path);
-            (true, file.map(|file| file.old_path.clone()))
-        }
-        Anchor::Reply { .. } | Anchor::Edit { .. } | Anchor::General => (false, None),
-    };
+    let old_path = old_path(review, &draft.anchor);
     // with commits unchecked the line numbers belong to another version
-    let other_lines = on_code && review.target != review.history;
+    let other_lines = path_and_end(&draft.anchor).is_some() && review.target != review.history;
     let highest_listed = review.threads.found.as_ref().map(highest);
 
     let route = if other_lines {
@@ -181,28 +233,47 @@ pub(crate) fn post_now(state: &mut State, review_id: ReviewId, input: DraftInput
     } else {
         route(state, review_id)
     };
-    // a draft that isn't sent gets no mark, or an equal comment would remove it
-    let newest = route.as_ref().and(highest_listed);
-    let draft = Draft {
-        sent: newest,
-        ..draft
+    // a draft that isn't sent keeps the mark it had
+    let Some(route) = route else {
+        return keep_draft(state, review_id, draft);
     };
-
-    match route {
-        Some(route) => {
-            // the post saves the drafts itself, and sends nothing if that fails
-            put_draft(state, review_id, draft.clone());
-            // posted on the version it was written for: GitLab traces it to the newest one
-            let diff_refs = draft.at.clone().unwrap_or(route.diff_refs);
-            start(
-                state,
-                review_id,
-                Route { diff_refs, ..route },
-                ForgeWrite::Comment { draft, old_path },
-            )
+    let paired = state.reviews.get(&review_id).and_then(|review| {
+        let mut said: Vec<(&Draft, bool)> = review
+            .drafts
+            .iter()
+            .map(|other| {
+                if other.draft_id == draft.draft_id {
+                    (&draft, true)
+                } else {
+                    (other, false)
+                }
+            })
+            .collect();
+        if !said.iter().any(|&(_, goes)| goes) {
+            said.push((&draft, true));
         }
-        None => keep_draft(state, review_id, draft),
+        pair(&said, &state.submission.browser, &[])
+    });
+    if let Some(text) = paired {
+        show_notice(state, NoticeSource::Action, text);
+        return keep_draft(state, review_id, draft);
     }
+
+    // a draft on its way always has a mark, or no later list could recognize its note
+    let saved = Draft {
+        sent: highest_listed.or(draft.sent).or(Some(0)),
+        ..draft.clone()
+    };
+    // the post saves the drafts itself, and sends nothing if that fails
+    put_draft(state, review_id, saved);
+    // posted on the version it was written for: GitLab traces it to the newest one
+    let diff_refs = draft.at.clone().unwrap_or(route.diff_refs);
+    start(
+        state,
+        review_id,
+        Route { diff_refs, ..route },
+        ForgeWrite::Comment { draft, old_path },
+    )
 }
 
 pub(crate) fn resolve(
@@ -261,6 +332,7 @@ pub(crate) fn posted(state: &mut State, job_id: JobId, reply: PostReply) -> Vec<
     let Some(post) = Arc::make_mut(&mut state.posts).remove(&job_id) else {
         return Vec::new();
     };
+    let submitted = matches!(post.write, ForgeWrite::Submit { .. });
     let review_id = state
         .reviews
         .values()
@@ -284,7 +356,12 @@ pub(crate) fn posted(state: &mut State, job_id: JobId, reply: PostReply) -> Vec<
     if let Some(review_id) = review_id {
         let note_id = match reply.outcome {
             Outcome::Done(note_id) => note_id,
-            Outcome::Refused(_) | Outcome::Unknown(_) => None,
+            Outcome::Refused(_)
+            | Outcome::Unknown(_)
+            | Outcome::Moved
+            | Outcome::Changed
+            | Outcome::Missing(..)
+            | Outcome::Partly(_) => None,
         };
         let mut newest = note_id;
         // a list read for another version of the MR has its threads on other lines
@@ -334,14 +411,19 @@ pub(crate) fn posted(state: &mut State, job_id: JobId, reply: PostReply) -> Vec<
         .and_then(|review_id| state.reviews.get(&review_id))
         .is_none_or(|review| review.stored != Stored::Loaded);
     match reply.outcome {
-        Outcome::Done(_) => {
-            // no drafts in memory to settle, so the file loses it
-            if unread && let ForgeWrite::Comment { draft, .. } = &post.write {
-                effects.push(Effect::ForgetDraft(
-                    post.repo.clone(),
-                    post.history.clone(),
-                    draft.clone(),
-                ));
+        outcome @ (Outcome::Done(_) | Outcome::Partly(_)) => {
+            // no drafts in memory to settle, so the file loses them
+            if unread {
+                let carried: Vec<&Draft> = match &post.write {
+                    ForgeWrite::Comment { draft, .. } => vec![draft],
+                    ForgeWrite::Submit { drafts, .. } => {
+                        drafts.iter().map(|sent| &sent.draft).collect()
+                    }
+                    ForgeWrite::Resolve { .. } | ForgeWrite::Delete { .. } => Vec::new(),
+                };
+                effects.extend(carried.into_iter().map(|draft| {
+                    Effect::ForgetDraft(post.repo.clone(), post.history.clone(), draft.clone())
+                }));
             }
             let done = match &post.write {
                 ForgeWrite::Comment { draft, .. } => match draft.anchor {
@@ -350,17 +432,63 @@ pub(crate) fn posted(state: &mut State, job_id: JobId, reply: PostReply) -> Vec<
                 },
                 ForgeWrite::Delete { .. } => Some("deleted"),
                 ForgeWrite::Resolve { .. } => None,
+                ForgeWrite::Submit { .. } => {
+                    // posted with the rest, and the pair rule would still see them
+                    if review_id.is_some() {
+                        state.submission.browser = Arc::default();
+                    }
+                    None
+                }
             };
             if let (Some(error), Some(done)) = (read_error, done) {
                 let text =
                     format!("The comment is {done}, but the comments couldn't be loaded: {error}");
                 show_notice(state, NoticeSource::Action, text);
             }
+            // the drafts are gone as after `Done`, and why the verdict isn't there is still to say
+            if matches!(outcome, Outcome::Partly(_)) {
+                effects.extend(match review_id {
+                    Some(review_id) => not_submitted(state, review_id, outcome),
+                    None => unseen(state, &post.repo, &post.history, outcome),
+                });
+            }
+        }
+        // it never stays as a failed post: that would hold its drafts in place
+        outcome if submitted => {
+            effects.extend(match review_id {
+                Some(review_id) => not_submitted(state, review_id, outcome),
+                None => unseen(state, &post.repo, &post.history, outcome),
+            });
         }
         Outcome::Unknown(_) if gone => {}
         Outcome::Refused(text) | Outcome::Unknown(text) => {
             failed(state, review_id, job_id, post, text)
         }
+        // the last submit lost a browser draft, so this comment wasn't sent
+        Outcome::Missing(missing, lost) => {
+            let text = match review_id.filter(|_| !unread) {
+                Some(review_id) => {
+                    let (taken, text) = take_lost(state, review_id, missing, &lost);
+                    effects.extend(taken);
+                    text
+                }
+                None => {
+                    effects.extend(keep_lost(state, &post.repo, &post.history, &lost));
+                    missing_text(missing)
+                }
+            };
+            failed(state, review_id, job_id, post, text);
+            effects.extend(move_drafts(state));
+        }
+        // only a submit ends so
+        Outcome::Moved | Outcome::Changed => {}
+    }
+    // opened again while the submit ran, its popover could not check
+    if submitted
+        && state.submission.load.is_none()
+        && let Some(review_id) = review_id
+    {
+        effects.extend(ask(state, review_id));
     }
     effects
 }
@@ -369,7 +497,16 @@ pub(crate) fn settle(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
     settle_without(state, review_id, Vec::new())
 }
 
-fn route(state: &mut State, review_id: ReviewId) -> Option<Route> {
+pub(crate) fn old_path(review: &Review, anchor: &Anchor) -> Option<Arc<str>> {
+    let (path, _) = path_and_end(anchor)?;
+    review
+        .files
+        .iter()
+        .find(|file| *file.new_path == *path)
+        .map(|file| file.old_path.clone())
+}
+
+pub(crate) fn route(state: &mut State, review_id: ReviewId) -> Option<Route> {
     let review = state.reviews.get(&review_id)?;
     let Target::Mr { project, number } = &review.history else {
         return None;
@@ -399,7 +536,12 @@ fn route(state: &mut State, review_id: ReviewId) -> Option<Route> {
     })
 }
 
-fn start(state: &mut State, review_id: ReviewId, route: Route, write: ForgeWrite) -> Vec<Effect> {
+pub(crate) fn start(
+    state: &mut State,
+    review_id: ReviewId,
+    route: Route,
+    write: ForgeWrite,
+) -> Vec<Effect> {
     let Some(review) = state.reviews.get(&review_id) else {
         return Vec::new();
     };
@@ -431,15 +573,10 @@ fn start(state: &mut State, review_id: ReviewId, route: Route, write: ForgeWrite
 }
 
 // draft ids are new after every load from disk, so anchor and text name a draft
-fn on_its_way(state: &State, review: &Review, anchor: &Anchor, body: &str) -> bool {
-    state.posts_of(review).any(|(_, post)| {
-        post.state == PostState::Running
-            && matches!(
-                &post.write,
-                ForgeWrite::Comment { draft, .. }
-                    if draft.anchor == *anchor && *draft.body == *body
-            )
-    })
+pub(crate) fn on_its_way(state: &State, review: &Review, anchor: &Anchor, body: &str) -> bool {
+    state
+        .posts_of(review)
+        .any(|(_, post)| post.state == PostState::Running && post.write.carries(anchor, body))
 }
 
 fn settle_post(
@@ -463,18 +600,31 @@ fn settle_post(
             }
         }
     }
-    if let ForgeWrite::Comment { draft: posted, .. } = &post.write
-        && let Some(index) = drafts
-            .iter()
-            .position(|draft| draft.anchor == posted.anchor && draft.body == posted.body)
-    {
-        match outcome {
-            Outcome::Done(_) => {
-                drafts.remove(index);
+    match &post.write {
+        ForgeWrite::Comment { draft: posted, .. } => {
+            if let Some(index) = drafts
+                .iter()
+                .position(|draft| draft.anchor == posted.anchor && draft.body == posted.body)
+            {
+                match outcome {
+                    Outcome::Done(_) => {
+                        drafts.remove(index);
+                    }
+                    Outcome::Refused(_) => drafts[index].sent = posted.sent,
+                    Outcome::Unknown(_)
+                    | Outcome::Moved
+                    | Outcome::Changed
+                    | Outcome::Missing(..)
+                    | Outcome::Partly(_) => {}
+                }
             }
-            Outcome::Refused(_) => drafts[index].sent = None,
-            Outcome::Unknown(_) => {}
         }
+        ForgeWrite::Submit { .. } if matches!(outcome, Outcome::Done(_) | Outcome::Partly(_)) => {
+            drafts.retain(|draft| !post.write.carries(&draft.anchor, &draft.body));
+        }
+        // the marks stay: uploaded drafts can be published in the browser, and then only they tell
+        ForgeWrite::Submit { .. } => {}
+        ForgeWrite::Resolve { .. } | ForgeWrite::Delete { .. } => {}
     }
 
     let mut effects = if drafts[..] == review.drafts[..] {
@@ -482,7 +632,8 @@ fn settle_post(
     } else {
         set_drafts(state, review_id, drafts)
     };
-    if !matches!(outcome, Outcome::Refused(_)) {
+    // a refused submit can have found what was published in the browser meanwhile
+    if !matches!(outcome, Outcome::Refused(_)) || matches!(post.write, ForgeWrite::Submit { .. }) {
         let taken = note_id.into_iter().collect();
         effects.extend(settle_without(state, review_id, taken));
     }
@@ -498,23 +649,42 @@ fn settle_without(state: &mut State, review_id: ReviewId, mut taken: Vec<u64>) -
         return Vec::new();
     };
 
-    let mut drafts = review.drafts.to_vec();
-    drafts.retain(|draft| {
-        if on_its_way(state, review, &draft.anchor, &draft.body) {
-            return true;
-        }
-        match arrival(draft, found, &taken) {
-            Some(note_id) => {
-                taken.push(note_id);
-                false
-            }
-            None => true,
-        }
-    });
-    if drafts.len() == review.drafts.len() {
+    let waiting: Vec<Draft> = review
+        .drafts
+        .iter()
+        .filter(|draft| !on_its_way(state, review, &draft.anchor, &draft.body))
+        .cloned()
+        .collect();
+    let arrived: Vec<DraftId> = waiting
+        .iter()
+        .zip(arrivals(&waiting, found, &mut taken))
+        .filter_map(|(draft, note_id)| note_id.map(|_| draft.draft_id))
+        .collect();
+    if arrived.is_empty() {
         return Vec::new();
     }
+    let drafts = review
+        .drafts
+        .iter()
+        .filter(|draft| !arrived.contains(&draft.draft_id))
+        .cloned()
+        .collect();
     set_drafts(state, review_id, drafts)
+}
+
+// the note each draft became, one note for one draft; the used ones go into `taken`
+pub fn arrivals(drafts: &[Draft], found: &ThreadList, taken: &mut Vec<u64>) -> Vec<Option<u64>> {
+    let mut notes = vec![None; drafts.len()];
+    // an outdated draft may stand anywhere, so it takes no note that has a draft of its own
+    for outdated in [false, true] {
+        for (draft, note_id) in drafts.iter().zip(&mut notes) {
+            if draft.outdated == outdated {
+                *note_id = arrival(draft, found, taken);
+                taken.extend(*note_id);
+            }
+        }
+    }
+    notes
 }
 
 fn arrival(draft: &Draft, found: &ThreadList, taken: &[u64]) -> Option<u64> {
@@ -524,7 +694,7 @@ fn arrival(draft: &Draft, found: &ThreadList, taken: &[u64]) -> Option<u64> {
     found
         .threads
         .iter()
-        .flat_map(|thread| in_place(thread, &draft.anchor))
+        .flat_map(|thread| in_place(thread, draft))
         .filter(|note| Some(note.author_id) == me)
         .filter(|note| match &draft.anchor {
             Anchor::Edit { note_id, .. } => note.note_id == *note_id,
@@ -534,10 +704,17 @@ fn arrival(draft: &Draft, found: &ThreadList, taken: &[u64]) -> Option<u64> {
         .map(|note| note.note_id)
 }
 
-// the notes of a thread that a comment at `anchor` can have become
-fn in_place<'a>(thread: &'a Thread, anchor: &Anchor) -> &'a [Note] {
+// the notes of a thread that a draft can have become
+fn in_place<'a>(thread: &'a Thread, draft: &Draft) -> &'a [Note] {
+    let anchor = &draft.anchor;
     let first = thread.notes.get(..1).unwrap_or_default();
     match (anchor, &thread.spot) {
+        // GitLab traces an outdated draft by other rules than rever
+        (Anchor::Line { .. } | Anchor::File { .. }, Spot::Diff(_) | Spot::Outdated(_))
+            if draft.outdated =>
+        {
+            first
+        }
         (Anchor::Reply { thread_id } | Anchor::Edit { thread_id, .. }, _)
             if *thread_id == thread.thread_id =>
         {
@@ -566,7 +743,7 @@ fn path_and_end(anchor: &Anchor) -> Option<(&str, Option<LineRef>)> {
     }
 }
 
-fn highest(found: &ThreadList) -> u64 {
+pub fn highest(found: &ThreadList) -> u64 {
     found
         .threads
         .iter()

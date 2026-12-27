@@ -650,12 +650,18 @@ async fn refusals_are_explained() {
 
     *canned.lock().unwrap() = None;
     let since = s.mark();
-    let notice = s.failure(review_id, Anchor::General, "no answer").await;
+    let edit = Anchor::Edit {
+        thread_id: t3().into(),
+        note_id: 1130,
+    };
+    let notice = s.failure(review_id, edit, "no answer").await;
     assert_eq!(
         notice,
         format!("Couldn't reach {host}: no answer in 20 s{ARRIVED}")
     );
-    assert_eq!(s.calls(since), read);
+    let mut edited = read.clone();
+    edited[0] = format!("PUT {DISCUSSIONS}/{}/notes/1130", t3());
+    assert_eq!(s.calls(since), edited);
     drop(release);
 
     s.server.stop();

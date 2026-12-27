@@ -1,9 +1,12 @@
-use std::{path::Path, time::Instant};
+use std::{
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 use reqwest::Method;
 use rever_model::{
     Anchor, DiffRefs, Draft, ForgeWrite, Hunk, LineRef, LineSide, Outcome, PostCall, PostReply,
-    counterpart, outgoing,
+    ThreadList, counterpart, outgoing,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
@@ -12,6 +15,7 @@ use crate::{
     forge::{Http, Sent, host},
     git::{Cli, Git, argv},
     mr::{connect, is_sha, log_call, missing_mr},
+    submit,
     threads::{self, discussions_path},
     tokens::Tokens,
 };
@@ -20,6 +24,7 @@ pub(crate) async fn run(
     call: PostCall,
     git: Git,
     tokens: Tokens,
+    uploads: PathBuf,
     answered: oneshot::Sender<()>,
 ) -> PostReply {
     let action = match &call.write {
@@ -30,45 +35,86 @@ pub(crate) async fn run(
         },
         ForgeWrite::Resolve { .. } => "resolve",
         ForgeWrite::Delete { .. } => "delete",
+        ForgeWrite::Submit {
+            drafts,
+            browser,
+            verdict,
+        } => {
+            let carried = submit::Carried {
+                drafts,
+                browser,
+                verdict: *verdict,
+            };
+            let (outcome, threads) =
+                submit::run(&call, carried, &git, tokens, &uploads, answered).await;
+            return PostReply { outcome, threads };
+        }
     };
     let number = call.number;
     let started = Instant::now();
 
     let (outcome, threads) = match connect(&call.from, tokens).await {
         Ok((_, http)) => {
-            let sent = write(&http, &call, &git).await;
-            // quitting waits for the write, not for the read behind it
-            drop(answered);
-            let outcome = match sent {
-                Sent::Done(note_id) => Outcome::Done(note_id),
-                Sent::Refused(text) => Outcome::Refused(text),
-                Sent::Unknown(text) => Outcome::Unknown(match &call.write {
-                    ForgeWrite::Comment { .. } => format!(
-                        "{text}. The comment may have arrived: check !{number} before you post \
-                         it again"
-                    ),
-                    ForgeWrite::Resolve { .. } | ForgeWrite::Delete { .. } => text,
-                }),
+            let checked = if let ForgeWrite::Comment { draft, .. } = &call.write
+                && !matches!(draft.anchor, Anchor::Edit { .. })
+            {
+                submit::before_comment(&http, &call, draft, &uploads).await
+            } else {
+                Ok(())
             };
-            let threads = match outcome {
-                Outcome::Refused(_) => None,
-                Outcome::Done(_) | Outcome::Unknown(_) => {
-                    Some(threads::load(&http, &call.from.project, number, &call.diff_refs).await)
+            match checked {
+                Err(end) => end,
+                Ok(()) => {
+                    let sent = write(&http, &call, &git).await;
+                    // quitting waits for the write, not for the read behind it
+                    drop(answered);
+                    let outcome = match sent {
+                        Sent::Done(note_id) => Outcome::Done(note_id),
+                        Sent::Refused(text) | Sent::Invalid(text) => Outcome::Refused(text),
+                        Sent::Unknown(text) | Sent::Failed(text) => {
+                            Outcome::Unknown(match &call.write {
+                                ForgeWrite::Comment { .. } => format!(
+                                    "{text}. The comment may have arrived: check !{number} before \
+                                     you post it again"
+                                ),
+                                ForgeWrite::Resolve { .. }
+                                | ForgeWrite::Delete { .. }
+                                | ForgeWrite::Submit { .. } => text,
+                            })
+                        }
+                    };
+                    let threads = match outcome {
+                        Outcome::Refused(_) => None,
+                        Outcome::Done(_)
+                        | Outcome::Unknown(_)
+                        | Outcome::Moved
+                        | Outcome::Changed
+                        | Outcome::Missing(..)
+                        | Outcome::Partly(_) => Some(
+                            threads::load(&http, &call.from.project, number, &call.diff_refs).await,
+                        ),
+                    };
+                    (outcome, threads)
                 }
-            };
-            (outcome, threads)
+            }
         }
         Err(text) => (Outcome::Refused(text), None),
     };
 
-    let error = match (&outcome, &threads) {
-        (Outcome::Refused(text) | Outcome::Unknown(text), _) | (_, Some(Err(text))) => {
-            Some(text.as_str())
-        }
-        _ => None,
-    };
+    let error = failure_of(&outcome, &threads);
     log_call(&call.from, action, Some(number), started, error);
     PostReply { outcome, threads }
+}
+
+pub(crate) fn failure_of<'a>(
+    outcome: &'a Outcome,
+    threads: &'a Option<Result<ThreadList, String>>,
+) -> Option<&'a str> {
+    match (outcome, threads) {
+        (Outcome::Refused(text) | Outcome::Unknown(text) | Outcome::Partly(text), _)
+        | (_, Some(Err(text))) => Some(text.as_str()),
+        _ => None,
+    }
 }
 
 async fn write(http: &Http, call: &PostCall, git: &Git) -> Sent {
@@ -89,7 +135,9 @@ async fn write(http: &Http, call: &PostCall, git: &Git) -> Sent {
                 .await
         }
         ForgeWrite::Comment { draft, old_path } => {
-            let body = match comment(git, call, draft, old_path.as_deref()).await {
+            let old_path = old_path.as_deref();
+            let refs = &call.diff_refs;
+            let body = match comment(git, &call.repo, refs, draft, old_path, "body").await {
                 Ok(body) => body,
                 Err(text) => return Sent::Refused(text),
             };
@@ -116,36 +164,33 @@ async fn write(http: &Http, call: &PostCall, git: &Git) -> Sent {
             http.send(method, &path, Some(&body), permission, &missing)
                 .await
         }
+        // `run` hands a submit over before it comes here
+        ForgeWrite::Submit { .. } => Sent::Refused("A submit isn't a single write".into()),
     }
 }
 
-async fn comment(
+// key: "body" for a comment, "note" for a draft note
+pub(crate) async fn comment(
     git: &Git,
-    call: &PostCall,
+    repo: &Path,
+    refs: &DiffRefs,
     draft: &Draft,
     old_path: Option<&str>,
+    key: &str,
 ) -> Result<Value, String> {
-    let mut comment = json!({ "body": outgoing(draft) });
+    let mut comment = json!({});
+    comment[key] = outgoing(draft).into();
     match &draft.anchor {
         Anchor::Reply { .. } | Anchor::Edit { .. } | Anchor::General => {}
         Anchor::File { path } => {
             let old_path = old_path.unwrap_or(path);
-            comment["position"] = position(&call.diff_refs, "file", old_path, path).into();
+            comment["position"] = position(refs, "file", old_path, path).into();
         }
         Anchor::Line { path, start, end } => {
             let old_path = old_path.unwrap_or(path);
             let cli = git.cli().ok_or("git not found")?;
-            let refs = &call.diff_refs;
-            let hunks = hunks(
-                &cli,
-                &call.repo,
-                &refs.base_sha,
-                &refs.head_sha,
-                old_path,
-                path,
-            )
-            .await?;
-            let mut position = position(&call.diff_refs, "text", old_path, path);
+            let hunks = hunks(&cli, repo, &refs.base_sha, &refs.head_sha, old_path, path).await?;
+            let mut position = position(refs, "text", old_path, path);
             let last = line(&hunks, *end);
             if start != end {
                 let range = json!({ "start": line(&hunks, *start), "end": &last });

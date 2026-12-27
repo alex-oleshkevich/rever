@@ -9,7 +9,8 @@ use std::{
 };
 
 use rever_model::{
-    Effect, GitJob, GitOutput, JobId, Msg, Outcome, PostReply, State, Target, UiMsg, update,
+    Effect, ForgeCall, ForgeWrite, GitJob, GitOutput, JobId, Msg, Outcome, PostReply, State,
+    Target, UiMsg, update,
 };
 use tokio::{
     select,
@@ -96,9 +97,16 @@ async fn effects_task(
             }
             Effect::Forge(job_id, call) => {
                 jobs.retain(|_, handle| !handle.is_finished());
-                let work = mr::run(call, git.clone(), paths.tokens.clone());
+                // it writes the file of a submit, so no comment or submit may run meanwhile
+                let turn = matches!(call, ForgeCall::DraftNotes { .. }).then(|| posting.clone());
+                let reviews_dir = paths.reviews_dir.clone();
+                let work = mr::run(call, git.clone(), paths.tokens.clone(), reviews_dir);
                 let results = results.clone();
                 let handle = tokio::spawn(async move {
+                    let _turn = match &turn {
+                        Some(turn) => Some(turn.lock().await),
+                        None => None,
+                    };
                     results.send(Msg::Forge(job_id, work.await)).await.ok();
                 });
                 jobs.insert(job_id, handle.abort_handle());
@@ -121,10 +129,17 @@ async fn effects_task(
                 let dir = paths.reviews_dir.clone();
                 let repo = call.repo.clone();
                 let history = call.history.clone();
-                let saved =
-                    spawn_blocking(move || store::save_drafts(&dir, &repo, &history, &drafts))
-                        .await
-                        .unwrap_or_else(|error| Err(error.to_string()));
+                let uploads = store::uploads_path(&dir, &repo, &history);
+                let submit = matches!(call.write, ForgeWrite::Submit { .. });
+                let saved = spawn_blocking(move || {
+                    if submit {
+                        store::save_submit(&dir, &repo, &history, &drafts)
+                    } else {
+                        store::save_drafts(&dir, &repo, &history, &drafts)
+                    }
+                })
+                .await
+                .unwrap_or_else(|error| Err(error.to_string()));
                 if let Err(text) = saved {
                     let reply = PostReply {
                         outcome: Outcome::Refused(text),
@@ -142,16 +157,16 @@ async fn effects_task(
                 tokio::spawn(async move {
                     // one at a time, its read included: an older list must never arrive last
                     let _turn = posting.lock().await;
-                    let reply = post::run(call, git, tokens, answered).await;
+                    let reply = post::run(call, git, tokens, uploads, answered).await;
                     results.send(Msg::Posted(job_id, reply)).await.ok();
                 });
                 writes.push(answer);
                 None
             }
-            Effect::SaveMessage(repo, message) => {
+            Effect::SaveMessage(repo, target, message) => {
                 let dir = paths.reviews_dir.clone();
                 blocking(move || {
-                    store::save_message(&dir, &repo, &message)
+                    store::save_message(&dir, &repo, &target, &message)
                         .err()
                         .map(Msg::ActionFailed)
                 })
@@ -271,6 +286,15 @@ async fn effects_task(
                 let dir = paths.reviews_dir.clone();
                 blocking(move || {
                     store::forget_draft(&dir, &repo, &target, &draft)
+                        .err()
+                        .map(Msg::ActionFailed)
+                })
+                .await
+            }
+            Effect::KeepDraft(repo, target, draft) => {
+                let dir = paths.reviews_dir.clone();
+                blocking(move || {
+                    store::keep_draft(&dir, &repo, &target, draft)
                         .err()
                         .map(Msg::ActionFailed)
                 })

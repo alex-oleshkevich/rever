@@ -1,8 +1,8 @@
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use gpui_kit::{
-    Anchor, AnyElement, App, ElementId, Entity, FontWeight, ImageCacheError, ImageSource,
-    InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
+    Anchor as MenuAnchor, AnyElement, App, ElementId, Entity, FontWeight, ImageCacheError,
+    ImageSource, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, Window,
     base::{TestTextExt as _, text::Link},
     component::{
@@ -16,7 +16,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px, rems,
 };
-use rever_core::{DraftId, Note, link_url};
+use rever_core::{Anchor, DraftId, Note, link_url};
 use rever_ui::{Palette, inset_ring, menu, text_button};
 
 use crate::{
@@ -289,7 +289,7 @@ fn note_buttons(
         .opacity(0.)
         .group_hover(group, |button| button.opacity(1.))
         .focus(|button| button.opacity(1.))
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, _| {
+        .dropdown_menu_with_anchor(MenuAnchor::TopRight, move |popup, _, _| {
             let pane = pane.clone();
             let thread_id = thread_id.clone();
             menu(popup).item(
@@ -328,15 +328,21 @@ fn actions(
         .composer
         .as_ref()
         .filter(|composer| matches!(composer.buttons, ComposerButtons::Field));
+    // GitLab takes one draft reply per thread
+    let replied = look.composer.is_none()
+        && look
+            .drafts
+            .iter()
+            .any(|(placed, _)| matches!(placed.draft.anchor, Anchor::Reply { .. }));
     let field = match reply {
-        Some(composer) => composer_block(
+        Some(composer) => Some(composer_block(
             &composer.text,
             composer.scroll_in.clone(),
             composer.buttons,
             pane.clone(),
             cx,
-        ),
-        None => {
+        )),
+        None => (!replied).then(|| {
             let thread_id = thread.thread_id.clone();
             let pane = pane.clone();
             field_button(("reply", note_id), "Reply", "Reply", cx)
@@ -347,7 +353,7 @@ fn actions(
                 })
                 .test_support()
                 .into_any_element()
-        }
+        }),
     };
     let resolve = thread.resolved.map(|resolved| {
         let thread_id = thread.thread_id.clone();
@@ -368,7 +374,7 @@ fn actions(
         .py(px(ACTIONS_PADDING))
         .pl(px(PADDING_LEFT))
         .pr(px(PADDING_RIGHT))
-        .child(div().flex_1().min_w_0().child(field))
+        .child(div().flex_1().min_w_0().children(field))
         .children(resolve)
         .into_any_element()
 }

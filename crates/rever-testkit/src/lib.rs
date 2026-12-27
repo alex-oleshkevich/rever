@@ -5,7 +5,7 @@ mod mr;
 mod repo;
 
 pub use gitlab::{Answer, FakeGitLab, Request, good, tls_ca};
-pub use mr::{MrOrigin, build_mr_origin};
+pub use mr::{MrOrigin, Publish, build_mr_origin};
 pub use repo::{
     FixtureRepo, build_clean_repo, build_diff_repo, build_repo_with_changes, build_sidebar_repo,
     build_staging_repo, build_stress_repo, clean_repo, diff_repo, empty_repo, remote_pair,

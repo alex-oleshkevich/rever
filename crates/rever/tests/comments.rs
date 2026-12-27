@@ -1177,6 +1177,7 @@ async fn editing_the_other_draft_of_a_line_switches_to_it(cx: &mut TestAppContex
 // WHEN Tab to "Delete", enter
 // THEN DeleteDraft(1, 4)
 // AND Discarded("Draft deleted", SaveDraft with id None)
+// Superseded by AC 14b of E17: Discarded("Draft deleted", RestoreDraft(1, the whole draft))
 #[gpui_kit::test]
 async fn delete_by_keyboard_offers_the_draft_back(cx: &mut TestAppContext) {
     let (harness, _) = with_draft(cx, draft(DRAFT, 2, "+TWO", "Why?")).await;
@@ -1194,7 +1195,10 @@ async fn delete_by_keyboard_offers_the_draft_back(cx: &mut TestAppContext) {
     );
     assert_eq!(
         harness.notes(),
-        vec![Note::Discarded("Draft deleted", save_on_two(None, "Why?"))]
+        vec![Note::Discarded(
+            "Draft deleted",
+            UiMsg::RestoreDraft(ReviewId(1), draft(DRAFT, 2, "+TWO", "Why?"))
+        )]
     );
 }
 

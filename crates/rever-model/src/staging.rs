@@ -523,7 +523,11 @@ pub(crate) fn write(
             review.message = message.clone();
         }
         // The core runs effects in order, so this save lands before the commit.
-        effects.push(Effect::SaveMessage(repo.clone(), message));
+        effects.push(Effect::SaveMessage(
+            repo.clone(),
+            Target::WorkingTree,
+            message,
+        ));
     }
     effects.push(Effect::Write(
         job_id,
@@ -629,7 +633,11 @@ fn after_commit(
     } else {
         review.message.parent = None;
     }
-    vec![Effect::SaveMessage(repo, review.message.clone())]
+    vec![Effect::SaveMessage(
+        repo,
+        Target::WorkingTree,
+        review.message.clone(),
+    )]
 }
 
 pub(crate) fn set_message(state: &mut State, review_id: ReviewId, text: Arc<str>) -> Vec<Effect> {
@@ -639,13 +647,14 @@ pub(crate) fn set_message(state: &mut State, review_id: ReviewId, text: Arc<str>
     let Some(repo) = repo_path(state, review.project_id) else {
         return Vec::new();
     };
+    let history = review.history.clone();
     let loaded = review.stored == Stored::Loaded;
     let message = SavedMessage { text, parent: None };
     if let Some(review) = review_mut(state, review_id) {
         review.message = message.clone();
     }
     if loaded {
-        vec![Effect::SaveMessage(repo, message)]
+        vec![Effect::SaveMessage(repo, history, message)]
     } else {
         Vec::new()
     }
@@ -684,7 +693,11 @@ pub(crate) fn drop_landed(state: &mut State, review_id: ReviewId) -> Vec<Effect>
     if let Some(review) = review_mut(state, review_id) {
         review.message = SavedMessage::default();
     }
-    vec![Effect::SaveMessage(repo, SavedMessage::default())]
+    vec![Effect::SaveMessage(
+        repo,
+        Target::WorkingTree,
+        SavedMessage::default(),
+    )]
 }
 
 fn set_work(state: &mut State, project_id: ProjectId, work: Work) {

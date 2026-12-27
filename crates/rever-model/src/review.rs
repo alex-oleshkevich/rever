@@ -7,6 +7,7 @@ use crate::forge::{self, DiffRefs};
 use crate::post::settle;
 use crate::refresh::{Refresh, show_next, stop};
 use crate::staging::{Part, SavedMessage, Staging, Work, drop_landed};
+use crate::submit::Submission;
 use crate::thread::{MrInfo, Threads, load_threads};
 use crate::{Effect, NoticeSource, Settings, State, show_notice};
 
@@ -784,6 +785,10 @@ fn close_review(state: &mut State) -> Vec<Effect> {
             effects.push(Effect::Cancel(*job_id));
         }
     }
+    if let Some(Load::Loading { job_id }) = state.submission.load {
+        effects.push(Effect::Cancel(job_id));
+    }
+    state.submission = Submission::default();
     state.reviews = Arc::default();
     effects
 }
@@ -920,7 +925,7 @@ pub(crate) fn review_state_loaded(
         ));
     }
     if had_message {
-        effects.push(Effect::SaveMessage(repo.clone(), message));
+        effects.push(Effect::SaveMessage(repo.clone(), history.clone(), message));
     }
     effects.extend(dropped);
     if had_drafts {

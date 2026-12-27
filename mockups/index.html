@@ -382,6 +382,10 @@ footer .tb { height: 20px; }
 .pop .dlist .opt { flex-direction: column; align-items: stretch; gap: 2px; height: auto; padding: 6px 10px; }
 .pop .dlist .dmeta { display: flex; gap: 8px; font-size: 12px; color: var(--faint); }
 .pop .dlist .out { color: var(--mod); }
+.pop .dlist .dhead { padding: 0 10px; font-size: 12px; color: var(--faint); }
+.pop .dlist div.opt:hover { background: transparent; }
+.pop.form .problem { color: var(--del); overflow-wrap: anywhere; }
+.pop.form .why { flex: 1; min-width: 0; font-size: 12px; color: var(--faint); }
 .pop .dlist .drow { flex-direction: row; align-items: center; gap: 8px; }
 .pop .dlist .drow .dtxt { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; text-align: left; }
 .opt:disabled { color: var(--faint); }
@@ -811,7 +815,7 @@ const S = {
     { id: 2, file: at("src/http/client.rs"), hunk: null, old: "src/http/client.rs:41", outdated: true, body: "Stop retrying once the timeout is spent, not after five attempts.", sugg: null },
     { id: 3, file: REFRESH, hunk: null, old: "src/auth/refresh.rs:530", body: "Does this still need the lock after the retry moved?", sugg: null },
     { id: 4, file: at("src/auth/token.rs"), hunk: 0, start: 2, end: 2, body: "Expiry is checked twice here. Keep one?", sugg: null }],
-  nextDraft: 5, pushes: new Set(), hideRebase: true, hideViewed: false, summary: "", verdict: "Commented", composer: null, sel: null, cursor: { file: REFRESH, hunk: 1, idx: 11 }, side: null,
+  nextDraft: 5, pushes: new Set(), hideRebase: true, hideViewed: false, summary: "", verdict: "Commented", browser: [], check: null, submitting: false, problem: null, composer: null, sel: null, cursor: { file: REFRESH, hunk: 1, idx: 11 }, side: null,
   active: -1, chips: [], agent: AGENTS[0], busy: false, notices: [], load: null, exp: null, pv: null, failNext: false, offline: false, exited: false, empty: null,
   chgClosed: new Set(), sw: { scope: "user", page: "appearance", q: "", x: null, y: null, notices: [] },
   cfg: { user: { theme: "system", uiFont: "", codeFont: "", uiSize: 14, codeSize: 13, statusBar: true, shell: "", shellArgs: "", mode: "unified", ws: false, context: 3, generated: true, singleKeys: true, agent: "claude" }, project: {} },
@@ -913,8 +917,8 @@ function renderTitle() {
   $("projectPicker").title = first ? "" : S.project.name;
   $("targetPicker").innerHTML = `${icon("branch")}<span class="label">${esc(S.target.label)}</span>`;
   $("targetPicker").title = S.target.label;
-  const n = S.drafts.length;
-  $("submitBtn").innerHTML = (isMr() ? "Submit review" : "Export review") + (n ? `<span class="cnt">${n}</span>` : "");
+  const n = S.submitting ? 0 : S.drafts.filter((d) => !d.lost).length;
+  $("submitBtn").innerHTML = (S.submitting ? "Submitting…" : isMr() ? "Submit review" : "Export review") + (n ? `<span class="cnt">${n}</span>` : "");
 }
 function renderToolbar() {
   const [a, d] = stats(diffFiles());
@@ -1927,9 +1931,6 @@ function draftLoc(d) {
   if (d.hunk == null) return FILES[d.file].path;
   return `${FILES[d.file].path}:${lineNo(d.file, d.hunk, d.start)}${d.start !== d.end ? "-" + lineNo(d.file, d.hunk, d.end) : ""}`;
 }
-function draftList() {
-  return S.drafts.length ? `<div class="dlist">${S.drafts.map((d) => `<button class="opt" data-goto="${d.id}" title="${esc(d.body)}"><span class="title">${esc(d.body)}</span><span class="dmeta">${esc(draftLoc(d).split("/").pop())}${d.outdated ? `<span class="out">Outdated</span>` : ""}</span></button>`).join("")}</div>` : "";
-}
 const goneOf = (d) => !isMr() && !S.load && (S.target.id !== "wt" || S.git.part === "all") && d.file != null && !diffFiles().includes(d.file);
 function goneList() {
   const gone = S.drafts.filter(goneOf);
@@ -1952,34 +1953,66 @@ function exportMd() {
   });
   return out.join("\n");
 }
+const VERDICTS = [["Commented", "Comment"], ["Approved", "Approve"], ["Requested changes", "Request changes"]];
+const submitPop = () => pop?.classList.contains("form") && isMr() && !pop.classList.contains("export") ? pop : null;
+const redrawSubmit = () => { const p = submitPop(); if (p) drawSubmit(p); };
+function checkSubmit() {
+  if (S.submitting) return;
+  S.check = "running"; S.problem = null; redrawSubmit();
+  setTimeout(() => { S.check = S.offline ? "failed" : "ready"; redrawSubmit(); }, 500);
+}
+function drawSubmit(p) {
+  const drafts = S.drafts.filter((d) => !d.lost), browser = S.check === "ready" || S.submitting ? S.browser : [];
+  const verdicts = S.check === "ready" || S.submitting ? VERDICTS.filter(([v]) => !OVERVIEW.state || v === "Commented") : [];
+  const nothing = S.verdict === "Commented" && !drafts.length && !browser.length && !S.summary.trim();
+  const off = S.submitting || S.check !== "ready" || nothing;
+  const focused = document.activeElement?.id === "summary" || !p.childElementCount;
+  const rows = (browser.length ? `<div class="dhead">Your drafts on ${esc(host())} are posted too</div>` + browser.map((d) => `<div class="opt"><span class="title">${esc(d)}</span><span class="dmeta">Overview</span></div>`).join("") : "")
+    + drafts.map((d) => `<button class="opt" data-goto="${d.id}" title="${esc(d.body)}"><span class="title">${esc(d.body.split("\n")[0])}</span><span class="dmeta">${esc(draftLoc(d).split("/").pop())}${d.outdated ? `<span class="out">Outdated</span>` : ""}</span></button>`).join("");
+  p.innerHTML = (verdicts.length > 1 ? `<div class="radio" role="radiogroup" aria-label="Verdict">${verdicts.map(([v, l]) => `<label><input type="radio" name="v" value="${v}" ${S.verdict === v ? "checked" : ""} ${S.submitting ? "disabled" : ""}>${l}</label>`).join("")}</div>` : "")
+    + `<textarea id="summary" placeholder="Summary" aria-label="Summary" ${S.submitting ? "readonly" : ""}>${esc(S.summary)}</textarea>`
+    + (rows ? `<div class="dlist">${rows}</div>` : "")
+    + (S.problem ? `<div class="problem">${esc(S.problem)}</div>` : "")
+    + `<div class="row-btns"><span class="why">${S.submitting ? "" : S.check === "running" ? `Checking ${esc(host())}…` : S.check === "failed" ? `Couldn't reach ${esc(host())}: no answer in 20 s` : ""}</span>${S.check === "failed" && !S.submitting ? `<button class="tb" id="retrySubmit">Retry</button>` : ""}<button class="primary" id="doSubmit" ${off ? "disabled" : ""} ${S.check === "ready" && nothing && !S.submitting ? `title="Nothing to submit yet"` : ""}>${S.submitting ? "Submitting…" : "Submit review"}</button></div>`;
+  wireDraftList(p);
+  const box = p.querySelector("#summary");
+  if (focused) box.focus();
+  box.oninput = () => { S.summary = box.value; const at = box.selectionStart; drawSubmit(p); p.querySelector("#summary").setSelectionRange(at, at); };
+  p.querySelectorAll("input[name=v]").forEach((r) => r.onchange = () => { S.verdict = r.value; drawSubmit(p); });
+  p.querySelector("#retrySubmit")?.addEventListener("click", () => { checkSubmit(); pop.querySelector("#summary").focus(); });
+  p.querySelector("#doSubmit").onclick = submitReview;
+}
+function submitReview() {
+  // the summary is a draft from here on, so a failure can't post it twice
+  if (S.summary.trim()) S.drafts.push({ id: S.nextDraft++, file: null, general: true, body: S.summary.trim(), sugg: null });
+  S.summary = ""; S.problem = null; S.submitting = true;
+  const send = S.drafts.filter((d) => !d.lost), count = send.length + S.browser.length;
+  renderDiff(); renderTitle(); redrawSubmit();
+  setTimeout(() => {
+    S.submitting = false;
+    if (S.failNext) {
+      S.failNext = false; S.problem = `${host()} answered with error 502. Nothing was posted yet`;
+      notify({ key: "post", err: true, text: S.problem, act: () => clearNotice("post") });
+      renderTitle(); return redrawSubmit();
+    }
+    send.forEach((d) => {
+      const msgs = [{ who: "You", body: d.body + (d.sugg != null ? "\n" + d.sugg : "") }];
+      if (d.thread) threadOf(d.thread).msgs.push(...msgs);
+      else if (d.general) OVERVIEW.threads.push({ id: `g${S.nextDraft++}`, msgs });
+      else if (d.hunk == null) OVERVIEW.outdated.push({ loc: draftLoc(d), msgs });
+      else THREADS.push({ id: "t" + d.id, file: d.file, hunk: d.hunk, idx: d.end, msgs });
+    });
+    S.browser.forEach((body) => OVERVIEW.threads.push({ id: `g${S.nextDraft++}`, msgs: [{ who: "You", body }] }));
+    const done = `${S.verdict}${S.verdict === "Approved" ? "" : " on"} ${S.target.label.split(" ")[0]}`;
+    S.drafts = S.drafts.filter((d) => d.lost); S.browser = []; S.verdict = "Commented";
+    if (submitPop()) closePop();
+    renderDiff(); renderTitle();
+    say(count ? `${done}, ${count} comment${count === 1 ? "" : "s"} posted` : done);
+  }, 700);
+}
 $("submitBtn").onclick = (e) => {
   const anchor = e.currentTarget;
-  if (isMr()) popup(anchor, `<div class="radio" role="radiogroup" aria-label="Verdict">
-      ${[["Commented", "Comment"], ["Approved", "Approve"], ["Changes requested", "Request changes"]].filter(([v]) => !OVERVIEW.state || v === "Commented").map(([v, l]) => `<label><input type="radio" name="v" value="${v}" ${S.verdict === v ? "checked" : ""}>${l}</label>`).join("")}</div>
-    <textarea id="summary" aria-label="Summary">${esc(S.summary)}</textarea>${draftList()}
-    <div class="row-btns"><button class="primary" id="doSubmit" ${S.offline ? `disabled title="${esc(host())} is offline. Your drafts are kept"` : ""}>Submit review</button></div>`,
-    (p) => {
-      wireDraftList(p);
-      p.querySelector("#summary").oninput = (e) => S.summary = e.target.value;
-      p.querySelectorAll("input[name=v]").forEach((r) => r.onchange = () => S.verdict = r.value);
-      p.querySelector("#doSubmit").onclick = (e) => {
-        const btn = e.currentTarget, send = S.drafts.filter((d) => !d.outdated);
-        btn.disabled = true; btn.textContent = "Submitting…";
-        setTimeout(() => {
-          if (S.failNext) { S.failNext = false; btn.disabled = false; btn.textContent = "Submit review"; return notify({ key: "post", err: true, text: `${host()}: 502 Bad Gateway, nothing was posted`, act: () => clearNotice("post") }); }
-          send.forEach((d) => {
-            const body = d.body + (d.sugg != null ? "\n" + d.sugg : "");
-            if (d.thread) threadOf(d.thread).msgs.push({ who: "You", body });
-            else if (d.general) OVERVIEW.threads.push({ id: `g${S.nextDraft++}`, msgs: [{ who: "You", body }] });
-            else THREADS.push({ id: "t" + d.id, file: d.file, hunk: d.hunk, idx: d.end, msgs: [{ who: "You", body }] });
-          });
-          if (S.summary.trim()) OVERVIEW.threads.push({ id: `g${S.nextDraft++}`, msgs: [{ who: "You", body: S.summary.trim() }] });
-          S.drafts = S.drafts.filter((d) => d.outdated); S.summary = "";
-          closePop(); renderDiff(); renderTitle();
-          say(`${S.verdict} on ${S.target.label.split(" ")[0]}, ${send.length} comment${send.length === 1 ? "" : "s"} posted`);
-        }, 700);
-      };
-    }, true, "form");
+  if (isMr()) { popup(anchor, "", drawSubmit, true, "form"); checkSubmit(); pop?.querySelector("#summary")?.focus(); }
   else if (!S.drafts.length) popup(anchor, `<div class="muted" style="padding: 6px 10px">No comments to export</div>`, () => {}, true);
   else popup(anchor, `<pre>${esc(exportMd())}</pre>${goneList()}<div class="row-btns"><button class="tb outline" id="doWrite">Save as…</button><button class="primary" id="doCopy">Copy</button></div>`,
     (p) => {
@@ -2039,6 +2072,7 @@ const ACTIONS = () => [
   ["Mockup: comments fail to load", "", () => { S.noThreads = true; jump(-1); }],
   ["Mockup: a comment is cut", "", () => { OVERVIEW.threads.push({ id: `g${S.nextDraft++}`, msgs: [{ who: "devbot", body: "test_refresh … ok\n".repeat(6) + "\nCut here: the rest is on GitLab" }] }); jump(-1); }],
   ["Mockup: rate limited", "", rateLimited],
+  ["Mockup: a draft made in the browser", "", () => { S.browser.push("Can this wait for the next release?"); say(`${host()} has a draft of yours`); }],
   ["Mockup: GitHub pending review", "", () => notify({ key: "pending", text: "A pending review on GitHub has 2 comments", act: (e) => menu(e, [["Include its comments", "", () => { clearNotice("pending"); S.drafts.push({ id: S.nextDraft++, file: REFRESH, hunk: 0, start: 4, end: 4, body: "Is tokio already a direct dependency?", sugg: null }, { id: S.nextDraft++, file: null, general: true, body: "Looks good once the timeout is configurable.", sugg: null }); renderDiff(); renderTitle(); }], ["Discard it", "", () => clearNotice("pending")]]) })],
   ["Mockup: ssh host key unknown", "", () => notify({ key: "hostkey", err: true, text: "devbox: unknown host key", tip: "Connect once with ssh devbox in a terminal to trust the host key", act: () => { clearNotice("hostkey"); newTerm(); curTerm().input = "ssh devbox"; renderTerm(); } })],
   ["Mockup: review loading", "", loadReview],

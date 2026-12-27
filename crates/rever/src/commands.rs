@@ -21,9 +21,9 @@ use crate::targets::{display_text, text_tooltip};
 use crate::thread_view::first_line;
 use crate::workspace::{
     Commit, ExportReview, FocusSidebar, GoToFile, GoToThread, MarkViewedAndNext,
-    OpenCommandPalette, OpenFolder, RefreshReview, ShowKeyboardShortcuts, StageFile, SwitchProject,
-    SwitchReview, ToggleAssistant, ToggleDiffMode, ToggleFileTree, ToggleSidebar, ToggleTerminal,
-    ToggleTheme, ToggleViewedHidden, ToggleWhitespace, ToggleZen, WriteCommit,
+    OpenCommandPalette, OpenFolder, RefreshReview, ShowKeyboardShortcuts, StageFile, SubmitReview,
+    SwitchProject, SwitchReview, ToggleAssistant, ToggleDiffMode, ToggleFileTree, ToggleSidebar,
+    ToggleTerminal, ToggleTheme, ToggleViewedHidden, ToggleWhitespace, ToggleZen, WriteCommit,
 };
 
 type KeyPair = (&'static str, Box<dyn Action>, Box<dyn Action>);
@@ -143,8 +143,13 @@ pub fn view(
                 whitespace.map(|_| command_item("Switch review", Box::new(SwitchReview)));
             let go_to_thread =
                 (!threads.is_empty()).then(|| command_item("Go to thread…", Box::new(GoToThread)));
-            let export_review =
-                whitespace.map(|_| command_item("Export review", Box::new(ExportReview)));
+            let finish_review = whitespace.map(|_| {
+                if mr {
+                    command_item("Submit review", Box::new(SubmitReview))
+                } else {
+                    command_item("Export review", Box::new(ExportReview))
+                }
+            });
 
             let command = command.placeholder("Search commands").items(
                 [
@@ -169,7 +174,7 @@ pub fn view(
                 .chain(go_to_file)
                 .chain(switch_review)
                 .chain([command_item("Switch project", Box::new(SwitchProject))])
-                .chain(export_review)
+                .chain(finish_review)
                 .chain(
                     change_rows
                         .into_iter()
@@ -277,12 +282,18 @@ pub fn view(
                 comment_box.push(("Comment now", Box::new(CommentNow)));
             }
             comment_box.push(("Cancel", Box::new(CancelComment)));
+            let reply_field = mr.then(|| {
+                let add: (&'static str, Box<dyn Action>) =
+                    ("Add the reply to your review", Box::new(AddComment));
+                ("Reply field", shortcut_items([add], cx))
+            });
             let command = [
                 ("Navigate", navigate_items),
                 ("Review", shortcut_items(review, cx)),
                 ("Comment box", shortcut_items(comment_box, cx)),
             ]
             .into_iter()
+            .chain(reply_field)
             .filter(|(_, items)| !items.is_empty())
             .fold(
                 command.placeholder("Search shortcuts"),

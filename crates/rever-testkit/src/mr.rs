@@ -1,7 +1,7 @@
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::{fs, mem};
 
 use serde_json::{Value, json};
 
@@ -12,6 +12,12 @@ use crate::repo::{Git, init};
 
 const FIRST_PAGE: usize = 4;
 const FIRST_NEW_NOTE_ID: u64 = 2000;
+const FIRST_DRAFT_NOTE_ID: u64 = 501;
+const VERSION: &str = "19.6.2-ee";
+// the first release whose bulk_publish takes `ids`
+const IDS_SINCE: (u64, u64) = (19, 7);
+// and the first that takes `reviewer_state`
+const STATE_SINCE: (u64, u64) = (19, 2);
 
 const OPEN: &str =
     r#""system":false,"resolvable":true,"resolved":false,"resolved_by":null,"internal":false"#;
@@ -33,6 +39,37 @@ pub struct MrOrigin {
     pub rebased_base: String,
     pub rebased_head: String,
     pushed: Arc<AtomicBool>,
+    kept: Arc<Mutex<Kept>>,
+}
+
+// how the next bulk_publish goes; by default every draft becomes a note and all go
+#[derive(Clone, Default)]
+pub struct Publish {
+    // drafts that get no note, by their place in the order of ids
+    pub fails: Vec<usize>,
+    // as from 19.6: those stay as drafts
+    pub keeps_failed: bool,
+    // Some(n): only the first n are handled so far, and no draft is removed
+    pub stops_after: Option<usize>,
+}
+
+struct Kept {
+    discussions: Vec<Value>,
+    next_note_id: AtomicU64,
+    draft_notes: Vec<Value>,
+    next_draft_note_id: u64,
+    version: String,
+    publish: Publish,
+    stopped: Option<Publishing>,
+    may_approve: bool,
+    approved: bool,
+    reviewer_state: String,
+}
+
+struct Publishing {
+    publish: Publish,
+    draft_note_ids: Vec<u64>,
+    handled: usize,
 }
 
 pub fn build_mr_origin(dir: &Path) -> MrOrigin {
@@ -142,7 +179,19 @@ pub fn build_mr_origin(dir: &Path) -> MrOrigin {
     g.git(&["push", "-q", "origin", "HEAD:refs/keep-around/490-next"]);
     origin.git(&["update-server-info"]);
 
-    MrOrigin {
+    let kept = Kept {
+        discussions: Vec::new(),
+        next_note_id: AtomicU64::new(FIRST_NEW_NOTE_ID),
+        draft_notes: Vec::new(),
+        next_draft_note_id: FIRST_DRAFT_NOTE_ID,
+        version: VERSION.into(),
+        publish: Publish::default(),
+        stopped: None,
+        may_approve: true,
+        approved: false,
+        reviewer_state: "unreviewed".into(),
+    };
+    let origin = MrOrigin {
         root,
         repo,
         base,
@@ -154,12 +203,53 @@ pub fn build_mr_origin(dir: &Path) -> MrOrigin {
         rebased_base,
         rebased_head,
         pushed: Arc::default(),
-    }
+        kept: Arc::new(Mutex::new(kept)),
+    };
+    origin.kept().discussions = origin.discussions();
+    origin
 }
 
 impl MrOrigin {
     pub fn push(&self) {
         self.pushed.store(true, Ordering::SeqCst);
+    }
+
+    pub fn set_version(&self, version: &str) {
+        self.kept().version = version.into();
+    }
+
+    pub fn draft(&self, body: &str) -> u64 {
+        let draft_note = self.kept().add_draft_note(&json!({ "note": body }));
+        draft_note["id"].as_u64().expect("draft note id")
+    }
+
+    pub fn request_changes_as_priya(&self) {
+        let priya = json!({"id": 11, "username": "priya", "name": "Priya Raman"});
+        self.kept().add_system_note(priya, "requested changes");
+    }
+
+    pub fn draft_notes(&self) -> Vec<String> {
+        self.kept()
+            .draft_notes
+            .iter()
+            .map(|draft_note| draft_note["note"].as_str().unwrap_or_default().into())
+            .collect()
+    }
+
+    pub fn set_may_approve(&self, may_approve: bool) {
+        self.kept().may_approve = may_approve;
+    }
+
+    pub fn set_publish(&self, publish: Publish) {
+        self.kept().publish = publish;
+    }
+
+    pub fn finish_publish(&self) {
+        self.kept().finish_publish();
+    }
+
+    fn kept(&self) -> MutexGuard<'_, Kept> {
+        self.kept.lock().expect("fixture")
     }
 
     pub fn set_origin(&self, url: &str) {
@@ -231,9 +321,8 @@ impl MrOrigin {
             .replace(&self.start, &self.rebased_base);
         let (head, next_head) = (self.head.clone(), self.next_head.clone());
         let pushed = Arc::clone(&self.pushed);
-        // the discussions of !482, which the writes change
-        let discussions = Mutex::new(self.discussions());
-        let next_note_id = AtomicU64::new(FIRST_NEW_NOTE_ID);
+        let kept = Arc::clone(&self.kept);
+        let (base, start) = (self.base.clone(), self.start.clone());
         // GitLab sends the header on the last page too, with nothing in it
         let page = |body: &str, next: &str| {
             let mut answer = json(200, body);
@@ -251,6 +340,12 @@ impl MrOrigin {
                 pushed.store(true, Ordering::SeqCst);
                 return json(200, "{}");
             }
+            if request.method == "POST" && path == "/draft" {
+                let body = String::from_utf8_lossy(&request.body);
+                let mut kept = kept.lock().expect("fixture");
+                kept.add_draft_note(&json!({ "note": body }));
+                return json(200, "{}");
+            }
             let pushed = pushed.load(Ordering::SeqCst);
             if path.starts_with("/api/v4/") {
                 if sent != Some(bearer.as_str()) {
@@ -259,6 +354,10 @@ impl MrOrigin {
                 let asks = |wanted: &str| query.split('&').any(|part| part == wanted);
                 if path == "/api/v4/user" {
                     return json(200, r#"{"id":7,"username":"dan"}"#);
+                }
+                if path == "/api/v4/metadata" {
+                    let version = kept.lock().expect("fixture").version.clone();
+                    return json(200, &json!({ "version": version }).to_string());
                 }
                 if path == "/api/v4/projects/acme%2Fapi/merge_requests" {
                     return if asks("reviewer_id=7") {
@@ -270,26 +369,52 @@ impl MrOrigin {
                     };
                 }
                 let below = path.strip_prefix("/api/v4/projects/acme%2Fapi/merge_requests/");
+                if let Some(rest) = below.and_then(|below| below.strip_prefix("482/draft_notes")) {
+                    let mut sent: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+                    // GitLab traces a draft for an older version to the newest one as it stores it
+                    let newest = if pushed { &next_head } else { &head };
+                    if sent["position"]["head_sha"]
+                        .as_str()
+                        .is_some_and(|sha| sha != newest)
+                    {
+                        let position = &mut sent["position"];
+                        move_position(position, &head, &next_head);
+                        position["base_sha"] = base.as_str().into();
+                        position["start_sha"] = start.as_str().into();
+                        position["head_sha"] = newest.as_str().into();
+                    }
+                    let mut kept = kept.lock().expect("fixture");
+                    return kept.draft_note_call(&request.method, rest, &sent);
+                }
                 if request.method != "GET"
                     && let Some((iid, below)) =
                         below.and_then(|below| below.split_once("/discussions"))
                 {
                     // only !482 keeps what is written
                     let mut unkept = Vec::new();
-                    let mut kept = discussions.lock().expect("discussions");
+                    let mut kept = kept.lock().expect("fixture");
+                    let kept = &mut *kept;
                     let threads = if iid == "482" {
-                        &mut *kept
+                        &mut kept.discussions
                     } else {
                         &mut unkept
                     };
-                    return write(request, below, query, threads, &next_note_id);
+                    return write(request, below, query, threads, &kept.next_note_id);
+                }
+                if let Some(action @ ("approvals" | "reviewers" | "approve")) =
+                    below.and_then(|below| below.strip_prefix("482/"))
+                {
+                    let sent: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+                    let newest = if pushed { &next_head } else { &head };
+                    let mut kept = kept.lock().expect("fixture");
+                    return kept.review_call(&request.method, action, &sent, newest);
                 }
                 return match below {
                     Some("482") => json(200, if pushed { &opened_next } else { &opened }),
                     Some("471") => json(200, &merged),
                     Some("490") => json(200, if pushed { &renamed_next } else { &renamed }),
                     Some("482/discussions") => {
-                        let mut threads = discussions.lock().expect("discussions").clone();
+                        let mut threads = kept.lock().expect("fixture").discussions.clone();
                         if pushed {
                             move_positions(&mut threads, &head, &next_head);
                         }
@@ -469,29 +594,303 @@ impl MrOrigin {
     }
 }
 
+impl Kept {
+    fn draft_note_call(&mut self, method: &str, rest: &str, sent: &Value) -> Answer {
+        match (method, rest) {
+            ("GET", "") => json(200, &Value::from(self.draft_notes.clone()).to_string()),
+            ("POST", "") => {
+                if let Some(thread_id) = sent["in_reply_to_discussion_id"].as_str() {
+                    if !self.discussions.iter().any(|one| one["id"] == thread_id) {
+                        return json(
+                            400,
+                            r#"{"message":{"base":["Thread to reply to cannot be found"]}}"#,
+                        );
+                    }
+                    if self
+                        .draft_notes
+                        .iter()
+                        .any(|one| one["discussion_id"] == thread_id)
+                    {
+                        return json(
+                            400,
+                            r#"{"message":{"author_id":["has already been taken"]}}"#,
+                        );
+                    }
+                }
+                json(201, &self.add_draft_note(sent).to_string())
+            }
+            ("POST", "/bulk_publish") => {
+                self.bulk_publish(sent);
+                json(204, "")
+            }
+            _ => {
+                let found = rest
+                    .strip_prefix('/')
+                    .filter(|_| method == "DELETE")
+                    .and_then(|draft_note_id| of_note(&self.draft_notes, draft_note_id));
+                match found {
+                    Some(index) => {
+                        self.draft_notes.remove(index);
+                        if self.draft_notes.is_empty() && !self.approved {
+                            self.reviewer_state = "unreviewed".into();
+                        }
+                        json(204, "")
+                    }
+                    None => json(404, r#"{"message":"404 Draft Note Not Found"}"#),
+                }
+            }
+        }
+    }
+
+    fn review_call(&mut self, method: &str, action: &str, sent: &Value, newest: &str) -> Answer {
+        let you = json!({"id": 7, "username": "dan", "name": "Dan Hale"});
+        match (method, action) {
+            ("GET", "approvals") => json(200, &self.approvals(&you)),
+            ("GET", "reviewers") => {
+                let reviewers = json!([{"user": you, "state": self.reviewer_state}]);
+                json(200, &reviewers.to_string())
+            }
+            ("POST", "approve") => {
+                if sent["sha"].as_str().is_some_and(|sha| sha != newest) {
+                    let message = format!("SHA does not match HEAD of source branch: {newest}");
+                    return json(409, &json!({ "message": message }).to_string());
+                }
+                if self.approved || !self.may_approve {
+                    return json(401, r#"{"message":"401 Unauthorized"}"#);
+                }
+                self.approved = true;
+                self.reviewer_state = "approved".into();
+                self.add_system_note(you.clone(), "approved this merge request");
+                json(201, &self.approvals(&you))
+            }
+            _ => json(404, r#"{"message":"404 Not Found"}"#),
+        }
+    }
+
+    fn approvals(&self, you: &Value) -> String {
+        let approved_by: Vec<Value> = self
+            .approved
+            .then(|| json!({ "user": you }))
+            .into_iter()
+            .collect();
+        json!({
+            "user_has_approved": self.approved,
+            "user_can_approve": self.may_approve && !self.approved,
+            "approved_by": approved_by,
+        })
+        .to_string()
+    }
+
+    fn add_draft_note(&mut self, sent: &Value) -> Value {
+        let position = match &sent["position"] {
+            Value::Null => json!({
+                "base_sha": null,
+                "start_sha": null,
+                "head_sha": null,
+                "old_path": null,
+                "new_path": null,
+                "old_line": null,
+                "new_line": null,
+            }),
+            position => position.clone(),
+        };
+        let draft_note = json!({
+            "id": self.next_draft_note_id,
+            "author_id": 7,
+            "merge_request_id": 3,
+            "resolve_discussion": sent["resolve_discussion"] == true,
+            "discussion_id": sent["in_reply_to_discussion_id"],
+            "note": sent["note"],
+            "commit_id": null,
+            "line_code": null,
+            "position": position,
+        });
+        self.next_draft_note_id += 1;
+        self.draft_notes.push(draft_note.clone());
+        if self.draft_notes.len() == 1 && !self.approved {
+            self.reviewer_state = "review_started".into();
+        }
+        draft_note
+    }
+
+    fn add_system_note(&mut self, author: Value, body: &str) {
+        let note = json!({
+            "id": 1,
+            "type": null,
+            "body": body,
+            "author": author,
+            "system": true,
+        });
+        self.discussions.push(json!({
+            "id": "1".repeat(40),
+            "individual_note": true,
+            "notes": [note],
+        }));
+    }
+
+    fn bulk_publish(&mut self, sent: &Value) {
+        let mut release = self
+            .version
+            .split(['.', '-'])
+            .map(|part| part.parse().unwrap_or(0));
+        let release = (release.next().unwrap_or(0), release.next().unwrap_or(0));
+        if let Some(state) = sent["reviewer_state"].as_str()
+            && release >= STATE_SINCE
+        {
+            self.approved &= state != "requested_changes";
+            self.reviewer_state = state.into();
+            let you = json!({"id": 7, "username": "dan", "name": "Dan Hale"});
+            let body = match state {
+                "requested_changes" => "requested changes",
+                _ => "left review comments",
+            };
+            self.add_system_note(you, body);
+        }
+        let ids = sent["ids"].as_array().filter(|_| release >= IDS_SINCE);
+        let draft_note_ids = self
+            .draft_notes
+            .iter()
+            .filter(|draft_note| ids.is_none_or(|ids| ids.contains(&draft_note["id"])))
+            .filter_map(|draft_note| draft_note["id"].as_u64())
+            .collect();
+        let mut publishing = Publishing {
+            publish: mem::take(&mut self.publish),
+            draft_note_ids,
+            handled: 0,
+        };
+
+        self.stopped = None;
+        match publishing.publish.stops_after {
+            Some(upto) => {
+                self.handle(&publishing, upto);
+                publishing.handled = upto;
+                self.stopped = Some(publishing);
+            }
+            None => {
+                self.handle(&publishing, publishing.draft_note_ids.len());
+                self.remove_published(&publishing);
+            }
+        }
+    }
+
+    fn finish_publish(&mut self) {
+        if let Some(publishing) = self.stopped.take() {
+            self.handle(&publishing, publishing.draft_note_ids.len());
+            self.remove_published(&publishing);
+        }
+    }
+
+    fn handle(&mut self, publishing: &Publishing, upto: usize) {
+        let places = publishing.draft_note_ids.iter().enumerate();
+        for (place, draft_note_id) in places.take(upto).skip(publishing.handled) {
+            if !publishing.publish.fails.contains(&place) {
+                self.post_note(*draft_note_id);
+            }
+        }
+    }
+
+    fn remove_published(&mut self, publishing: &Publishing) {
+        let Publishing {
+            publish,
+            draft_note_ids,
+            ..
+        } = publishing;
+        self.draft_notes.retain(|draft_note| {
+            match draft_note_ids.iter().position(|id| draft_note["id"] == *id) {
+                Some(place) => publish.keeps_failed && publish.fails.contains(&place),
+                None => true,
+            }
+        });
+    }
+
+    fn post_note(&mut self, draft_note_id: u64) {
+        let Some(draft_note) = self
+            .draft_notes
+            .iter()
+            .find(|draft_note| draft_note["id"] == draft_note_id)
+        else {
+            return;
+        };
+        // GitLab runs and removes quick actions, and "/label" is the one known here
+        let text = draft_note["note"]
+            .as_str()
+            .unwrap_or_default()
+            .replace("\r\n", "\n");
+        let lines: Vec<&str> = text
+            .split('\n')
+            .filter(|line| !line.starts_with("/label "))
+            .collect();
+        let body = lines.join("\n");
+        let body = body.trim_end();
+        if body.is_empty() {
+            return;
+        }
+
+        let thread_id = draft_note["discussion_id"].as_str();
+        let below = thread_id.map_or_else(String::new, |thread_id| format!("/{thread_id}/notes"));
+        let position = &draft_note["position"];
+        let position = if position["new_path"].is_null() {
+            &Value::Null
+        } else {
+            position
+        };
+        let request = Request {
+            method: "POST".into(),
+            path: String::new(),
+            authorization: None,
+            body: json!({ "body": body, "position": position })
+                .to_string()
+                .into_bytes(),
+        };
+        write(
+            &request,
+            &below,
+            "",
+            &mut self.discussions,
+            &self.next_note_id,
+        );
+
+        // GitLab resolves or reopens the thread with every reply it publishes
+        let resolve = draft_note["resolve_discussion"] == true;
+        if let Some(thread) = self
+            .discussions
+            .iter_mut()
+            .find(|thread| thread_id.is_some_and(|thread_id| thread["id"] == thread_id))
+        {
+            let notes = thread["notes"].as_array_mut().into_iter().flatten();
+            for note in notes.filter(|note| note["resolvable"] == true) {
+                note["resolved"] = resolve.into();
+            }
+        }
+    }
+}
+
 // GitLab calls a position outdated when its file changed, and moves the other lines
 fn move_positions(threads: &mut [Value], head: &str, next_head: &str) {
     for thread in threads {
         for note in thread["notes"].as_array_mut().into_iter().flatten() {
-            let position = &mut note["position"];
-            if position["head_sha"] != head
-                || position["new_path"] != "src/token.rs"
-                || position["position_type"] != "text"
-            {
-                continue;
-            }
-            position["head_sha"] = next_head.into();
-            for pointer in [
-                "/new_line",
-                "/line_range/start/new_line",
-                "/line_range/end/new_line",
-            ] {
-                if let Some(line) = position.pointer_mut(pointer)
-                    && let Some(number) = line.as_u64()
-                {
-                    *line = (number + 1).into();
-                }
-            }
+            move_position(&mut note["position"], head, next_head);
+        }
+    }
+}
+
+fn move_position(position: &mut Value, head: &str, next_head: &str) {
+    if position["head_sha"] != head
+        || position["new_path"] != "src/token.rs"
+        || position["position_type"] != "text"
+    {
+        return;
+    }
+    position["head_sha"] = next_head.into();
+    for pointer in [
+        "/new_line",
+        "/line_range/start/new_line",
+        "/line_range/end/new_line",
+    ] {
+        if let Some(line) = position.pointer_mut(pointer)
+            && let Some(number) = line.as_u64()
+        {
+            *line = (number + 1).into();
         }
     }
 }

@@ -1,0 +1,470 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::draft::{Anchor, Draft, DraftId, Stored, move_drafts, set_drafts};
+use crate::forge::{DiffRefs, ForgeCall, ForgeReply, account_project, host_of, no_account};
+use crate::post::{
+    ForgeWrite, Outcome, comparable, highest, name_of, old_path, on_its_way, outgoing, route, start,
+};
+use crate::refresh::refresh;
+use crate::review::{
+    JobId, Load, Review, ReviewId, Target, ready_repo, repo_path, review_mut, take_id,
+};
+use crate::staging::SavedMessage;
+use crate::thread::load_threads;
+use crate::{Effect, NoticeSource, State, show_notice};
+
+// the Submit popover of the open review
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Submission {
+    // None: not asked yet
+    pub load: Option<Load>,
+    pub browser: Arc<[BrowserDraft]>,
+    // what GitLab takes from you; empty: not known yet
+    pub verdicts: Arc<[Verdict]>,
+    pub problem: Option<Arc<str>>,
+    // the submit that started last: the form empties its summary for it, and closes when it ends
+    pub job_id: Option<JobId>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Verdict {
+    #[default]
+    Comment,
+    Approve,
+    RequestChanges,
+}
+
+impl Submission {
+    pub fn verdict(&self, selected: Verdict) -> Verdict {
+        if self.verdicts.contains(&selected) {
+            selected
+        } else {
+            Verdict::Comment
+        }
+    }
+}
+
+// a draft note rever didn't make
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserDraft {
+    pub draft_note_id: u64,
+    pub anchor: Anchor,
+    pub body: Arc<str>,
+    pub at: Option<DiffRefs>,
+}
+
+// what the popover showed
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubmitInput {
+    pub draft_ids: Vec<DraftId>,
+    pub browser: Vec<u64>,
+    pub summary: Arc<str>,
+    pub verdict: Verdict,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewDraft {
+    pub draft: Draft,
+    pub old_path: Option<Arc<str>>,
+    pub resolved: bool,
+}
+
+impl State {
+    pub fn submitting(&self, review: &Review) -> bool {
+        self.posts_of(review)
+            .any(|(_, post)| matches!(post.write, ForgeWrite::Submit { .. }))
+    }
+}
+
+pub(crate) fn check(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
+    let Some(review) = state.reviews.get(&review_id) else {
+        return Vec::new();
+    };
+    // a draft note that is just going up would show as one from the browser
+    if state.submitting(review) {
+        return Vec::new();
+    }
+    state.submission.problem = None;
+    ask(state, review_id)
+}
+
+pub(crate) fn checked(state: &mut State, result: Result<ForgeReply, String>) -> Vec<Effect> {
+    match result {
+        Ok(ForgeReply::DraftNotes {
+            browser,
+            lost,
+            verdicts,
+        }) => {
+            state.submission.browser = browser;
+            state.submission.verdicts = verdicts;
+            state.submission.load = Some(Load::Ready);
+            let Some(&review_id) = state.reviews.keys().next() else {
+                return Vec::new();
+            };
+            if lost.is_empty() {
+                return Vec::new();
+            }
+            let (mut effects, text) = take_lost(state, review_id, lost.len(), &lost);
+            show_problem(state, text);
+            effects.extend(move_drafts(state));
+            effects
+        }
+        Ok(
+            ForgeReply::Opened(..)
+            | ForgeReply::Mrs(_)
+            | ForgeReply::Threads(_)
+            | ForgeReply::Refreshed(..),
+        ) => Vec::new(),
+        Err(text) => {
+            state.submission.load = Some(Load::Failed(text.into()));
+            Vec::new()
+        }
+    }
+}
+
+pub(crate) fn submit(state: &mut State, review_id: ReviewId, input: SubmitInput) -> Vec<Effect> {
+    let Some(review) = state.reviews.get(&review_id) else {
+        return Vec::new();
+    };
+    let ready = review.target == review.history
+        && state.submission.load == Some(Load::Ready)
+        && review.threads.load == Load::Ready
+        && !state.submitting(review);
+    if !ready {
+        return Vec::new();
+    }
+    let named: Vec<Draft> = review
+        .drafts
+        .iter()
+        .filter(|draft| input.draft_ids.contains(&draft.draft_id))
+        .filter(|draft| !matches!(draft.anchor, Anchor::Edit { .. }))
+        .filter(|draft| !on_its_way(state, review, &draft.anchor, &draft.body))
+        .cloned()
+        .collect();
+    let browser: Arc<[BrowserDraft]> = state
+        .submission
+        .browser
+        .iter()
+        .filter(|draft| input.browser.contains(&draft.draft_note_id))
+        .cloned()
+        .collect();
+    let summary = input.summary.trim();
+    let verdict = state.submission.verdict(input.verdict);
+    if verdict == Verdict::Comment && named.is_empty() && browser.is_empty() && summary.is_empty() {
+        return Vec::new();
+    }
+    let Some(route) = route(state, review_id) else {
+        return Vec::new();
+    };
+
+    let summary = (!summary.is_empty()).then(|| Draft {
+        draft_id: DraftId(take_id(state)),
+        anchor: Anchor::General,
+        quote: "".into(),
+        body: summary.into(),
+        sent: None,
+        at: None,
+        outdated: false,
+    });
+    let Some(review) = state.reviews.get(&review_id) else {
+        return Vec::new();
+    };
+    let said: Vec<(&Draft, bool)> = review
+        .drafts
+        .iter()
+        .map(|draft| {
+            let goes = named.iter().any(|other| other.draft_id == draft.draft_id);
+            (draft, goes)
+        })
+        .chain(summary.iter().map(|summary| (summary, true)))
+        .collect();
+    if let Some(text) = pair(&said, &state.submission.browser, &input.browser) {
+        show_problem(state, text);
+        return Vec::new();
+    }
+
+    let newest = review.threads.found.as_ref().map_or(0, highest);
+    // the summary is sent first
+    let marked: Vec<Draft> = summary
+        .iter()
+        .chain(&named)
+        .map(|draft| Draft {
+            sent: Some(newest),
+            ..draft.clone()
+        })
+        .collect();
+    let saved: Arc<[Draft]> = review
+        .drafts
+        .iter()
+        .chain(&summary)
+        .map(|draft| {
+            let sent = marked.iter().find(|sent| sent.draft_id == draft.draft_id);
+            sent.unwrap_or(draft).clone()
+        })
+        .collect();
+    let drafts: Arc<[ReviewDraft]> = marked
+        .into_iter()
+        .map(|draft| review_draft(review, draft))
+        .collect();
+
+    if let Some(review) = review_mut(state, review_id) {
+        review.drafts = saved;
+        // the post saves this with the drafts, so the summary is in the file once
+        review.message = SavedMessage::default();
+    }
+    let effects = start(
+        state,
+        review_id,
+        route,
+        ForgeWrite::Submit {
+            drafts,
+            browser,
+            verdict,
+        },
+    );
+    if let Some(Effect::Post(job_id, ..)) = effects.first() {
+        state.submission.problem = None;
+        state.submission.job_id = Some(*job_id);
+    }
+    effects
+}
+
+// an outdated draft's note can be anywhere, so equal texts can't be told apart: send neither
+pub(crate) fn pair(
+    drafts: &[(&Draft, bool)],
+    browser: &[BrowserDraft],
+    goes: &[u64],
+) -> Option<String> {
+    let own = || {
+        drafts
+            .iter()
+            .filter(|(draft, _)| !matches!(draft.anchor, Anchor::Edit { .. }))
+    };
+    let said: Vec<(String, bool)> = own()
+        .map(|&(draft, goes)| (comparable(&outgoing(draft)), goes))
+        .chain(
+            browser
+                .iter()
+                .map(|draft| (comparable(&draft.body), goes.contains(&draft.draft_note_id))),
+        )
+        .collect();
+
+    let (_, &(outdated, _)) = own().enumerate().find(|&(index, &(draft, draft_goes))| {
+        draft.outdated
+            && said.iter().enumerate().any(|(other, (text, other_goes))| {
+                other != index && *text == said[index].0 && (draft_goes || *other_goes)
+            })
+    })?;
+    Some(format!(
+        "Two drafts say the same, and the one on {} is outdated: change or delete one of them",
+        name_of(outdated)
+    ))
+}
+
+// every end but `Done`; `posted` calls it after it has taken the list
+pub(crate) fn not_submitted(
+    state: &mut State,
+    review_id: ReviewId,
+    outcome: Outcome,
+) -> Vec<Effect> {
+    let Some(review) = state.reviews.get(&review_id) else {
+        return Vec::new();
+    };
+    let history = review.history.clone();
+    if review.stored != Stored::Loaded {
+        let Some(repo) = repo_path(state, review.project_id) else {
+            return Vec::new();
+        };
+        return unseen(state, &repo, &history, outcome);
+    }
+
+    let text = reason(&history, &outcome);
+    let mut effects = match outcome {
+        Outcome::Done(_) => return Vec::new(),
+        // after a 429 more requests only fail too, and the next press reads everything anyway
+        Outcome::Refused(_) | Outcome::Partly(_) => Vec::new(),
+        Outcome::Unknown(_) | Outcome::Changed => ask(state, review_id),
+        Outcome::Missing(missing, lost) => {
+            let (mut effects, _) = take_lost(state, review_id, missing, &lost);
+            effects.extend(ask(state, review_id));
+            effects
+        }
+        // the refresh brings the threads, and clears the notices: the text comes after it
+        Outcome::Moved => {
+            let mut effects = refresh(state, review_id);
+            effects.extend(ask_drafts(state, review_id));
+            effects
+        }
+    };
+    show_problem(state, text);
+    effects.extend(move_drafts(state));
+    effects
+}
+
+// the review was left or isn't read yet: the reason is all there is to show
+pub(crate) fn unseen(
+    state: &mut State,
+    repo: &Arc<Path>,
+    history: &Target,
+    outcome: Outcome,
+) -> Vec<Effect> {
+    let Target::Mr { number, .. } = history else {
+        return Vec::new();
+    };
+    let text = reason(history, &outcome);
+    // the text of `Moved` starts with the number already
+    let text = if matches!(outcome, Outcome::Moved) {
+        text
+    } else {
+        format!("!{number}: {text}")
+    };
+    show_notice(state, NoticeSource::Action, text);
+    if let Outcome::Missing(_, lost) = outcome {
+        keep_lost(state, repo, history, &lost)
+    } else {
+        Vec::new()
+    }
+}
+
+// GitLab deleted them without posting them, so rever now has the only copy
+pub(crate) fn take_lost(
+    state: &mut State,
+    review_id: ReviewId,
+    missing: usize,
+    lost: &[BrowserDraft],
+) -> (Vec<Effect>, String) {
+    let lost = drafts_of(state, lost);
+    let effects = match state.reviews.get(&review_id) {
+        Some(review) if !lost.is_empty() => {
+            let drafts = review.drafts.iter().cloned().chain(lost).collect();
+            set_drafts(state, review_id, drafts)
+        }
+        _ => Vec::new(),
+    };
+    (effects, missing_text(missing))
+}
+
+pub(crate) fn keep_lost(
+    state: &mut State,
+    repo: &Arc<Path>,
+    history: &Target,
+    lost: &[BrowserDraft],
+) -> Vec<Effect> {
+    drafts_of(state, lost)
+        .into_iter()
+        .map(|draft| Effect::KeepDraft(repo.clone(), history.clone(), draft))
+        .collect()
+}
+
+pub(crate) fn missing_text(missing: usize) -> String {
+    match missing {
+        1 => "GitLab didn't take 1 comment: it is still in your list".into(),
+        _ => format!("GitLab didn't take {missing} comments: they are still in your list"),
+    }
+}
+
+fn drafts_of(state: &mut State, browser: &[BrowserDraft]) -> Vec<Draft> {
+    browser
+        .iter()
+        .map(|draft| Draft {
+            draft_id: DraftId(take_id(state)),
+            anchor: draft.anchor.clone(),
+            quote: "".into(),
+            body: draft.body.clone(),
+            sent: None,
+            at: draft.at.clone(),
+            outdated: false,
+        })
+        .collect()
+}
+
+pub(crate) fn ask(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
+    let mut effects = ask_drafts(state, review_id);
+    // so that marks start from a fresh list
+    effects.extend(load_threads(state, review_id));
+    effects
+}
+
+fn ask_drafts(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
+    let Some(review) = state.reviews.get(&review_id) else {
+        return Vec::new();
+    };
+    let Target::Mr { project, number } = &review.history else {
+        return Vec::new();
+    };
+    let Some(repo) = ready_repo(state, review.project_id) else {
+        return Vec::new();
+    };
+    let from = account_project(repo, &state.settings.accounts, project)
+        .ok_or_else(|| no_account(host_of(project), false));
+    let repo = repo.path.clone();
+    let history = review.history.clone();
+    let number = *number;
+    let drafts = review.drafts.clone();
+
+    let mut effects = Vec::new();
+    if let Some(Load::Loading { job_id }) = state.submission.load {
+        effects.push(Effect::Cancel(job_id));
+    }
+    match from {
+        Ok(from) => {
+            let job_id = JobId(take_id(state));
+            state.submission.load = Some(Load::Loading { job_id });
+            let call = ForgeCall::DraftNotes {
+                repo,
+                history,
+                from,
+                number,
+                drafts,
+            };
+            effects.push(Effect::Forge(job_id, call));
+        }
+        Err(text) => state.submission.load = Some(Load::Failed(text.into())),
+    }
+    effects
+}
+
+fn review_draft(review: &Review, draft: Draft) -> ReviewDraft {
+    let old_path = old_path(review, &draft.anchor);
+    // publishing a reply without it reopens the thread
+    let resolved = match &draft.anchor {
+        Anchor::Reply { thread_id } => review
+            .threads
+            .found
+            .iter()
+            .flat_map(|found| found.threads.iter())
+            .any(|thread| thread.thread_id == *thread_id && thread.resolved == Some(true)),
+        Anchor::Line { .. } | Anchor::File { .. } | Anchor::Edit { .. } | Anchor::General => false,
+    };
+    ReviewDraft {
+        draft,
+        old_path,
+        resolved,
+    }
+}
+
+fn reason(history: &Target, outcome: &Outcome) -> String {
+    let Target::Mr { project, number } = history else {
+        return String::new();
+    };
+    match outcome {
+        Outcome::Done(_) => String::new(),
+        Outcome::Refused(text) | Outcome::Unknown(text) | Outcome::Partly(text) => text.clone(),
+        Outcome::Missing(missing, _) => missing_text(*missing),
+        Outcome::Changed => format!(
+            "Your drafts on {} have changed and nothing was posted: check the list, then submit again",
+            host_of(project)
+        ),
+        Outcome::Moved => format!(
+            "!{number} has new commits and nothing was posted: check your comments, then submit again"
+        ),
+    }
+}
+
+fn show_problem(state: &mut State, text: String) {
+    state.submission.problem = Some(text.as_str().into());
+    show_notice(state, NoticeSource::Action, text);
+}

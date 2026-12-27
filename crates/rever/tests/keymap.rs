@@ -49,11 +49,12 @@ fn start(cx: &mut TestAppContext) {
 // Superseded 2026-12-24 (E25b): THEN each of the 33 default rows has a key binding
 // Superseded 2026-12-24 (E15, step 2): THEN each of the 34 default rows has a key binding
 // Superseded 2026-12-25 (E16, step 2): THEN each of the 35 default rows has a key binding
+// Superseded 2026-12-27 (E17, step 1): THEN each of the 36 default rows has a key binding
 #[gpui_kit::test]
 fn defaults_bind_cleanly(cx: &mut TestAppContext) {
     start(cx);
 
-    let defaults: [&dyn Action; 35] = [
+    let defaults: [&dyn Action; 36] = [
         &ToggleSidebar,
         &ToggleAssistant,
         &ToggleTerminal,
@@ -89,10 +90,12 @@ fn defaults_bind_cleanly(cx: &mut TestAppContext) {
         &WriteCommit,
         &Commit,
         &RefreshReview,
+        &AddComment,
     ];
 
     cx.update(|cx| {
         assert!(defaults.iter().all(|action| bound(*action, cx) > 0));
+        assert_eq!(bound(&AddComment, cx), 2);
     });
 }
 

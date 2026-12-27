@@ -71,7 +71,7 @@ Status: design approved for planning. Reviewed by Gemini 4 Neon twice on 2026-12
    - Drafts look different from posted comments, survive a crash and work offline.
    - Only Cancel and `Esc` throw away what you typed, and the status bar offers it back. Every other way out of the composer (another line, another target, closing the window) keeps the text as a draft.
    - The Submit button shows how many drafts are pending. The Submit popover lists every draft with its location; clicking one jumps to it. Outdated drafts are flagged there; Submit never posts them silently.
-   - Submit shows "Submitting…" and keeps the summary and verdict if you close the popover or the submit fails. While the forge is offline, Submit is disabled and the drafts wait.
+   - Submit shows "Submitting…" and keeps the summary and verdict if you close the popover. If the submit fails, the verdict stays and the summary becomes a draft in the list, where a second try can't post it twice. While the forge is offline, Submit is disabled and the drafts wait.
    - Non-MR targets have only drafts, which go to Export review.
 9. **Viewed marks**
    - Kept per file and cleared when that file's blob changes.
@@ -157,7 +157,7 @@ The app looks and behaves like a native desktop app, Zed-style. Design rules are
 
 | Region | Contents |
 |---|---|
-| Title bar | The app menu (Open folder…, Command palette, Settings, Keyboard shortcuts, Quit; in the menu bar on macOS), project picker (the button shows the folder's name, its tooltip the path; rows show the name, then the folder it is in; ssh remotes and local repos, the latest opened first, then Open folder… and Add ssh remote…), target picker ("Uncommitted changes", then the repository's MRs when its remote is on a forge with an account, then its branches, under "Local" when there are MRs; loading, an error and "Only the latest 100 are listed" stand in one line under the list), Submit review (Export review for non-MR targets), window controls (round buttons on Linux) |
+| Title bar | The app menu (Open folder…, Command palette, Settings, Keyboard shortcuts, Quit; in the menu bar on macOS), project picker (the button shows the folder's name, its tooltip the path; rows show the name, then the folder it is in; ssh remotes and local repos, the latest opened first, then Open folder… and Add ssh remote…), target picker ("Uncommitted changes", then the repository's MRs when its remote is on a forge with an account, then its branches, under "Local" when there are MRs; loading, an error and "Only the latest 100 are listed" stand in one line under the list), Submit review with the number of your drafts (Export review for targets that aren't merge requests), window controls (round buttons on Linux) |
 | Sidebar | Three views: **Explorer** (the whole repository; changed files are colored, and an unchanged file opens read-only in a plain file view), **Changes** (the changed files as a tree, with the MR Overview at the top; in uncommitted changes with something staged, the groups Staged and Unstaged, and under the list the commit box with the message, Commit and Push), **History** (pushes, then commits; checking two pushes compares them, checking commits sets the range, and commits new since your last review carry a dot) |
 | Diff header | +/− totals and the Unified / Split switch |
 | Diff view | The files, or an MR's Overview in their place. File headers are sticky and collapsible, with a viewed toggle. Hovering a line inside a hunk shows a + in the gutter that opens the composer for that line, or for the selection if the line is in it. Threads, drafts and the composer are inline blocks under their lines |
@@ -173,7 +173,7 @@ The app looks and behaves like a native desktop app, Zed-style. Design rules are
 - **Right-click a commit:** Select new since last review, Select all. **Right-click a push:** Show or hide rebase-only changes.
 - **Composer:** Add to review (primary) and Comment now, for MRs; Comment for other targets.
 - **Assistant answer:** Draft comment, on hover.
-- **Submit review** opens a popover anchored to the button: verdict, summary, the list of pending drafts, Submit.
+- **Submit review** opens a popover anchored to the button: verdict (only if there is a choice), summary, your drafts made in the browser, your drafts in rever, the reason of a failure, Submit. `Export review` isn't offered on a merge request.
 - **Export review** opens the same kind of popover with the markdown, plus Copy and Save as. Drafts whose file isn't in the diff are listed under the markdown, each with Delete; while only the staged or only the unstaged changes are shown, that list stays empty, and the markdown still has every draft.
 
 ### Empty states
@@ -354,9 +354,9 @@ flowchart LR
 
 - The shown diff stays until the user asks for the new version with a click on `New push: refresh to see it` or with `Ctrl+Shift+R`, as on GitHub and GitLab. The refresh keeps the file and line at the top, the cursor and an open comment box, and checks all commits again.
 - Every draft on a line or a file remembers the version it was written for. A refresh moves it: new and unchanged lines through `git diff <old head> <new head>`, removed lines through `git diff <old base> <new base>`.
-- A draft whose line, or any line of its range, changed is **outdated**. It stands at its file's header with its text and its old place, or at the end of the Overview when the diff has no such file any more. It can still be edited, deleted, exported and posted: it goes to the version it was written for, and the forge lists it as an outdated thread. The status bar then says `Outdated comments go to the Overview`.
+- A draft whose line, or any line of its range, changed is **outdated**. It stands at its file's header with its text and its old place, or at the end of the Overview when the diff has no such file any more. It can still be edited, deleted and posted, and outside a merge request exported: it goes to the version it was written for, and the forge lists it as an outdated thread. While another draft has the same text neither is sent, because rever couldn't tell afterwards which of them arrived. The status bar then says `Outdated comments go to the Overview`.
 - A draft without a version (written while some commits were unchecked) never moves.
-- Submit always uses the current head.
+- Submit loads the newest version first: after a push nothing is sent until you have seen it. Then every comment goes to the current head, and an outdated one to its own version.
 
 ### Comparing two pushes
 
@@ -384,7 +384,7 @@ flowchart LR
 | Multi-line comments | yes | yes (`line_range`) | no | no |
 | Resolve threads | GraphQL `resolveReviewThread` | REST (discussion `resolved`) | version-gated | version-gated (≥ 1.26) |
 | Verdict: approve | review event | `POST /approve` | review event | review event |
-| Verdict: request changes | review event | GraphQL where the instance supports it, otherwise hidden | review event | review event |
+| Verdict: request changes | review event | `reviewer_state` of `bulk_publish` from GitLab 19.2, otherwise hidden | review event | review event |
 | Edit / delete own comments | yes | yes | version-gated | version-gated |
 | Comment now (outside a review) | `POST /pulls/{n}/comments` | `POST /merge_requests/:iid/discussions` with a `position` | a one-comment review with event `COMMENT` | same as Forgejo |
 | Reply now | `POST /pulls/{n}/comments/{root id}/replies`, with the thread's first comment | `POST /discussions/:id/notes` | a one-comment review on the thread's line; outdated threads take no replies | same as Forgejo |
@@ -400,7 +400,7 @@ Rever's drafts are local until Submit, so "Comment now" never collides with a re
 | Forge | How the review is submitted |
 |---|---|
 | GitHub | GraphQL, because REST can't carry replies or file-level comments: `addPullRequestReview`, then `addPullRequestReviewThread` (line or file) and `addPullRequestReviewThreadReply` for each draft, then `submitPullRequestReview` with the verdict and summary. Until that last call the review is pending and only you can see it; rever stores its id, and a failed submit resumes it. Each user can have only one pending review: if one exists (for example, started in the browser), rever shows its comments and offers to include them or discard it |
-| GitLab | The summary becomes a general draft note, then each draft becomes a draft note, storing each `remote_id`, then `bulk_publish`. `bulk_publish` publishes **all** of your drafts on the MR, so the submit popover first lists any drafts made elsewhere. A failed submit resumes from the stored ids. The verdict is a separate call afterwards |
+| GitLab | The summary becomes a general draft note, then each draft becomes a draft note, then one `bulk_publish`; an approval is a separate call afterwards. Your drafts made in the browser are listed first and go along. The ids of the draft notes, the upload on its way and a mark for the running publish are in a file next to the review's, so a failed submit resumes and a lost answer posts nothing twice: while the last publish may still be running, rever sends nothing for up to 150 s. Before GitLab 19.7 `bulk_publish` can't be told which drafts to publish: rever stops if one is there that the popover didn't show. What stays open there, as on GitLab's own page: a draft you save in the browser in the moment of the submit can be published unseen, or deleted without being published |
 | Forgejo / Gitea | One `POST /pulls/{n}/reviews` call with its comments, `commit_id` and the event |
 
 ### Refreshing
@@ -414,13 +414,13 @@ Rever's drafts are local until Submit, so "Comment now" never collides with a re
 - Every list call follows pagination, except the list of MRs in the target picker: the latest 100 of each group.
 - A 429 or a secondary rate limit backs off according to `Retry-After`. The status bar shows the wait, and drafts stay safe.
 - GraphQL answers HTTP 200 with an `errors` list for rate limits and missing scopes; rever reads that list like an error status.
-- Permissions and the MR's state shape the UI: you can't approve your own MR, and a merged or closed MR offers only Comment.
+- Permissions and the MR's state shape the UI: Approve is offered only if the forge lets you, and a merged or closed MR offers only Comment.
 
 ### Auth and TLS
 
 - Tokens live in the OS keyring: Secret Service on Linux, Keychain on macOS, Credential Manager on Windows.
 - When the keyring can't store a token (there is none, it is locked, or it fails), rever says so and offers a file that only your user can read: `tokens.json` in the state directory, mode `0600`. `REVER_TOKEN_<HOST>`, `gh` and `glab` as token sources come with GitHub (E29).
-- GitLab: a personal access token with the scope `api`, or a fine-grained one with at least Metadata: Read; opening a merge request also needs Merge Request: Read and Code: Download, and listing them and telling your own comments apart User: Read; answering also needs Merge Request: Create and Update, and deleting your comments Merge Request: Delete.
+- GitLab: a personal access token with the scope `api`, or a fine-grained one with at least Metadata: Read; opening a merge request also needs Merge Request: Read and Code: Download, and listing them and telling your own comments apart User: Read; answering also needs Merge Request: Create and Update, and deleting your comments Merge Request: Delete. Submitting a review needs User: Read and Merge Request: Read and Update, and an approval Merge Request: Approve.
 - One account per URL; connecting it again replaces token and CA. `http://` only to this computer and never through a proxy; redirects aren't followed.
 - Tokens never go in `settings.toml`.
 - A token that lacks a scope fails with an error naming the scopes rever needs.
@@ -535,7 +535,7 @@ Memory: ≤ 150 MB idle on a typical MR (a guess until measured), ≤ 1 GB on th
 | Token lacks a scope | The error names the scopes rever needs and links to Accounts |
 | Rate limited (429, or GraphQL `RATE_LIMITED`) | Backoff using `Retry-After`, with the wait shown in the status bar |
 | Offline | Cached reviews open read-only and drafting works. Submit is disabled until the forge answers again |
-| Submit fails partway | GitHub's comments sit in a pending review only you can see, and the retry resumes it. GitLab resumes from the stored remote draft ids. Forgejo submits in one call. Nothing is half-posted for others |
+| Submit fails partway | GitHub's comments sit in a pending review only you can see, and the retry resumes it. GitLab resumes from the uploaded draft notes, and waits while the last submit may still be arriving. Forgejo submits in one call. Nothing is half-posted for others |
 | GitHub: a pending review already exists | Rever shows its comments and lets you include them or discard it |
 | The MR is merged or closed | The Overview header says so; only Comment is offered |
 | GitLab: no `diff_refs` yet, or the fork's branch is gone | The review shows "Couldn't load" with the forge's reason and Retry |

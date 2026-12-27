@@ -16,6 +16,17 @@ pub(crate) async fn load(
     number: u64,
     refs: &DiffRefs,
 ) -> Result<ThreadList, String> {
+    let (list, _) = load_with_verdict(http, project, number, refs).await?;
+    Ok(list)
+}
+
+// and whether you asked for changes and haven't approved since
+pub(crate) async fn load_with_verdict(
+    http: &Http,
+    project: &str,
+    number: u64,
+    refs: &DiffRefs,
+) -> Result<(ThreadList, bool), String> {
     let path = discussions_path(project, number);
     let (user, discussions) =
         tokio::try_join!(http.get("/user"), http.get_all(&path)).map_err(text)?;
@@ -30,15 +41,32 @@ pub(crate) async fn load(
 
     let project_url = format!("{}/{project}", account_url(http.url()));
     let refs = refs.clone();
-    spawn_blocking(move || read_threads(&discussions, &refs, &project_url))
+    let read = move || {
+        let threads = read_threads(&discussions, &refs, &project_url)?;
+        Some((threads, asked_for_changes(&discussions, me)))
+    };
+    let (threads, asked) = spawn_blocking(read)
         .await
         .ok()
         .flatten()
-        .map(|threads| ThreadList {
-            me,
-            threads: threads.into(),
+        .ok_or_else(|| text(not_gitlab(&server)))?;
+    let threads = threads.into();
+    Ok((ThreadList { me, threads }, asked))
+}
+
+// your last verdict in GitLab's own notes; the reviewer state loses it with your first draft note
+fn asked_for_changes(discussions: &Value, me: Option<u64>) -> bool {
+    discussions
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|discussion| discussion["notes"].get(0))
+        .filter(|note| note["system"] == true && note["author"]["id"].as_u64() == me)
+        .fold(false, |asked, note| match note["body"].as_str() {
+            Some("requested changes") => true,
+            Some("approved this merge request") => false,
+            _ => asked,
         })
-        .ok_or_else(|| text(not_gitlab(&server)))
 }
 
 pub(crate) fn discussions_path(project: &str, number: u64) -> String {
@@ -127,7 +155,7 @@ fn spot(position: &Value, refs: &DiffRefs) -> Spot {
     }
 }
 
-fn anchor(position: &Value, path: Arc<str>) -> Anchor {
+pub(crate) fn anchor(position: &Value, path: Arc<str>) -> Anchor {
     let end = line_ref(position, LineSide::New).or_else(|| line_ref(position, LineSide::Old));
     let Some(end) = end else {
         return Anchor::File { path };

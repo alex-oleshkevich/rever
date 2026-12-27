@@ -22,6 +22,8 @@ use tracing::{info, warn};
 use crate::{mr::lacks, tokens::Tokens};
 
 const REQUEST_SECS: u64 = 20;
+// GitLab works on a request for up to 60 s, and what it stores later would be posted again
+const POST_SECS: u64 = 65;
 // a page of 100 merge requests with their descriptions
 const BODY_LIMIT: usize = 16 * 1024 * 1024;
 const PAGE_SIZE: u32 = 100;
@@ -195,7 +197,7 @@ async fn check(url: &Url, token: Secret, ca: Option<PathBuf>) -> Result<[u16; 3]
         .ok_or_else(|| not_gitlab(&server))
 }
 
-fn parse_version(text: &str) -> Option<[u16; 3]> {
+pub(crate) fn parse_version(text: &str) -> Option<[u16; 3]> {
     let mut parts = text.split(['.', '-']).map(|part| part.parse().ok());
     Some([parts.next()??, parts.next()??, parts.next()??])
 }
@@ -222,6 +224,10 @@ pub(crate) enum Sent {
     Done(Option<u64>),
     Refused(String),
     Unknown(String),
+    // status 500: the server itself has given up
+    Failed(String),
+    // 400, 422 and the like: what GitLab has against this one text
+    Invalid(String),
 }
 
 pub(crate) struct Http {
@@ -257,8 +263,8 @@ impl Http {
 
         // with a CA a failed build is its fault, else the system's certificates are
         let client = builder.build().map_err(|error| match ca {
-            Some(path) => bad_ca(path, &cause(error).1),
-            None => untrusted(url, &cause(error).1),
+            Some(path) => bad_ca(path, &cause(error, REQUEST_SECS).1),
+            None => untrusted(url, &cause(error, REQUEST_SECS).1),
         })?;
         Ok(Http {
             client,
@@ -310,7 +316,7 @@ impl Http {
             .header(AUTHORIZATION, authorization)
             .send()
             .await
-            .map_err(|error| self.lost(error))?;
+            .map_err(|error| self.lost(error, REQUEST_SECS))?;
         let status = response.status();
         let elapsed_ms = started.elapsed().as_millis() as u64;
         info!(
@@ -373,9 +379,15 @@ impl Http {
             Err(error) => return Sent::Refused(error.text().to_owned()),
         };
         let url = format!("{}/api/v4{path}", account_url(&self.url));
+        let wait = if method == Method::POST {
+            POST_SECS
+        } else {
+            REQUEST_SECS
+        };
         let mut request = self
             .client
             .request(method.clone(), url)
+            .timeout(Duration::from_secs(wait))
             .header(AUTHORIZATION, authorization);
         if let Some(body) = body {
             request = request
@@ -410,10 +422,20 @@ impl Http {
                         Sent::Done(note_id.filter(|_| method == Method::POST))
                     }
                     status if status.is_server_error() => {
-                        Sent::Unknown(format!("{server} answered with error {}", status.as_u16()))
+                        let text = format!("{server} answered with error {}", status.as_u16());
+                        // a proxy's 502 can stand for a request GitLab is still working on
+                        if status == StatusCode::INTERNAL_SERVER_ERROR {
+                            Sent::Failed(text)
+                        } else {
+                            Sent::Unknown(text)
+                        }
                     }
                     status if status.is_success() => {
                         Sent::Unknown(not_gitlab(&server).text().to_owned())
+                    }
+                    // GitLab answers 401, not 403, to who may not approve
+                    StatusCode::UNAUTHORIZED if path.ends_with("/approve") => {
+                        Sent::Refused(format!("{server} doesn't let your account approve this"))
                     }
                     StatusCode::UNAUTHORIZED => Sent::Refused(rejected(&server).text().to_owned()),
                     StatusCode::FORBIDDEN => {
@@ -433,7 +455,7 @@ impl Http {
                         let message = answer["message"]
                             .as_str()
                             .or_else(|| answer["error"].as_str());
-                        Sent::Refused(match message {
+                        Sent::Invalid(match message {
                             Some(message) => {
                                 let message = display_lines(message).replace('\n', " ");
                                 format!("{server} refused this: {}", cut(&message))
@@ -443,8 +465,10 @@ impl Http {
                     }
                 }
             }
-            Err(error) if error.is_connect() => Sent::Refused(self.lost(error).text().to_owned()),
-            Err(error) => Sent::Unknown(self.lost(error).text().to_owned()),
+            Err(error) if error.is_connect() => {
+                Sent::Refused(self.lost(error, wait).text().to_owned())
+            }
+            Err(error) => Sent::Unknown(self.lost(error, wait).text().to_owned()),
         }
     }
 
@@ -458,7 +482,11 @@ impl Http {
     // Null: not JSON, or over the limit
     async fn json(&self, mut response: Response) -> Result<(Value, usize), AccountError> {
         let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|error| self.lost(error))? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| self.lost(error, REQUEST_SECS))?
+        {
             if body.len() + chunk.len() > BODY_LIMIT {
                 return Ok((Value::Null, 0));
             }
@@ -489,8 +517,8 @@ impl Http {
         }
     }
 
-    fn lost(&self, error: reqwest::Error) -> AccountError {
-        match cause(error) {
+    fn lost(&self, error: reqwest::Error, seconds: u64) -> AccountError {
+        match cause(error, seconds) {
             (true, cause) => untrusted(&self.url, &cause),
             (false, cause) => failed(format!("Couldn't reach {}: {cause}", host(&self.url))),
         }
@@ -509,8 +537,8 @@ fn rate_limited(server: &str, response: &Response) -> AccountError {
 
 fn certificates(path: &Path) -> Result<Vec<Certificate>, AccountError> {
     let pem = fs::read(path).map_err(|error| bad_ca(path, &error.to_string()))?;
-    let certificates =
-        Certificate::from_pem_bundle(&pem).map_err(|error| bad_ca(path, &cause(error).1))?;
+    let certificates = Certificate::from_pem_bundle(&pem)
+        .map_err(|error| bad_ca(path, &cause(error, REQUEST_SECS).1))?;
     if certificates.is_empty() {
         return Err(bad_ca(path, "no certificate in this file"));
     }
@@ -518,7 +546,7 @@ fn certificates(path: &Path) -> Result<Vec<Certificate>, AccountError> {
 }
 
 // whether the certificate was refused, and the cause to show
-fn cause(error: reqwest::Error) -> (bool, String) {
+fn cause(error: reqwest::Error, seconds: u64) -> (bool, String) {
     let error = error.without_url();
     // rustls's error sits in an io::Error whose source() skips it: search every link's text
     let links: Vec<String> = successors(Some(&error as &dyn StdError), |link| (*link).source())
@@ -529,7 +557,7 @@ fn cause(error: reqwest::Error) -> (bool, String) {
         .find_map(|link| link.split_once("invalid peer certificate: "));
     match refused {
         Some((_, reason)) => (true, cut(reason)),
-        None if error.is_timeout() => (false, format!("no answer in {REQUEST_SECS} s")),
+        None if error.is_timeout() => (false, format!("no answer in {seconds} s")),
         None => (false, cut(links.last().map_or("", String::as_str))),
     }
 }

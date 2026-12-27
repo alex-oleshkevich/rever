@@ -10,6 +10,7 @@ keyring-core.workspace = true
 markdown.workspace = true
 reqwest.workspace = true
 rever-model.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 shlex.workspace = true
 tempfile.workspace = true

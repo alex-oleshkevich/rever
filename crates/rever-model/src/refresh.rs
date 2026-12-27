@@ -88,7 +88,12 @@ pub(crate) fn refreshed(state: &mut State, result: Result<ForgeReply, String>) -
 
     let (diff_refs, mr, threads) = match result {
         Ok(ForgeReply::Refreshed(diff_refs, mr, threads)) => (diff_refs, mr, threads),
-        Ok(ForgeReply::Opened(..) | ForgeReply::Mrs(_) | ForgeReply::Threads(_)) => {
+        Ok(
+            ForgeReply::Opened(..)
+            | ForgeReply::Mrs(_)
+            | ForgeReply::Threads(_)
+            | ForgeReply::DraftNotes { .. },
+        ) => {
             return Vec::new();
         }
         Err(text) => {

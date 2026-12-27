@@ -14,6 +14,7 @@ pub mod review_pane;
 pub mod settings;
 pub mod sidebar;
 pub mod spike;
+pub mod submit;
 pub mod syntax;
 pub mod targets;
 pub mod thread_view;

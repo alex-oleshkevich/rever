@@ -24,7 +24,7 @@ use crate::{
     drafts::{Place, PlacedDraft, Segment, location, segments},
     file_view::code_size,
     review_pane::{AddComment, CancelComment, CommentNow, ReviewPane},
-    targets::{display_lines, display_text},
+    targets::{display_lines, display_text, text_tooltip},
 };
 
 pub(crate) const CONTENT_MAX_WIDTH: f32 = 760.;
@@ -205,7 +205,17 @@ pub(crate) fn field_button(
         .border_color(palette.line_strong)
         .bg(palette.editor)
         .text_color(palette.faint)
+        .tooltip(text_tooltip(field_tip(name)))
         .child(div().child(text).test_text(text))
+}
+
+// by the field's accessible name
+fn field_tip(name: &str) -> SharedString {
+    if name == "Reply" {
+        "Enter replies now, Ctrl+Enter adds the reply to your review".into()
+    } else {
+        "Enter comments now, Ctrl+Enter adds the comment to your review".into()
+    }
 }
 
 pub fn composer_block(
@@ -228,6 +238,8 @@ pub fn composer_block(
             .bg(cx.global::<Palette>().editor)
             .py(px(FIELD_TEXT_PADDING));
         return div()
+            .id("open-field")
+            .tooltip(text_tooltip(field_tip(name)))
             .key_context("Reply")
             .relative()
             .w_full()

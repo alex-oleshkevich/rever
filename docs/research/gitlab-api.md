@@ -200,6 +200,18 @@ Older instances ignore unknown parameters silently [try]: gate on the version (`
 - **Partial failure:** failed drafts stay, the response is still 204 (bot and service accounts: they are deleted). If `note` fails after publishing, the answer is 422 with the drafts already public. The reviewer state result is not checked [src].
 - A draft with a disallowed quick action rejects the whole publish with 403 [src].
 - Publishing costs one unit of the comment rate limit per draft, capped at the limit [src].
+- Drafts are deleted after all notes are there, and nothing locks a second publish: two at once post everything twice [src]. Before 19.7 the end deletes all of your drafts on the MR, also one saved meanwhile [src].
+- A request is worked on for up to 60 s, with the queue up to 150 s [src]: a `POST` waits 65 s in rever.
+- At most 200 drafts per MR since 19.6 [src].
+
+**Tried on 2026-12-27** on GitLab CE 19.6.4 and 19.7.0 in containers, with the same answers unless noted:
+
+- `ids` is obeyed on 19.7 and `[]` publishes none. 19.6 ignores it and publishes every draft you have on the MR.
+- The position comes back as sent, with `line_range` and for a file. A draft for an older version comes back with the newest version's SHAs and line if its line is unchanged, and as sent if it changed. A general draft has a position of nulls.
+- The text is kept, except that a publish turns `\r\n` into `\n` and drops blanks at the end and lines with a known quick action. `/usr/bin` stays.
+- 20 drafts take 9 to 11 s. The notes appear one after another, the drafts go together at the end. One email per recipient.
+- A second draft reply to the same thread: 400. A reply with `resolve_discussion` leaves a resolved thread resolved; a Reporter gets 400 for it.
+- Deleting a draft twice: 204, then 404.
 
 ## 7. Verdict
 
@@ -209,7 +221,8 @@ Older instances ignore unknown parameters silently [try]: gate on the version (`
 | Approve | `POST .../approve` `sha`, `approval_password`, `publish_review` (18.6+) | 201 |
 | Unapprove | `POST .../unapprove` | 201; 404 if not approved |
 | Request changes | `bulk_publish` with `reviewer_state=requested_changes`, `ids[]` empty to publish nothing (19.7+) | before 19.2: GraphQL `mergeRequestRequestChanges(input:{projectPath,iid})` |
-| Clear it | approve; or `reviewer_state=reviewed` (19.2+, [src]); or GraphQL `mergeRequestDestroyRequestedChanges` (EE) | |
+| Keep it after a comment: the first draft note already turns `requested_changes` into `review_started` [seen on 19.7.0], so read it before the first upload and send `requested_changes` again; your system note `requested changes` tells that a `review_started` may hide one | withdrawing a request or a re-request leaves no system note | |
+| Clear it (a review with `reviewed` lifts your own block too) | approve; or `reviewer_state=reviewed` (19.2+, [src]); or GraphQL `mergeRequestDestroyRequestedChanges` (EE) | |
 
 ```json
 {"approved":true,"approvals_required":2,"approvals_left":0,"user_can_approve":false,"user_has_approved":true,
@@ -304,6 +317,6 @@ The web URL of an upload may need a session cookie; only the API form takes a to
 2. `line_code` on added and removed lines, renamed files, and drafts (non-null `line_code`).
 3. ~~Fetch by SHA after the head ref is deleted.~~ Works (tried 2026-12-24, anonymously, on `gitlab-org/cli` at gitlab.com): of 40 merged MRs from the autumn 33 had no head ref left; the three tried (!4517 to !4519) still came by `head_sha`, `base_sha` was an ancestor of the head in each of four others. `GET .../versions` answers 401 without a token, even on a public project.
 4. ~~Which responses carry `ETag`, and whether a 304 counts against the limit.~~ A merge request has a weak `ETag` and answers 304, but the 304 counts against the limit and takes as long (tried 2026-12-24, anonymously, on a public MR at gitlab.com).
-5. Request changes on Free with another reviewer assigned; `bulk_publish` summary notifications; older versions ignoring new parameters.
+5. ~~Request changes on Free.~~ Works on CE when you are the reviewer (tried 2026-12-27): it removes your approval, and `reviewed` lifts it. Open: another reviewer assigned; notifications of a `bulk_publish` summary.
 6. Quick action escaping.
 7. Error JSON for a bad position and for fine-grained 403.

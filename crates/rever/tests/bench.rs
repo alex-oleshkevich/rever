@@ -1,4 +1,4 @@
-#![allow(clippy::disallowed_methods)]
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 
 use std::{
     collections::BTreeMap,
@@ -8,15 +8,17 @@ use std::{
 };
 
 use gpui_kit::{
-    AppContext, Bounds, Context, Entity, IntoElement, Modifiers, ParentElement, PlatformInput,
-    Point, Render, Role, ScrollDelta, ScrollEvent, ScrollSource, Styled, Subscription,
-    TestAppContext, TouchPhase, Window, WindowBounds, WindowHandle, WindowOptions,
+    AppContext, Bounds, Context, Entity, IntoElement, Modifiers, ParentElement, Pixels,
+    PlatformInput, Point, Render, Role, ScrollDelta, ScrollEvent, ScrollSource, Styled,
+    Subscription, TestAppContext, TouchPhase, Window, WindowBounds, WindowHandle, WindowOptions,
     base::test_support::texts,
     component::button::Button,
     component::diff::{DiffMode, DiffSide},
     div, px, size,
     test::{TestQueryExt, TestWindowExt},
 };
+#[cfg(unix)]
+use gpui_kit::{FutureExt as _, MouseButton, MouseDownEvent, MouseUpEvent};
 use mimalloc::MiMalloc;
 use rever::{
     drafts::{Place, place_drafts, place_threads},
@@ -24,13 +26,24 @@ use rever::{
     spike::SpikeView,
     workspace::apply_settings,
 };
+#[cfg(unix)]
+use rever::{
+    targets::active_review,
+    workspace::{Workspace, bind_keys},
+};
 use rever_core::{
     Anchor, DiffRefs, Draft, DraftId, FileDiff, FileKind, FileStatus, Highlights, JobId, LineRef,
     LineSide, Listing, Load, MrInfo, MrState, Note, ProjectId, Review, ReviewId, Settings, Spot,
     Stored, Target, Thread, ThreadList, Threads,
 };
+#[cfg(unix)]
+use rever_core::{Core, CoreConfig, DraftInput, Source, UiMsg};
 use rever_testkit::{FILE_COUNT, FixtureFile};
+#[cfg(unix)]
+use rever_testkit::{FakeGitLab, build_mr_origin, own_git};
 use rever_ui::{Metrics, PickerItem, PickerRows, PickerSection, PickerState, picker_popover};
+#[cfg(unix)]
+use tempfile::TempDir;
 
 const WINDOW_WIDTH: f32 = 1400.;
 const WINDOW_HEIGHT: f32 = 900.;
@@ -55,6 +68,10 @@ const PICKER_REFILTERS: usize = 20;
 const PICKER_AUTHOR_EVERY: usize = 10;
 const PICKER_MOVES: usize = 100;
 const LOAD_TIMEOUT: Duration = Duration::from_secs(300);
+const SUBMIT_DRAFTS: usize = 200;
+const SUBMIT_OPENS: usize = 100;
+const SUBMIT_SCROLL_STEP: f32 = 100.;
+const SUBMIT_FRAME_MS: f64 = 8.0;
 const METRICS: Metrics = Metrics {
     title_bar: px(34.),
     status_bar: px(30.),
@@ -101,8 +118,18 @@ fn rss_mb(field: &str) -> f64 {
 }
 
 fn wheel(window: &mut gpui_kit::Window, dy: f32, cx: &mut gpui_kit::App) {
+    let middle = Point::new(px(WINDOW_WIDTH / 2.), px(WINDOW_HEIGHT / 2.));
+    wheel_at(window, middle, dy, cx);
+}
+
+fn wheel_at(
+    window: &mut gpui_kit::Window,
+    position: Point<Pixels>,
+    dy: f32,
+    cx: &mut gpui_kit::App,
+) {
     let event = ScrollEvent {
-        position: Point::new(px(WINDOW_WIDTH / 2.), px(WINDOW_HEIGHT / 2.)),
+        position,
         delta: ScrollDelta::Pixels(Point::new(px(0.), px(-dy))),
         modifiers: Modifiers::default(),
         touch_phase: TouchPhase::Moved,
@@ -1148,4 +1175,202 @@ async fn bench_picker(cx: &mut TestAppContext) {
     println!("[picker] {}", refilters.line("a letter in every row"));
     assert!(frames.at(0.99) <= FRAME_FLOOR_MS);
     assert!(refilters.at(0.5) <= FRAME_FLOOR_MS);
+}
+
+#[cfg(unix)]
+fn submit_text(window: &gpui_kit::Window, text: &str) -> Option<Bounds<Pixels>> {
+    let below = window.try_find_by_label("Summary")?.bounds().bottom();
+    texts(window)
+        .iter()
+        .find(|shown| shown.visible() && shown.text() == text && shown.bounds().top() > below)
+        .map(|shown| shown.bounds())
+}
+
+#[cfg(unix)]
+fn mouse_down(window: &mut gpui_kit::Window, at: Point<Pixels>, cx: &mut gpui_kit::App) {
+    let event = MouseDownEvent {
+        button: MouseButton::Left,
+        position: at,
+        modifiers: Modifiers::default(),
+        click_count: 1,
+        first_mouse: false,
+    };
+    window.dispatch_event(PlatformInput::MouseDown(event), cx);
+}
+
+#[cfg(unix)]
+fn mouse_up(window: &mut gpui_kit::Window, at: Point<Pixels>, cx: &mut gpui_kit::App) {
+    let event = MouseUpEvent {
+        button: MouseButton::Left,
+        position: at,
+        modifiers: Modifiers::default(),
+        click_count: 1,
+    };
+    window.dispatch_event(PlatformInput::MouseUp(event), cx);
+}
+
+// AC 53
+// GIVEN !482 with 200 drafts
+// WHEN the submit popover is opened and its list is scrolled to its end
+// THEN the p99 frame of each takes less than 8 ms
+#[cfg(unix)]
+#[gpui_kit::test]
+#[ignore]
+async fn bench_submit_popover(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        rever_ui::init(METRICS, cx);
+        apply_settings(&Settings::default(), cx);
+        bind_keys(cx);
+    });
+
+    let dir = TempDir::new().unwrap();
+    let origin = build_mr_origin(dir.path());
+    let server = FakeGitLab::start(origin.answer("glpat-e17-bench"));
+    let url = &server.url;
+    origin.set_origin(&format!("{url}/acme/api.git"));
+    own_git(&dir.path().join("bin"));
+    fs::create_dir_all(dir.path().join("config")).unwrap();
+    fs::write(
+        dir.path().join("config/settings.toml"),
+        format!("[[accounts]]\nurl = \"{url}\"\n"),
+    )
+    .unwrap();
+    fs::create_dir_all(dir.path().join("state")).unwrap();
+    fs::write(
+        dir.path().join("state/tokens.json"),
+        format!(r#"{{"{url}":"glpat-e17-bench"}}"#),
+    )
+    .unwrap();
+
+    let core = Core::start(CoreConfig {
+        config_dir: dir.path().join("config"),
+        state_dir: dir.path().join("state"),
+        search_path: Some(dir.path().join("bin").into()),
+        home_dir: None,
+        visual: None,
+        editor: None,
+        keyring: None,
+    })
+    .unwrap();
+    core.send(UiMsg::OpenProject(Source::Local {
+        path: origin.repo.clone(),
+    }));
+    let mut state = core.state();
+    let project_id = state
+        .wait_for(|s| s.reviews.values().any(|review| review.load == Load::Ready))
+        .with_timeout(LOAD_TIMEOUT, &cx.executor())
+        .await
+        .unwrap()
+        .unwrap()
+        .active_project_id
+        .unwrap();
+    core.send(UiMsg::OpenMr(project_id, "!482".into()));
+    let review_id = state
+        .wait_for(|s| {
+            active_review(s).is_some_and(|review| {
+                matches!(review.target, Target::Mr { .. })
+                    && review.load == Load::Ready
+                    && review.stored == Stored::Loaded
+                    && review.threads.load == Load::Ready
+            })
+        })
+        .with_timeout(LOAD_TIMEOUT, &cx.executor())
+        .await
+        .unwrap()
+        .map(|s| active_review(&s).unwrap().review_id)
+        .unwrap();
+    for number in 0..SUBMIT_DRAFTS {
+        let draft = DraftInput {
+            draft_id: None,
+            anchor: Anchor::General,
+            quote: "".into(),
+            body: format!("Why? {number}").into(),
+            at: None,
+        };
+        core.send(UiMsg::SaveDraft(review_id, draft));
+    }
+    state
+        .wait_for(|s| active_review(s).is_some_and(|review| review.drafts.len() == SUBMIT_DRAFTS))
+        .with_timeout(LOAD_TIMEOUT, &cx.executor())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let (handle, _workspace) = cx
+        .update(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)),
+                ))),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| Workspace::new(core, window, cx))
+            })
+        })
+        .await
+        .unwrap();
+    let handle: WindowHandle<gpui_kit::component::Root> = handle.downcast().unwrap();
+    cx.run_until_parked();
+    timed(cx, handle, |_, _| {});
+    let mut button = Point::default();
+    cx.update_window(handle.into(), |_, window, _| {
+        button = window.find("submit-review").bounds().center();
+    })
+    .unwrap();
+
+    let mut opens = Vec::new();
+    for _ in 0..SUBMIT_OPENS {
+        opens.push(timed(cx, handle, |window, cx| {
+            mouse_down(window, button, cx)
+        }));
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            mouse_up(window, button, cx);
+            window.render_frame(cx);
+            assert!(window.try_find_by_label("Summary").is_some());
+            window.press("escape", cx);
+            assert!(window.try_find_by_label("Summary").is_none());
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    timed(cx, handle, |window, cx| mouse_down(window, button, cx));
+    cx.run_until_parked();
+    timed(cx, handle, |window, cx| mouse_up(window, button, cx));
+    let mut row = Point::default();
+    cx.update_window(handle.into(), |_, window, _| {
+        row = submit_text(window, "Why? 0")
+            .expect("the first row")
+            .center();
+    })
+    .unwrap();
+    let last = format!("Why? {}", SUBMIT_DRAFTS - 1);
+    let mut scroll = Vec::new();
+    let mut at_end = false;
+    while !at_end && scroll.len() < SCROLL_FRAME_CAP {
+        scroll.push(timed(cx, handle, |window, cx| {
+            wheel_at(window, row, SUBMIT_SCROLL_STEP, cx)
+        }));
+        cx.update_window(handle.into(), |_, window, _| {
+            at_end = submit_text(window, &last).is_some();
+        })
+        .unwrap();
+    }
+    assert!(at_end);
+
+    let opens = Stats(opens);
+    let scroll = Stats(scroll);
+    println!("[submit] {}", opens.line("open with 200 drafts"));
+    println!("[submit] {}", scroll.line("scroll 200 drafts"));
+    assert!(opens.at(0.99) < SUBMIT_FRAME_MS);
+    assert!(scroll.at(0.99) < SUBMIT_FRAME_MS);
+
+    cx.update_window(handle.into(), |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
 }

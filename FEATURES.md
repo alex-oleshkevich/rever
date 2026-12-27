@@ -248,14 +248,13 @@ Keep drafts valid while the coder keeps pushing. Needs: E15.
 
 Publish a review the way GitHub and GitLab do it. Needs: E16.
 
-- 📋 **Add to review** (`Ctrl+Enter`), and `Ctrl+Enter` in reply fields and the Overview: the comment becomes a draft
-- 📋 Submit with a verdict the forge, the MR's state and your permissions allow
-- 📋 Submit button shows the number of pending drafts
-- 📋 Submit popover lists every draft with its location; outdated drafts flagged, postable as general comments or deleted
-- 📋 "Submitting…" state; summary and verdict kept on close or failure; Submit disabled while offline
-- 📋 GitHub: GraphQL pending review, resumed after a failure; an existing pending review offered for inclusion
-- 📋 GitLab: the summary as a draft note, remote draft ids, `bulk_publish` with drafts made elsewhere listed first, resume after failure; the request-changes call checked against GitLab's current API docs
-- 📋 Multi-line and file-level comments where the forge allows (capability matrix, PLAN §6), with `line_code` on GitLab and each forge's suggestion syntax
+- ✅ **Add to review** (`Ctrl+Enter`), and `Ctrl+Enter` in reply fields and the Overview: the comment becomes a draft
+- ✅ Submit with a verdict the forge, the MR's state and your permissions allow
+- ✅ Submit button shows the number of pending drafts
+- ✅ Submit popover lists every draft with its location; outdated drafts flagged, posted on their own version or deleted
+- ✅ "Submitting…" state; summary and verdict kept on close or failure; Submit disabled while offline
+- ✅ GitLab: the summary as a draft note, remote draft ids, `bulk_publish` with drafts made elsewhere listed first, resume after failure; the request-changes call checked against GitLab's current API docs
+- ✅ Multi-line and file-level comments where the forge allows (capability matrix, PLAN §6), with the line range and suggestion syntax of GitLab
 
 ## E18. Since last review and pushes (L)
 
@@ -281,6 +280,7 @@ The steps of E13 to E18 and E30 for GitHub (D32). Needs: E30.
 
 - 📋 Accounts with a kind; `gh`, `glab` and `REVER_TOKEN_<HOST>` as token sources; GraphQL `errors`
 - 📋 The GitHub lines of E14 to E17, moved here when each of them is planned
+- 📋 Submit: GraphQL pending review, resumed after a failure; an existing pending review offered for inclusion
 
 ## E19. Remote over ssh (L)
 

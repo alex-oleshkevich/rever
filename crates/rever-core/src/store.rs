@@ -6,13 +6,42 @@ use std::{
     sync::Arc,
 };
 
-use rever_model::{Draft, Layout, ProjectSettings, SavedMessage, SavedReview, Target};
-use serde_json::{Map, Value};
+use rever_model::{
+    BrowserDraft, Draft, Layout, ProjectSettings, ReviewDraft, SavedMessage, SavedReview, Target,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
 use tempfile::NamedTempFile;
 use tracing::{info, warn};
 
 const FNV_OFFSET: u64 = 0xcbf29ce484222325;
 const FNV_PRIME: u64 = 0x100000001b3;
+
+// what a submit has on GitLab; in a file of its own, the review's is rewritten meanwhile
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Uploads {
+    pub ids: Vec<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sending: Option<Sending>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publishing: Option<Publishing>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Sending {
+    pub after: u64,
+    pub note: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Publishing {
+    pub drafts: Vec<(u64, ReviewDraft)>,
+    pub browser: Vec<BrowserDraft>,
+    pub newest: u64,
+    pub since: u64,
+    pub arrived: u64,
+}
 
 pub fn replace(target: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = target.parent().unwrap_or(Path::new("."));
@@ -192,15 +221,80 @@ pub fn forget_draft(
     save_drafts(dir, repo, history, &drafts)
 }
 
-pub fn save_message(dir: &Path, repo: &Path, message: &SavedMessage) -> Result<(), String> {
-    let history = Target::WorkingTree;
-    let path = review_state_path(dir, repo, &history);
+pub fn keep_draft(dir: &Path, repo: &Path, history: &Target, kept: Draft) -> Result<(), String> {
+    let mut drafts = load_review_state(dir, repo, history).drafts.to_vec();
+    drafts.push(kept);
+    save_drafts(dir, repo, history, &drafts)
+}
+
+// one write: the summary is in the file as the message or as a draft, never both or neither
+pub fn save_submit(
+    dir: &Path,
+    repo: &Path,
+    history: &Target,
+    drafts: &[Draft],
+) -> Result<(), String> {
+    let path = review_state_path(dir, repo, history);
+    serde_json::to_value(drafts)
+        .map_err(io::Error::other)
+        .and_then(|value| {
+            let message = json!(SavedMessage::default());
+            let fields = [("drafts", value), ("message", message)];
+            write_fields(dir, repo, history, fields)
+        })
+        .inspect(|()| info!(path = ?path, drafts = drafts.len(), "drafts written"))
+        .inspect_err(|error| warn!(error = %error, "drafts write failed"))
+        .map_err(|error| format!("Couldn't save drafts: {error}"))
+}
+
+pub fn save_message(
+    dir: &Path,
+    repo: &Path,
+    history: &Target,
+    message: &SavedMessage,
+) -> Result<(), String> {
+    // on a merge request the message is the summary of the review
+    let name = if matches!(history, Target::Mr { .. }) {
+        "summary"
+    } else {
+        "commit message"
+    };
+    let path = review_state_path(dir, repo, history);
     serde_json::to_value(message)
         .map_err(io::Error::other)
-        .and_then(|value| write_field(dir, repo, &history, "message", value))
-        .inspect(|()| info!(path = ?path, "commit message written"))
-        .inspect_err(|error| warn!(error = %error, "commit message write failed"))
-        .map_err(|error| format!("Couldn't save the commit message: {error}"))
+        .and_then(|value| write_field(dir, repo, history, "message", value))
+        .inspect(|()| info!(path = ?path, "{name} written"))
+        .inspect_err(|error| warn!(error = %error, "{name} write failed"))
+        .map_err(|error| format!("Couldn't save the {name}: {error}"))
+}
+
+pub(crate) fn uploads_path(dir: &Path, repo: &Path, history: &Target) -> PathBuf {
+    review_state_path(dir, repo, history).with_extension("uploads")
+}
+
+pub(crate) fn load_uploads(path: &Path) -> Uploads {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            if error.kind() != ErrorKind::NotFound {
+                warn!(path = ?path, error = %error, "uploads read failed");
+            }
+            return Uploads::default();
+        }
+    };
+    serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+        // without serde's text, which can quote a comment
+        warn!(path = ?path, "uploads read failed");
+        Uploads::default()
+    })
+}
+
+pub(crate) fn save_uploads(path: &Path, uploads: &Uploads) -> Result<(), String> {
+    serde_json::to_vec(uploads)
+        .map_err(io::Error::other)
+        .and_then(|bytes| replace(path, &bytes))
+        .inspect_err(|error| warn!(error = %error, "uploads write failed"))
+        .map_err(|error| format!("Couldn't save the review's state: {error}"))
 }
 
 enum Found {
@@ -254,6 +348,15 @@ fn write_field(
     field: &str,
     value: Value,
 ) -> io::Result<()> {
+    write_fields(dir, repo, history, [(field, value)])
+}
+
+fn write_fields<const COUNT: usize>(
+    dir: &Path,
+    repo: &Path,
+    history: &Target,
+    fields: [(&str, Value); COUNT],
+) -> io::Result<()> {
     let path = review_state_path(dir, repo, history);
     let mut map = match read_review_file(&path, repo, history)? {
         Found::State(map) => map,
@@ -261,7 +364,9 @@ fn write_field(
     };
     map.insert("repo".into(), repo.to_string_lossy().into());
     map.insert("target".into(), target_key(history).into());
-    map.insert(field.into(), value);
+    for (field, value) in fields {
+        map.insert(field.into(), value);
+    }
     let bytes = serde_json::to_vec(&map).map_err(io::Error::other)?;
     replace(&path, &bytes)
 }

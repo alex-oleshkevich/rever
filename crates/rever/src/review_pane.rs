@@ -51,7 +51,7 @@ use crate::{
     },
     drafts::{
         HUNK_CONTEXT, Picked, Place, PlacedDraft, PlacedThread, can_comment, edited_note,
-        in_thread, location, pick, pick_new, place_drafts, restore_input, suggestion,
+        in_thread, location, pick, pick_new, place_drafts, suggestion,
     },
     file_view::code_size,
     nav::{NavLine, is_stop, nav_lines},
@@ -348,10 +348,7 @@ fn running(posts: &[(JobId, Post)]) -> impl Iterator<Item = &ForgeWrite> {
 
 // draft ids change with every load, so a post knows its draft by place and text
 fn posting(posts: &[(JobId, Post)], draft: &Draft) -> bool {
-    running(posts).any(|write| {
-        matches!(write, ForgeWrite::Comment { draft: sent, .. }
-            if sent.anchor == draft.anchor && sent.body == draft.body)
-    })
+    running(posts).any(|write| write.carries(&draft.anchor, &draft.body))
 }
 
 #[derive(Clone, PartialEq)]
@@ -1644,12 +1641,12 @@ impl ReviewPane {
         let (Some(review_id), Some(placed)) = (self.review_id, self.placed(draft_id)) else {
             return;
         };
-        let undo = restore_input(&placed.draft);
+        let undo = placed.draft.clone();
 
         cx.emit(UiMsg::DeleteDraft(review_id, draft_id));
         cx.emit(PaneEvent::Discarded(
             "Draft deleted",
-            UiMsg::SaveDraft(review_id, undo),
+            UiMsg::RestoreDraft(review_id, undo),
         ));
         self.diff.read(cx).focus_handle(cx).focus(window, cx);
     }
