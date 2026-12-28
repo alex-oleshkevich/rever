@@ -8,14 +8,15 @@ use std::{
 
 use reqwest::Url;
 use rever_model::{
-    AccountError, DiffRefs, ForgeCall, ForgeProject, ForgeReply, Mr, MrGroups, MrInfo, MrState,
-    Push, Pushes, Secret,
+    AccountError, DiffRefs, ForgeCall, ForgeProject, ForgeReply, LACKS_PERMISSION, Mr, MrGroups,
+    MrInfo, MrState, Push, Pushes, Secret,
 };
 use serde_json::Value;
 use tokio::task::spawn_blocking;
 use tracing::{info, warn};
 
 use crate::{
+    checkout::HOOKS_OFF,
     forge::{Answer, Http, account_url, address, cut, find_token, host, not_gitlab},
     git::{Git, argv, failure},
     markdown::shown,
@@ -235,14 +236,8 @@ async fn fetch(
     let cli = git.cli().ok_or("git not found")?;
     let mut command = cli.remote_command(repo).await?;
     // hooks a config defines ignore hooksPath and would see the token
-    let mut args = argv(&[
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.hooksPath=/dev/null",
-        "-c",
-        "hook.reference-transaction.enabled=false",
-    ]);
+    let mut args = argv(&["-c", "core.fsmonitor=false"]);
+    args.extend(argv(&HOOKS_OFF));
     let remote = match &from.ssh {
         Some(ssh) => ssh.to_string(),
         None => {
@@ -540,7 +535,7 @@ pub(crate) fn text(error: AccountError) -> String {
 }
 
 pub(crate) fn lacks(permission: &str) -> String {
-    format!("The token lacks a permission: rever needs {permission}")
+    format!("{LACKS_PERMISSION}rever needs {permission}")
 }
 
 fn moved(project: &str) -> String {
@@ -558,7 +553,7 @@ fn explain(stderr: &[u8], status: ExitStatus, server: &str, number: u64) -> Stri
     let output = String::from_utf8_lossy(stderr);
     let says = |sign: &str| output.contains(sign);
     if says("Authentication failed for") || says("returned error: 403") {
-        return "The token lacks a permission: rever needs Code: Download".into();
+        return lacks("Code: Download");
     }
     if says("not our ref") {
         return format!("{server} no longer has the commits of !{number}");

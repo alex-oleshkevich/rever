@@ -19,6 +19,11 @@ const VERSION: &str = "19.6.2-ee";
 const IDS_SINCE: (u64, u64) = (19, 7);
 // and the first that takes `reviewer_state`
 const STATE_SINCE: (u64, u64) = (19, 2);
+const HOOKS: [&str; 3] = [
+    "post-checkout",
+    "post-index-change",
+    "reference-transaction",
+];
 
 const OPEN: &str =
     r#""system":false,"resolvable":true,"resolved":false,"resolved_by":null,"internal":false"#;
@@ -43,6 +48,9 @@ pub struct MrOrigin {
     pub fourth_base: String,
     pub fourth_head: String,
     pub rebase_only_head: String,
+    pub hostile_head: String,
+    // the hooks of !495 write here
+    pub ran: PathBuf,
     pushed: Arc<AtomicUsize>,
     kept: Arc<Mutex<Kept>>,
 }
@@ -263,6 +271,32 @@ pub fn build_mr_origin(dir: &Path) -> MrOrigin {
         ],
     );
     g.git(&["push", "-q", "origin", "HEAD:refs/keep-around/482-fourth"]);
+
+    let ran = dir.join("ran");
+    fs::create_dir_all(&ran).expect("create ran");
+    let secret = dir.join("outside/secret.md");
+    fs::create_dir_all(dir.join("outside")).expect("create outside");
+    fs::write(&secret, "secret\n").expect("write secret");
+    let secret = secret.display().to_string();
+    g.git(&["checkout", "-q", "-b", "hostile", &base]);
+    for name in HOOKS {
+        let body = format!("#!/bin/sh\ntouch '{}/tree-{name}'\n", ran.display());
+        g.write(&format!(".husky/{name}"), body);
+    }
+    g.write(".gitattributes", "* filter=evil\n");
+    g.write("src/evil.rs", "fn evil() {}\n");
+    g.git(&["add", "-A"]);
+    for name in HOOKS {
+        g.git(&["update-index", "--chmod=+x", &format!(".husky/{name}")]);
+    }
+    for (path, to) in [("notes.md", secret.as_str()), ("inside.rs", "src/evil.rs")] {
+        let blob = g.run(&["hash-object", "-w", "--stdin"], &[], to.as_bytes());
+        let entry = format!("120000,{blob},{path}");
+        g.git(&["update-index", "--add", "--cacheinfo", &entry]);
+    }
+    g.commit("2026-01-16T00:00:00Z", "Hostile tree");
+    let hostile_head = g.git(&["rev-parse", "HEAD"]);
+    g.git(&["push", "-q", "origin", "HEAD:refs/merge-requests/495/head"]);
     origin.git(&["update-server-info"]);
 
     let kept = Kept {
@@ -292,6 +326,8 @@ pub fn build_mr_origin(dir: &Path) -> MrOrigin {
         fourth_base,
         fourth_head,
         rebase_only_head,
+        hostile_head,
+        ran,
         pushed: Arc::default(),
         kept: Arc::new(Mutex::new(kept)),
     };
@@ -426,6 +462,12 @@ impl MrOrigin {
                 "2026-01-09T00:00:00.000Z",
             ),
         ];
+        let hostile_versions = [Version::new(
+            &self.base,
+            &self.start,
+            &self.hostile_head,
+            "2026-01-16T00:00:00.000Z",
+        )];
         let mr = |iid: u64, state: &str, version: &Version, about: &str| {
             let Version {
                 base, start, head, ..
@@ -473,6 +515,12 @@ impl MrOrigin {
                 r#""title":"Rename the client","description":"","draft":false,"author":{"id":9,"username":"devbot","name":"devbot"}"#,
             )
         });
+        let hostile = mr(
+            495,
+            "opened",
+            &hostile_versions[0],
+            r#""title":"Hostile tree","description":"","draft":false,"author":{"id":9,"username":"devbot","name":"devbot"}"#,
+        );
         let (head, next_head) = (self.head.clone(), self.next_head.clone());
         let pushed = Arc::clone(&self.pushed);
         let kept = Arc::clone(&self.kept);
@@ -567,6 +615,8 @@ impl MrOrigin {
                     Some("482") => json(200, &opened[token_at]),
                     Some("471") => json(200, &merged),
                     Some("490") => json(200, &renamed[rename_at]),
+                    Some("495") => json(200, &hostile),
+                    Some("495/versions") => versions(&hostile_versions),
                     Some("482/versions") => versions(&token_versions[..=token_at]),
                     Some("471/versions") => versions(&session_versions),
                     Some("490/versions") => versions(&rename_versions[..=rename_at]),
@@ -583,7 +633,9 @@ impl MrOrigin {
                             page(&body(first), "2")
                         }
                     }
-                    Some("471/discussions" | "490/discussions") => page("[]", ""),
+                    Some("471/discussions" | "490/discussions" | "495/discussions") => {
+                        page("[]", "")
+                    }
                     _ => good(request),
                 };
             }

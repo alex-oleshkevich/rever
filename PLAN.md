@@ -95,7 +95,7 @@ Status: design approved for planning. Reviewed by Gemini 4 Neon twice on 2026-12
     - A command palette and keys for navigation, commenting and marking files viewed.
     - `?` opens the shortcut list. A Diff setting turns off single-key shortcuts for people who prefer only modified keys.
 15. **Open in editor**
-    - `Ctrl+O` opens the current file at the current line, or at the first selected one, for local and ssh sources.
+    - `Ctrl+O` opens the current file at the current line, or at the first selected one, for local and ssh sources. In a merge request it opens the file of the MR's head, in a checkout made for it (D30).
     - A GUI editor (`$VISUAL`, else Zed when installed, else a GUI editor in `$EDITOR`) starts directly. A terminal editor (`$EDITOR` set to vim, Neovim, Helix, nano, micro, Kakoune or `emacs -nw`) opens in a new terminal tab; for an ssh source that tab runs the host's `$EDITOR` there.
 16. **Terminal panel**
     - A panel under the diff with tabs, one shell per tab, as many as you open. A tab's title comes from the shell (its OSC title), else the shell's name; a tab closes when its shell exits.
@@ -300,9 +300,9 @@ flowchart LR
 |---|---|
 | Branch, commit, range | Your checkout (local or over ssh), with read-only commands only |
 | Uncommitted changes | Your checkout, with read-only commands, and `update-index`, `apply --cached`, `reset`, `commit` and `push`, each only when you ask (D31) |
-| MR / PR | A detached worktree of the MR head, checked out from the project's repository (on this computer or over ssh) and diffed like a branch (D30). Comparing two pushes fetches the old commits and stores the replayed tree, as objects without a ref: `git gc` may drop them |
+| MR / PR | The project's repository (on this computer or over ssh), where the fetched commits are diffed like a branch. Opening a file in the editor makes a detached worktree of the MR head beside it (D30). Comparing two pushes fetches the old commits and stores the replayed tree, as objects without a ref: `git gc` may drop them |
 
-- **Versions:** git on this computer must be 2.40 or newer, for `merge-tree --write-tree`. A remote host needs 2.30 or newer.
+- **Versions:** git on this computer must be 2.41 or newer, for `merge-tree --write-tree` and `GIT_ATTR_SOURCE`, which keeps an MR from choosing a program of yours. A remote host needs 2.30 or newer.
 - **Local sources** run `git` directly, several calls in parallel; nothing goes through a shell, so Windows needs no POSIX `sh`.
 - **Trust:** opening a folder trusts its `.git`: git runs the clean filters its config names (LFS, git-crypt) on `status` and `diff`, as any shell prompt or editor showing git status does. When it reads, rever turns off external diff, textconv, fsmonitor and signature checks. Clone a repository from an untrusted archive with `git clone --no-local` first. Commit and Push also run the repository's hooks, as in a terminal; staging runs only `post-index-change`.
 - **Untracked files** come from `git status --porcelain=v2` and are diffed with `git diff --no-index` against an empty file. A repository with no commits diffs against git's empty tree.
@@ -326,16 +326,17 @@ flowchart LR
 
 ### MR heads are git refs
 
-- **Opening an MR checks it out** into a detached worktree under rever's cache directory on the machine that holds the repository (`<cache>/rever/worktrees/<repo>/<N>`), and the diff runs there like any branch diff (D30):
-  - In the project's repository: `git fetch --no-tags <remote> +<MR head>:refs/rever/mr/<N>/head`, then `git worktree add --detach <path> refs/rever/mr/<N>/head`. rever writes only those refs, the worktree entry and the fetched objects: never your branches, index, working tree or config.
+- **Opening an MR fetches it** into the project's repository, `git fetch --no-tags <remote> +<MR head>:refs/rever/mr/<N>/head`, and the diff reads the commits like any branch diff.
+- **The first Open in editor checks it out** into a detached worktree in rever's state directory on the machine that holds the repository (`<state>/rever/worktrees/<repo>-<hash>/<N>`), not in the cache: a checkout you worked in is your work (D30). After a refresh the next Open in editor moves it to the new head, or leaves it where it is and says so if you worked in it.
+- rever writes only that ref, the worktree entry and the fetched objects: never your branches, index, working tree or config.
 
   | Forge | MR head |
   |---|---|
   | GitHub, Forgejo, Gitea | `refs/pull/N/head` |
   | GitLab | the commit `diff_refs.head_sha`, fetched from the account's address or the ssh remote. `refs/merge-requests/N/head` is deleted 14 days after a merge or close. No base ref: the base is an ancestor of the head |
 
-- **Hooks never run:** every fetch and checkout runs with `-c core.hooksPath=<an empty directory>`, since a repository can point its hooks into its own tree (husky) and an MR would then run its code on checkout. Hooks that a git config defines (`hook.<name>.command`) ignore that option, so fetch and checkout also switch off each event they can fire: `-c hook.reference-transaction.enabled=false`, and so on.
-- **Closing the review** runs `git worktree remove --force` and deletes `refs/rever/mr/<N>/*`; reopening checks it out again.
+- **Hooks never run:** every fetch and checkout runs with `-c core.hooksPath=<an empty directory>`, since a repository can point its hooks into its own tree (husky) and an MR would then run its code on checkout. Hooks that a git config defines (`hook.<name>.command`) ignore that option, so fetch and checkout also switch off each event they can fire: `reference-transaction`, `post-checkout` and `post-index-change`. Every git command about a checkout reads no attributes, so an MR can't choose a filter, and LFS files stay pointers. A git command that *you* run in the checkout runs your hooks as anywhere; with a relative `core.hooksPath` those are the MR's files.
+- **Leaving the MR** or quitting removes the checkout if you didn't touch it: no changed or new file, no commit, branch switch or rebase, no submodule in use. Ignored files, such as a build folder, go with it. Otherwise it stays, a notice names its folder, and the next Open in editor in that MR uses it; `git worktree remove <folder>` removes it for good. After a crash the next open of the project does this. The refs stay: moving drafts and "since last review" need the old heads.
 - **Auth:** git gets the token from a credential helper that rever sets for that one command, for the account's scheme, host and port only. The helper prints an environment variable, the way git's FAQ describes it. The user's own helpers are off for that command, so none of them stores the token, and it never appears in argv or in git config.
 
 ### The base SHA must match the forge exactly
@@ -536,7 +537,7 @@ Memory: ≤ 150 MB idle on a typical MR (a guess until measured), ≤ 1 GB on th
 | ssh: no agent or passphrase-protected key | Message with the fix for each OS. On Windows that means enabling the `ssh-agent` service |
 | ssh: 2FA or interactive bastion | Message suggesting a ControlMaster session (Linux/macOS) or a key-based jump host |
 | ssh connection drops | The status bar shows the host as offline. The last snapshot stays readable and drafts keep working. Rever retries with backoff |
-| Token invalid or expired (401/403) | A status-bar error links to Accounts. Drafts stay saved on disk |
+| Token invalid or expired (401/403) | A status-bar error links to Accounts, and a page that couldn't load has an Open Accounts button. Drafts stay saved on disk |
 | Token lacks a scope | The error names the scopes rever needs and links to Accounts |
 | Rate limited (429, or GraphQL `RATE_LIMITED`) | Backoff using `Retry-After`, with the wait shown in the status bar |
 | Offline | Cached reviews open read-only and drafting works. Submit is disabled until the forge answers again |
@@ -545,12 +546,15 @@ Memory: ≤ 150 MB idle on a typical MR (a guess until measured), ≤ 1 GB on th
 | The MR is merged or closed | The Overview header says so; only Comment is offered |
 | GitLab: no `diff_refs` yet, or the fork's branch is gone | The review shows "Couldn't load" with the forge's reason and Retry |
 | The head moves during a review | The status bar offers the new version, the diff stays until the click. Then drafts move with their lines, and those whose line changed are marked outdated (§5) |
+| Leaving an MR whose checkout has your changes | `Kept the checkout of !482 with your changes: ` and the folder |
+| A push, and the checkout has your changes | The file opens from the old checkout, and the status bar says at which commit it stays |
+| The checkout can't be made | `Couldn't check out !482: ` and git's reason. The review goes on |
 | Force push breaks "since last review" | The last reviewed head is no longer an ancestor, so rever shows the full diff and the status bar says the history was rewritten. The dots stay on the commits that the reviewed head doesn't have; comparing the two pushes shows the difference |
 | Comment now or reply now fails | The text goes back into the composer or reply field, and the forge's error shows in the status bar. Nothing is lost |
 | Agent exits | The chat shows the exit code and the end of stderr, with a Restart button. The transcript stays |
 | Agent asks to edit or run something | Denied automatically, with a line in the chat |
 | Binary, submodule, LFS, symlink | A dedicated placeholder row with the old and new pointer or SHA |
-| `git` missing or older than 2.40 on this computer | Checked at startup; a blocking message explains how to install it |
+| `git` missing or older than 2.41 on this computer | Checked at startup; a blocking message explains how to install it |
 | `git` older than 2.30 on a remote host | The remote's project shows the version found and the one needed |
 | Staging: the branch, the index or the file changed since you read it | Nothing is written. The status bar says so and the new diff is shown |
 | Another git holds `index.lock` | The status bar names the file. Rever never deletes it |
@@ -602,7 +606,7 @@ Each milestone groups epics from FEATURES.md and produces something you can use.
 | Terminal | `alacritty_terminal` 0.26 (PTY, ConPTY and VT parsing) | Apache-2.0 |
 | Keyring | `keyring-core` with one store crate per OS (pure-Rust D-Bus on Linux) | MIT/Apache |
 | Logs | `tracing` with `tracing-subscriber` and `tracing-appender`: daily files, seven kept | MIT |
-| Git | the system `git` CLI: ≥ 2.40 on this computer, ≥ 2.30 on remote hosts | — |
+| Git | the system `git` CLI: ≥ 2.41 on this computer, ≥ 2.30 on remote hosts | — |
 | Notices | `cargo-about` for crates, plus a manifest for bundled grammars, queries and icons | — |
 | Packages | `cargo-packager`: AppImage, `.dmg` and MSI from one config | — |
 | Everything else | persistent data, settings, fuzzy filter, paths, time, CLI helpers, tests and license gates, with versions and rejected alternatives: [docs/architecture.md §7](docs/architecture.md#7-crates) | permissive only (docs/architecture.md §6) |
@@ -631,7 +635,7 @@ Each milestone groups epics from FEATURES.md and produces something you can use.
 | D18 | No background polling: a review looks for news on window focus, and refreshes on Refresh and before Submit; `ETag` where the forge doesn't count a 304 (GitHub) |
 | D19 | Rever speaks ACP v1 only. Agent options are cached from real sessions and refreshed on request, never by opening a settings page |
 | D20 | MCP runs on `127.0.0.1` with a session token, reached through the `rever-cli mcp` stdio bridge on every OS |
-| D21 | git ≥ 2.40 on this computer, ≥ 2.30 on remote hosts |
+| D21 | git ≥ 2.41 on this computer, ≥ 2.30 on remote hosts |
 | D22 | Raw HTML in forge and agent markdown shows as text, remote images are not loaded, links show their full URL |
 | D23 | Offline, Submit waits: no queued submit. Drafts are already safe |
 | D24 | One main window in v1, one `Core` per process |
@@ -640,7 +644,7 @@ Each milestone groups epics from FEATURES.md and produces something you can use.
 | D27 | E0 go on Linux: keep gpui-component's `Diff`, syntax colors through its highlighter hook. Accepted: the 105 ms unified/split switch and 8 s full coloring on the stress fixture. Open: the Windows build, IME. The macOS build and the Xcode git version are left out of E0 |
 | D28 | No database. Each review, project and agent has one JSON file in the state directory, loaded when it opens and replaced atomically on save; new fields take serde defaults, so there are no migrations. `rever.lock` keeps one rever per user: a second launch exits and says why |
 | D29 | Settings and the keymap are TOML (`settings.toml`, `keymap.toml`), edited in place with comments kept; `toml_edit` approved |
-| D30 | A project is a repository folder you open, as in Zed, on this computer or over ssh; there are no forge-only projects and no managed cache. An MR review is a detached worktree of the MR head, fetched into the project's repository under `refs/rever/mr/<N>/` and diffed like a branch; hooks are off on checkout; the worktree is removed when the review closes (user, 2026-12-08) |
+| D30 | A project is a repository folder you open, as in Zed, on this computer or over ssh; there are no forge-only projects and no managed cache. An MR review is a detached worktree of the MR head, fetched into the project's repository under `refs/rever/mr/<N>/` and diffed like a branch; hooks are off on checkout; the worktree is removed when the review closes (user, 2026-12-08). Since E30 it is made at the first Open in editor, lives in the state directory and stays if you worked in it (lead, 2026-12-27) |
 | D31 | Staging works on files and hunks, and only on text rever has shown: if the branch, the index or the file changed since, rever refuses and shows the new diff. Commit and push run your git with your hooks, signing and credentials; rever never asks for a password. A hook or another program can still change a commit while it is made; rever then says so. A push sends the current branch to the same name on its configured remote, and sets the upstream when there is none. Single lines, amend, discard, force push, pull, merge, rebase and new branches stay in the terminal (user, 2026-12-22) |
 | D32 | GitLab first: E13 to E18 are built for GitLab, then the same steps for GitHub (E29), then Forgejo and Gitea (E20) (user, 2026-12-24) |
 
@@ -678,7 +682,7 @@ Each milestone groups epics from FEATURES.md and produces something you can use.
 | Question | Outcome |
 |---|---|
 | License allow-list | 0BSD and BSL-1.0 join the allow-list (gpui-component and `notify` need them; both ask less than MIT). `cbindgen` (MPL-2.0) is allowed as a build-time-only exception. `dwrote` (MPL-2.0, gpui's Windows font backend) is allowed unmodified, decided 2026-12-07. Correction, 2026-12-07: `option-ext` (MPL-2.0) ships too, through gpui's zed-font-kit → `dirs` on Linux and macOS (`cargo tree -e normal -i option-ext --target all`), so it stands on the same unmodified-dependency footing as `dwrote` |
-| git minimum | 2.40 on this computer, 2.30 on remote hosts (D21); no `gix-attributes` |
+| git minimum | 2.41 on this computer, 2.30 on remote hosts (D21); no `gix-attributes` |
 | Raw HTML and images in markdown | Shown as text, images not loaded (D22) |
 | ACP v2 | v1 only (D19) |
 | New crates | Approved: `gpui-kit`, `serde`, `serde_json`, `anyhow`, `tracing-subscriber`, `tracing-appender`, `tempfile`, `which`, `shlex`, `keyring-core` and its three store crates, `vte`, `alacritty_terminal`, and `cargo-packager` as a build tool. `keyring`, `rpds` and the separate `rustls-platform-verifier` entry are dropped |

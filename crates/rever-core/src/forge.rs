@@ -13,7 +13,8 @@ use reqwest::{
     redirect::Policy,
 };
 use rever_model::{
-    Account, AccountCall, AccountError, AccountInput, AccountReply, Secret, display_lines,
+    Account, AccountCall, AccountError, AccountInput, AccountReply, NO_TOKEN, REJECTED_TOKEN,
+    Secret, display_lines,
 };
 use serde_json::Value;
 use tokio::task::spawn_blocking;
@@ -96,12 +97,10 @@ async fn test(account: Account, tokens: Tokens) -> Result<AccountReply, AccountE
 }
 
 pub(crate) async fn find_token(url: &Url, tokens: &Tokens) -> Result<Secret, AccountError> {
-    tokens.find(&account_url(url)).await?.ok_or_else(|| {
-        failed(format!(
-            "No token for {}: connect again with one",
-            host(url)
-        ))
-    })
+    tokens
+        .find(&account_url(url))
+        .await?
+        .ok_or_else(|| failed(format!("{NO_TOKEN}{}: connect again with one", host(url))))
 }
 
 async fn remove(url: &str, tokens: Tokens) -> Result<AccountReply, AccountError> {
@@ -180,9 +179,7 @@ async fn check(url: &Url, token: Secret, ca: Option<PathBuf>) -> Result<[u16; 3]
                 .is_some_and(|scopes| scopes.iter().any(|held| held == scope))
         };
         if !has("api") && !has("granular") && own["granular"] != true {
-            return Err(failed(
-                "The token lacks a permission: rever needs the scope api",
-            ));
+            return Err(failed(lacks("the scope api")));
         }
     }
 
@@ -190,7 +187,7 @@ async fn check(url: &Url, token: Secret, ca: Option<PathBuf>) -> Result<[u16; 3]
         .get("/metadata")
         .await?
         .known(&server)?
-        .ok_or_else(|| failed("The token lacks a permission: rever needs Metadata: Read"))?;
+        .ok_or_else(|| failed(lacks("Metadata: Read")))?;
     metadata["version"]
         .as_str()
         .and_then(parse_version)
@@ -572,7 +569,7 @@ pub(crate) fn failed(text: impl Into<String>) -> AccountError {
 
 fn rejected(server: &str) -> AccountError {
     failed(format!(
-        "{server} rejected the token: it is wrong, expired or revoked"
+        "{server}{REJECTED_TOKEN}it is wrong, expired or revoked"
     ))
 }
 

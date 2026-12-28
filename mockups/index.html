@@ -532,7 +532,7 @@ select.field { cursor: default; }
   <button class="ib" id="sbRight" title="Assistant panel (Ctrl+R)" aria-label="Toggle assistant panel"><svg class="icon"><use href="#i-right"/></svg></button>
 </footer>
 
-<div class="blocker" id="blocker" hidden role="alertdialog" aria-label="git is too old"><div class="box"><b>rever needs git 2.40 or newer</b><span class="muted">Found git 2.34.1 at /usr/bin/git. Install a newer git with your package manager, then retry.</span><button class="primary" id="retryGit">Retry</button></div></div>
+<div class="blocker" id="blocker" hidden role="alertdialog" aria-label="git is too old"><div class="box"><b>rever needs git 2.41 or newer</b><span class="muted">Found git 2.34.1 at /usr/bin/git. Install a newer git with your package manager, then retry.</span><button class="primary" id="retryGit">Retry</button></div></div>
 <!-- Binding for the app's settings window: layout, sizes, rows, labels and states. -->
 <section class="swin" id="swin" hidden role="dialog" aria-label="Settings"></section>
 
@@ -1146,8 +1146,9 @@ function renderDiff() {
   if (S.preview) return renderPreview();
   if (none) return emptyState();
   if (S.load) {
-    $("diff").innerHTML = S.load === "failed" ? `<div class="empty"><div class="box failed"><span>Couldn't load ${esc(S.target.label.split(" ")[0])}</span><span class="mono">${esc(host())} answered with error 502</span><button class="tb outline" id="retryLoad">Retry</button></div></div>` : "";
+    $("diff").innerHTML = S.load === "failed" ? `<div class="empty"><div class="box failed"><span>Couldn't load ${esc(S.target.label.split(" ")[0])}</span><span class="mono">${esc(host())} ${S.badToken ? "rejected the token: it is wrong, expired or revoked" : "answered with error 502"}</span><div><button class="tb outline" id="retryLoad">Retry</button>${S.badToken ? ` <button class="tb outline" id="openAccounts">Open Accounts</button>` : ""}</div></div></div>` : "";
     if ($("retryLoad")) $("retryLoad").onclick = loadReview;
+    if ($("openAccounts")) $("openAccounts").onclick = () => openSettings({ scope: "user", page: "accounts" });
     return;
   }
   const keep = $("diff").scrollTop, mode = effMode();
@@ -2092,8 +2093,11 @@ const ACTIONS = () => [
   ["Mockup: only a rebase", "", () => comparePushes(1, 2, "same")],
   ["Mockup: pushes failed", "", () => { S.noPushes = true; S.tab = "history"; resetCommits(); renderLeft(); }],
   [S.offline ? "Mockup: go online" : "Mockup: go offline", "", toggleOffline],
-  ["Mockup: token rejected", "", () => notify({ key: "auth", err: true, text: `${host()} rejected the token`, tip: "Open Accounts", act: () => { clearNotice("auth"); openSettings({ scope: "user", page: "accounts" }); } })],
-  ["Mockup: no account for this remote", "", () => notify({ key: "account", err: true, text: "No GitLab account for github.com. Add it in Settings, Accounts", tip: "No GitLab account for github.com. Add it in Settings, Accounts", act: () => clearNotice("account") })],
+  ["Mockup: token rejected", "", () => notify({ key: "auth", err: true, text: `${host()} rejected the token`, tip: `${host()} rejected the token (click to open Accounts)`, act: () => { clearNotice("auth"); openSettings({ scope: "user", page: "accounts" }); } })],
+  ["Mockup: no account for this remote", "", () => notify({ key: "account", err: true, text: "No GitLab account for github.com. Add it in Settings, Accounts", tip: "No GitLab account for github.com. Add it in Settings, Accounts (click to open Accounts)", act: () => { clearNotice("account"); openSettings({ scope: "user", page: "accounts" }); } })],
+  ["Mockup: checking out", "", () => { notify({ key: "checkout", spin: true, text: "Checking out !482…" }); setTimeout(() => clearNotice("checkout"), 3000); }],
+  ["Mockup: checkout kept", "", () => notify({ key: "checkout", err: true, text: "Kept the checkout of !482 with your changes: ~/.local/state/rever/worktrees/api-1f0c9a2e/482", tip: "Kept the checkout of !482 with your changes: ~/.local/state/rever/worktrees/api-1f0c9a2e/482 (click to dismiss)", act: () => clearNotice("checkout") })],
+  ["Mockup: checkout stays", "", () => notify({ key: "checkout", err: true, text: "The checkout of !482 has your changes, so it stays at 1e09bd4", tip: "The checkout of !482 has your changes, so it stays at 1e09bd4 (click to dismiss)", act: () => clearNotice("checkout") })],
   ...[["loading", "loading"], ["failed to load", "failed"], ["none open", "none"], ["more than 100", "cut"], ["listed", ""]].map(([name, key]) => [`Mockup: merge requests ${name}`, "", () => { S.mrNote = MR_NOTES[key]; setTimeout(() => $("targetPicker").click()); }]),
   ["Mockup: comments fail to load", "", () => { S.noThreads = true; jump(-1); }],
   ["Mockup: a comment is cut", "", () => { OVERVIEW.threads.push({ id: `g${S.nextDraft++}`, msgs: [{ who: "devbot", body: "test_refresh … ok\n".repeat(6) + "\nCut here: the rest is on GitLab" }] }); jump(-1); }],
@@ -2102,7 +2106,8 @@ const ACTIONS = () => [
   ["Mockup: GitHub pending review", "", () => notify({ key: "pending", text: "A pending review on GitHub has 2 comments", act: (e) => menu(e, [["Include its comments", "", () => { clearNotice("pending"); S.drafts.push({ id: S.nextDraft++, file: REFRESH, hunk: 0, start: 4, end: 4, body: "Is tokio already a direct dependency?", sugg: null }, { id: S.nextDraft++, file: null, general: true, body: "Looks good once the timeout is configurable.", sugg: null }); renderDiff(); renderTitle(); }], ["Discard it", "", () => clearNotice("pending")]]) })],
   ["Mockup: ssh host key unknown", "", () => notify({ key: "hostkey", err: true, text: "devbox: unknown host key", tip: "Connect once with ssh devbox in a terminal to trust the host key", act: () => { clearNotice("hostkey"); newTerm(); curTerm().input = "ssh devbox"; renderTerm(); } })],
   ["Mockup: review loading", "", loadReview],
-  ["Mockup: review fails to load", "", () => { S.load = "failed"; renderDiff(); }],
+  ["Mockup: review fails to load", "", () => { S.badToken = false; S.load = "failed"; renderDiff(); }],
+  ["Mockup: review fails, token rejected", "", () => { S.badToken = true; S.load = "failed"; renderDiff(); }],
   ["Mockup: your comment changes while an edit is pending", "", () => { const t = THREADS.find((t) => t.msgs.some((m) => m.who === "You")), m = t.msgs.find((m) => m.who === "You"); m.from = m.body; m.edit = m.body + " Two lines are enough."; m.body = "Fine as a constant."; jump(t.file); }],
   ["Mockup: the comment of a pending edit is gone", "", () => { S.drafts.push({ id: S.nextDraft++, general: true, lost: true, body: "Fine as a constant. Two lines are enough." }); renderTitle(); jump(-1); }],
   ["Mockup: the file of an outdated draft is gone", "", () => { S.drafts.push({ id: S.nextDraft++, general: true, outdated: true, old: "src/auth/legacy.rs:12", body: "Is anything still calling this?" }); renderTitle(); jump(-1); }],

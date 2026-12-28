@@ -96,6 +96,7 @@ pub enum Effect {
     Post(JobId, PostCall, Arc<[Draft]>),               // saves the drafts first; one post at a time, never cancelled
     Account(AccountCall), SaveAccount(Account), RemoveAccount(String),
     Agent(ChatId, AgentCall), McpReply(McpReqId, McpReply), Terminal(TerminalId, TerminalCall), Cancel(JobId),
+    LeaveMr(Arc<Path>, u64),                           // removes an MR's checkout unless you worked in it; opening the repository does it for what a crash left
 }
 
 pub struct State {
@@ -110,6 +111,7 @@ pub struct State {
     pub posts: Arc<BTreeMap<JobId, Post>>,             // what is on its way to the forge, or was refused; its text is a draft
     pub submission: Submission,                        // the Submit popover: the check, your drafts in the browser, the last reason; whether a submit runs is in `posts`
     pub terminals: Arc<[Terminal]>,                    // terminal_id, project_id, title, running or exited(code), grid handle
+    pub opening: Option<Opening>,                      // the file that waits for its MR's checkout
     pub notices: Arc<[Notice]>,                        // status-bar messages with ids, cleared by Tick or DismissNotice
     pub layout: Layout,                                // panels' open and size, window bounds; zen is not saved
 }
@@ -281,7 +283,7 @@ flowchart TD
 | HTTP | `reqwest` with its default rustls (aws-lc-rs and the platform verifier), `http2`, `socks`, `system-proxy`; custom CAs through `tls_certs_merge` | 0.13.5 | MIT/Apache | `octocrab`, `gitlab`: three auth, retry and error models over about 20 endpoints |
 | GitHub GraphQL | query strings and serde structs | — | — | `graphql_client`: codegen for about five queries |
 | Storage | JSON files through `serde_json`, replaced atomically with `tempfile` | — | — | `rusqlite`: a database for per-review documents nobody queries across (PLAN D28) |
-| Git | the system `git` CLI (≥ 2.40 here, ≥ 2.30 on remotes); paths as lossy UTF-8, so a non-UTF-8 name shows U+FFFD (bead rever-6eo) | — | — | `gix`: can't serve the ssh path (D5); `gix-attributes`: replaced by `check-attr --source` |
+| Git | the system `git` CLI (≥ 2.41 here, ≥ 2.30 on remotes); paths as lossy UTF-8, so a non-UTF-8 name shows U+FFFD (bead rever-6eo) | — | — | `gix`: can't serve the ssh path (D5); `gix-attributes`: replaced by `check-attr --source` |
 | Highlighting | `tree-sitter`, one crate per curated grammar (docs/research/crates.md lists the 23) | 0.27.2, from `vendor/` (A14) | MIT | `tree-sitter-language-pack`: mixed grammar licenses behind one label; `tree-sitter-highlight`: a query cannot be stopped |
 | Markdown depth and images | `markdown`, the parser the kit draws with, used in the core to measure nesting and to find images | 1.0.0 | MIT | a scanner of our own: 4 KB of `*` count as depth 1 for it and nest 1,003 deep in the kit |
 | Word diff | gpui-component's inline diff | - | - | `similar` for moving drafts: git's line diff already does it |

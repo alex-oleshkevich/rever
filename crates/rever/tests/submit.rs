@@ -940,6 +940,9 @@ async fn a_check_without_a_user_says_so(cx: &mut TestAppContext) {
 
     let reason = "The token lacks a permission: rever needs User: Read";
     assert_eq!(failed_check(&(env.state)()).as_deref(), Some(reason));
+    wait_until(cx, env.window, "the reason", |window, _| {
+        popover_texts(window, reason).len() == 1
+    });
     assert_eq!(in_popover(cx, env.window, reason), 1);
     assert!(send_disabled(cx, env.window));
 }
@@ -988,6 +991,9 @@ async fn an_unreachable_server_offers_retry(cx: &mut TestAppContext) {
     });
 
     let reason = failed_check(&(env.state)()).unwrap();
+    wait_until(cx, env.window, "the reason", |window, _| {
+        popover_texts(window, &reason).len() == 1
+    });
     assert_eq!(in_popover(cx, env.window, &reason), 1);
     assert_eq!(popover_buttons(cx, env.window, "Retry").len(), 1);
     assert!(send_disabled(cx, env.window));
@@ -1194,6 +1200,9 @@ async fn a_refused_submit_keeps_the_summary_as_a_draft(cx: &mut TestAppContext) 
     );
     assert_eq!(problem, reason);
     assert!(popover_open(cx, env.window));
+    wait_until(cx, env.window, "the reason", |window, _| {
+        popover_texts(window, &reason).len() == 1
+    });
     assert_eq!(in_popover(cx, env.window, &reason), 1);
     // Added after the live run: the summary's row is the first, or it seems lost
     let summary = popover_text(cx, env.window, "LGTM");
@@ -1725,6 +1734,9 @@ async fn a_refused_approval_stays_selected(cx: &mut TestAppContext) {
     );
     assert_eq!(problem, reason);
     assert!(popover_open(cx, env.window));
+    wait_until(cx, env.window, "the reason", |window, _| {
+        popover_texts(window, &reason).len() == 1
+    });
     assert_eq!(in_popover(cx, env.window, &reason), 1);
     wait_state(cx, &env, "no draft", |s| bodies(s).is_empty() && checked(s));
     wait_selected(cx, &env, "Approve");

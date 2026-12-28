@@ -270,9 +270,9 @@ Follow a change across pushes, including force-pushes. Needs: E17.
 
 An MR's files on disk, for the editor and the agent. Needs: E18.
 
-- 📋 A detached worktree per MR, on this computer or over ssh; hooks off (D30)
-- 📋 Removed when the review closes, unless it holds changes or a commit of yours
-- 📋 The notice about a missing or rejected account opens Accounts
+- ✅ A detached worktree per MR, made at the first Open in editor; hooks and filters off (D30)
+- ✅ Removed when the review closes, unless it holds changes or a commit of yours
+- ✅ The notice about a missing or rejected account opens Accounts
 
 ## E29. GitHub (L)
 
@@ -293,7 +293,7 @@ Review work where a coding agent runs on a server. Needs: E4, E11.
 - 📋 Host key, agent, passphrase and 2FA failures explained with fixes
 - 📋 Offline host: last snapshot stays readable, drafts keep working, retries with backoff
 - 📋 Export review over ssh
-- 📋 Open in editor for ssh sources
+- 📋 Open in editor for ssh sources, with an MR's checkout on the server
 
 ## E20. Forgejo and Gitea (M)
 

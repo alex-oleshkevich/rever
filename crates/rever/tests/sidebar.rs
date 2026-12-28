@@ -1201,16 +1201,21 @@ async fn binary_and_large_files_show_a_notice(cx: &mut TestAppContext) {
     open_explorer!(cx, env);
     click(cx, env.window, "entry-logo.png");
     wait_state!(env, |s| open_file_of(s).as_deref() == Some("logo.png"));
-    settle_frames(cx, env.window);
-    let binary = has_text(cx, env.window, "Binary file");
+    cx.wait_for(env.window, UI_TIMEOUT, |window, _| {
+        texts(window)
+            .iter()
+            .any(|shown| shown.text() == "Binary file")
+    })
+    .await;
 
     click(cx, env.window, "entry-big.txt");
     wait_state!(env, |s| open_file_of(s).as_deref() == Some("big.txt"));
-    settle_frames(cx, env.window);
-    let large = has_text(cx, env.window, "File too large to show");
-
-    assert!(binary);
-    assert!(large);
+    cx.wait_for(env.window, UI_TIMEOUT, |window, _| {
+        texts(window)
+            .iter()
+            .any(|shown| shown.text() == "File too large to show")
+    })
+    .await;
 }
 
 // GIVEN a FileView shown with a hand-built FileLoad::Failed("git: fatal: x") for "a/n.txt"

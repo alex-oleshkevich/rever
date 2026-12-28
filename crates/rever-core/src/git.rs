@@ -26,7 +26,7 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 
-use crate::{moves::moves, mr::is_sha, spawn};
+use crate::{checkout::Checkouts, moves::moves, mr::is_sha, spawn};
 
 const CHECK_TIMEOUT_SECS: u64 = 5;
 const CONTEXT_LINES: u32 = 3;
@@ -69,11 +69,17 @@ pub(crate) struct Git {
     search_path: Option<OsString>,
     home_dir: Option<PathBuf>,
     program: Arc<Mutex<Option<PathBuf>>>,
+    pub(crate) checkouts: Checkouts,
 }
 
 impl Git {
-    pub(crate) fn new(search_path: Option<OsString>, home_dir: Option<PathBuf>) -> Git {
+    pub(crate) fn new(
+        search_path: Option<OsString>,
+        home_dir: Option<PathBuf>,
+        state_dir: &Path,
+    ) -> Git {
         Git {
+            checkouts: Checkouts::new(state_dir),
             search_path,
             home_dir,
             program: Arc::default(),
@@ -138,11 +144,20 @@ impl Git {
     ) -> impl Future<Output = Result<GitOutput, String>> + Send + 'static {
         let program = self.program();
         let home_dir = self.home_dir.clone();
+        let checkouts = self.checkouts.clone();
         async move {
             let program = program.ok_or_else(|| "git not found".to_string())?;
             let cli = Cli { program };
             match job {
-                GitJob::OpenRepo { path } => cli.open_repo(&path, home_dir.as_deref()).await,
+                GitJob::OpenRepo { path } => {
+                    let opened = cli.open_repo(&path, home_dir.as_deref()).await?;
+                    if let GitOutput::Repo(repo) = &opened {
+                        let repo = repo.path.clone();
+                        // on its own: the project doesn't wait for it
+                        tokio::spawn(async move { checkouts.sweep(&cli, &repo).await });
+                    }
+                    Ok(opened)
+                }
                 GitJob::LoadReview {
                     repo,
                     target,
@@ -174,6 +189,9 @@ impl Git {
                         to,
                         since,
                     })
+                }
+                GitJob::CheckOut { repo, number, sha } => {
+                    checkouts.check_out(&cli, &repo, number, &sha).await
                 }
             }
         }
@@ -254,6 +272,14 @@ fn diff_args(context_lines: u32, hide_whitespace: bool, tail: &[&str]) -> Vec<Os
     }
     args.extend(tail.iter().map(OsString::from));
     args
+}
+
+// attributes can name a filter or a merge driver, programs to run: none are read
+pub(crate) fn no_attributes(command: &mut Command) {
+    command
+        .args(["-c", "core.attributesFile=/dev/null"])
+        .env("GIT_ATTR_SOURCE", empty_tree())
+        .env("GIT_ATTR_NOSYSTEM", "1");
 }
 
 fn empty_tree() -> &'static str {
@@ -673,15 +699,10 @@ impl Cli {
         from: &DiffRefs,
         onto: &str,
     ) -> Result<Option<String>, String> {
-        // attributes can name a merge driver, a program to run: none are read
         let mut command = self.command(repo);
-        command
-            .env("GIT_ATTR_SOURCE", empty_tree())
-            .env("GIT_ATTR_NOSYSTEM", "1");
+        no_attributes(&mut command);
         let merge_base = format!("--merge-base={}", from.base_sha);
         let args = argv(&[
-            "-c",
-            "core.attributesFile=/dev/null",
             "-c",
             // empty is git's own merge; "text" could be a driver of that name
             "merge.default=",

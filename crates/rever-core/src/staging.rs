@@ -582,7 +582,7 @@ fn user_command(program: &Path, repo: &Path) -> Command {
 }
 
 // output goes to a file: a pipe kills a hook that outlives rever, and hangs on a process it leaves
-async fn exec(
+pub(crate) async fn exec(
     mut command: Command,
     dir: &Path,
     input: &[u8],

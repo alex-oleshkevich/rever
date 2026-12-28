@@ -10,7 +10,7 @@ use std::{
 
 use rever_model::{
     Effect, ForgeCall, ForgeWrite, GitJob, GitOutput, JobId, Msg, Outcome, PostReply, State,
-    Target, UiMsg, update,
+    Target, UiMsg, leave_mr, update,
 };
 use tokio::{
     select,
@@ -20,7 +20,10 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 
-use crate::{editor, forge, git::Git, keymap, mr, post, settings, store, tokens::Tokens};
+use crate::{
+    checkout::checkouts_dir, editor, forge, git::Git, keymap, mr, post, settings, store,
+    tokens::Tokens,
+};
 
 const RESULTS_CAPACITY: usize = 64;
 const WRITE_START_SECS: u64 = 3;
@@ -65,6 +68,9 @@ pub async fn run(
         }
     }
 
+    if let Some(effect) = leave_mr(&mut state) {
+        effects_tx.send(effect).ok();
+    }
     drop(effects_tx);
     drop(results);
     effects_task.await.ok();
@@ -89,7 +95,8 @@ async fn effects_task(
                     | GitJob::ListFiles { .. }
                     | GitJob::ReadFile { .. }
                     | GitJob::MoveDrafts { .. }
-                    | GitJob::FindNew { .. } => None,
+                    | GitJob::FindNew { .. }
+                    | GitJob::CheckOut { .. } => None,
                 };
                 let work = git_task(job_id, target, git.job(job), results.clone());
                 let handle = tokio::spawn(work);
@@ -340,12 +347,36 @@ async fn effects_task(
                 let visual = paths.visual.clone();
                 let editor = paths.editor.clone();
                 let search_path = paths.search_path.clone();
+                let checkouts = checkouts_dir(&paths.state_dir);
                 let results = results.clone();
                 tokio::spawn(async move {
-                    if let Err(text) = editor::open(path, line, visual, editor, search_path).await {
+                    let opened =
+                        editor::open(path, line, visual, editor, search_path, checkouts).await;
+                    if let Err(text) = opened {
                         results.send(Msg::ActionFailed(text)).await.ok();
                     }
                 });
+                None
+            }
+            // never in `jobs`, and quitting waits until a removal runs
+            Effect::LeaveMr(repo, number) => {
+                let (started, start) = oneshot::channel();
+                let git = git.clone();
+                let results = results.clone();
+                tokio::spawn(async move {
+                    let Some(cli) = git.cli() else {
+                        return;
+                    };
+                    let kept = git.checkouts.leave(&cli, &repo, number, started).await;
+                    if let Some(folder) = kept {
+                        let text = format!(
+                            "Kept the checkout of !{number} with your changes: {}",
+                            folder.display()
+                        );
+                        results.send(Msg::ActionFailed(text)).await.ok();
+                    }
+                });
+                writes.push(start);
                 None
             }
         };
@@ -420,6 +451,13 @@ async fn git_task(
             "files listed"
         ),
         Ok(GitOutput::File(_)) => info!(job_id = job_id.0, elapsed_ms, "file read"),
+        Ok(GitOutput::CheckedOut { folder, stays_at }) => info!(
+            job_id = job_id.0,
+            folder = ?folder,
+            stays_at = ?stays_at,
+            elapsed_ms,
+            "checked out"
+        ),
         Ok(GitOutput::Moved { moves, .. }) => info!(
             job_id = job_id.0,
             drafts = moves.len(),

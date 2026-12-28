@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::account::NO_ACCOUNT;
 use crate::draft::{Draft, move_drafts};
 use crate::pushes::{Pushes, find_new};
 use crate::review::{
@@ -245,7 +246,7 @@ fn forge_projects(repo: &Repo, accounts: &[Account]) -> Vec<ForgeProject> {
 }
 
 pub(crate) fn no_account(host: &str, ssh: bool) -> String {
-    let text = format!("No GitLab account for {host}. Add it in Settings, Accounts");
+    let text = format!("{NO_ACCOUNT}{host}. Add it in Settings, Accounts");
     if ssh {
         format!(
             "{text}. For an ssh alias, add an https remote with the server's real name, then reopen the project"

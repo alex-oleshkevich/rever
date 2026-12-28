@@ -15,8 +15,9 @@ pub(crate) async fn open(
     visual: Option<OsString>,
     editor: Option<OsString>,
     search_path: Option<OsString>,
+    checkouts_dir: PathBuf,
 ) -> Result<(), String> {
-    launch(&path, line, visual, editor, search_path)
+    launch(&path, line, visual, editor, search_path, &checkouts_dir)
         .await
         .inspect_err(|error| warn!(error = %error, "editor open failed"))
 }
@@ -27,11 +28,19 @@ async fn launch(
     visual: Option<OsString>,
     editor: Option<OsString>,
     search_path: Option<OsString>,
+    checkouts_dir: &Path,
 ) -> Result<(), String> {
     let io_error = |error: io::Error| format!("Couldn't open in editor: {error}");
     if !path.exists() {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         return Err(format!("Couldn't open in editor: {name} isn't on disk"));
+    }
+    // the MR chooses where a link in its checkout points, maybe to a file of yours
+    if path.starts_with(checkouts_dir) && !stays_in(path, checkouts_dir) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        return Err(format!(
+            "Couldn't open in editor: {name} leads out of the checkout"
+        ));
     }
     let (program, argv) = candidates(visual.as_deref(), editor.as_deref())
         .into_iter()
@@ -65,6 +74,13 @@ async fn launch(
         return Err(format!("Couldn't open in editor: {name} failed ({status})"));
     }
     Ok(())
+}
+
+fn stays_in(path: &Path, dir: &Path) -> bool {
+    match (path.canonicalize(), dir.canonicalize()) {
+        (Ok(path), Ok(dir)) => path.starts_with(dir),
+        _ => false,
+    }
 }
 
 fn candidates(visual: Option<&OsStr>, editor: Option<&OsStr>) -> Vec<Vec<String>> {

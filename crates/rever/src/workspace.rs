@@ -32,10 +32,10 @@ use gpui_kit::{
 };
 use rever_core::{
     Anchor as DraftAnchor, Appearance, Change, Core, DiffView, DraftId, Files, ForgeWrite,
-    GitCheck, JobId, Layout, Listing, Load, PanelLayout, Part, PostState, Project, ProjectLoad,
-    Rebase, Refresh, Repo, Review, Setting, Settings, Source, State, Target, Theme, UiMsg, Verdict,
-    WindowLayout, Work, active_settings, blocked, has_hidden_new, is_shown, new_target,
-    reads_as_mr, target_choices,
+    GitCheck, JobId, Layout, Listing, Load, Page, PanelLayout, Part, PostState, Project,
+    ProjectLoad, Rebase, Refresh, Repo, Review, Setting, Settings, Source, State, Target, Theme,
+    UiMsg, Verdict, WindowLayout, Work, about_account, active_settings, blocked, has_hidden_new,
+    is_shown, new_target, reads_as_mr, target_choices,
 };
 use rever_ui::{
     EMPTY_MAX_WIDTH, KIT_REM_SCALE, Metrics, Palette, Panel, Panels, PanelsChanged, PickerOpened,
@@ -89,6 +89,7 @@ const TOGGLE_RADIUS: f32 = 4.;
 const HEAD_BUTTON_HEIGHT: f32 = 24.;
 const MESSAGE_PADDING: f32 = 2.;
 const NOTICE_GAP: f32 = 2.;
+const FAILED_BUTTON_GAP: f32 = 8.;
 const TITLE_GAP: f32 = 2.;
 const START_PADDING: f32 = 24.;
 const START_WIDTH: f32 = 440.;
@@ -224,7 +225,7 @@ fn running_job(state: &State) -> Option<JobId> {
     match (&review.load, &review.threads.load, state.refresh) {
         (Load::Loading { job_id }, ..) | (_, Load::Loading { job_id }, _) => Some(*job_id),
         (.., Refresh::Running(job_id)) => Some(job_id),
-        _ => None,
+        _ => state.opening.as_ref().map(|opening| opening.job_id),
     }
 }
 
@@ -292,6 +293,7 @@ enum SettingsWindow {
     Opening,
     Open {
         handle: AnyWindowHandle,
+        view: Entity<SettingsView>,
         _closed: Subscription,
     },
 }
@@ -1602,16 +1604,22 @@ impl Workspace {
         }
     }
 
-    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_settings(&mut self, page: Option<Page>, window: &mut Window, cx: &mut Context<Self>) {
         if self.close_pickers(window, cx) {
             self.restore_focus(window, cx);
         }
 
         match &self.settings_window {
             SettingsWindow::Opening => return,
-            SettingsWindow::Open { handle, .. } => {
+            SettingsWindow::Open { handle, view, .. } => {
+                let view = view.clone();
                 handle
-                    .update(cx, |_, window, _| window.activate_window())
+                    .update(cx, |_, window, cx| {
+                        window.activate_window();
+                        if page == Some(Page::Accounts) {
+                            view.update(cx, |view, cx| view.show_accounts(window, cx));
+                        }
+                    })
                     .ok();
                 return;
             }
@@ -1622,13 +1630,17 @@ impl Workspace {
         let core = self.core.clone();
         let options = settings_window_options(cx);
         let opened = gpui_kit::open_window(options, cx, move |window, cx| {
-            cx.new(|cx| SettingsView::new(core, window, cx))
+            let view = cx.new(|cx| SettingsView::new(core, window, cx));
+            if page == Some(Page::Accounts) {
+                view.update(cx, |view, cx| view.show_accounts(window, cx));
+            }
+            view
         });
         cx.spawn(async move |this, cx| {
             let opened = opened.await;
             this.update(cx, |this, cx| {
                 this.settings_window = match opened {
-                    Ok((handle, _)) => {
+                    Ok((handle, view)) => {
                         debug!("settings window opened");
                         let workspace = cx.weak_entity();
                         let closed = cx.on_window_closed(move |cx, window_id| {
@@ -1642,6 +1654,7 @@ impl Workspace {
                         });
                         SettingsWindow::Open {
                             handle,
+                            view,
                             _closed: closed,
                         }
                     }
@@ -1660,6 +1673,9 @@ impl Workspace {
         let parsing = self.diff_on_screen() && !self.review_pane.read(cx).is_ready();
         if !self.loading_note || (running_job(&self.state).is_none() && !parsing) {
             return None;
+        }
+        if let Some(opening) = &self.state.opening {
+            return Some(format!("Checking out !{}…", opening.number));
         }
         let project = active_project(&self.state)?;
         let what = match &project.load {
@@ -1688,8 +1704,19 @@ impl Workspace {
         let retry = outline_button("retry-load", "Retry", cx)
             .on_click(cx.listener(move |this, _, _, cx| this.send(retry.clone(), cx)));
 
+        let accounts = about_account(&error).then(|| {
+            outline_button("open-accounts", "Open Accounts", cx).on_click(cx.listener(
+                |this, _, window, cx| this.open_settings(Some(Page::Accounts), window, cx),
+            ))
+        });
+
         failed_state(title, display_text(&error), cx)
-            .child(retry)
+            .child(
+                h_flex()
+                    .gap(px(FAILED_BUTTON_GAP))
+                    .child(retry)
+                    .children(accounts),
+            )
             .into_any_element()
     }
 
@@ -1711,7 +1738,7 @@ impl Workspace {
             key_text(&OpenSettings, cx),
             cx,
         )
-        .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)));
+        .on_click(cx.listener(|this, _, window, cx| this.open_settings(None, window, cx)));
         let shortcuts = start_row(
             "start-shortcuts",
             "Keyboard shortcuts",
@@ -1878,7 +1905,7 @@ impl Workspace {
     fn blocker(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let detail = match &self.state.git {
             GitCheck::Ready => return None,
-            GitCheck::Missing => "No git found on PATH. Install git 2.40 or newer with your package manager, then retry.".to_string(),
+            GitCheck::Missing => "No git found on PATH. Install git 2.41 or newer with your package manager, then retry.".to_string(),
             GitCheck::TooOld { version, path } => format!(
                 "Found git {version} at {}. Install a newer git with your package manager, then retry.",
                 path.display()
@@ -1905,7 +1932,7 @@ impl Workspace {
                                     EmptyTitle::new()
                                         .text_base()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .child("rever needs git 2.40 or newer"),
+                                        .child("rever needs git 2.41 or newer"),
                                 )
                                 .description(EmptyDescription::new().text_base().child(detail)),
                         )
@@ -2741,15 +2768,24 @@ impl Render for Workspace {
                 let notice_id = notice.notice_id;
                 let color = cx.global::<Palette>().error;
                 let text = display_text(&notice.text);
+                let account = about_account(&notice.text);
+                let click = if account {
+                    "click to open Accounts"
+                } else {
+                    "click to dismiss"
+                };
                 let button = notice_button(("notice", notice_id.0), text.clone(), color, cx)
                     .min_w_0()
-                    .on_click(cx.listener(move |this, _, _, _| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.core.send(UiMsg::DismissNotice(notice_id));
+                        if account {
+                            this.open_settings(Some(Page::Accounts), window, cx);
+                        }
                     }));
                 div()
                     .id(("notice-tip", notice_id.0))
                     .min_w_0()
-                    .tooltip(text_tooltip(format!("{text} (click to dismiss)").into()))
+                    .tooltip(text_tooltip(format!("{text} ({click})").into()))
                     .child(button)
             })
             .collect::<Vec<_>>();
@@ -3060,9 +3096,9 @@ impl Render for Workspace {
                 this.open(Overlay::Shortcuts, window, cx)
             }))
             .on_action(cx.listener(|this, _: &OpenFolder, _, cx| this.open_folder(cx)))
-            .on_action(
-                cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
-            )
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.open_settings(None, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &ClosePalette, window, cx| this.escape(window, cx)))
             .child(title)
             .when_some(blocker, |root, blocker| root.child(blocker))

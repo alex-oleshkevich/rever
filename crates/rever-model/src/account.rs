@@ -5,6 +5,17 @@ use serde::Deserialize;
 
 use crate::{Effect, State};
 
+pub const REJECTED_TOKEN: &str = " rejected the token: ";
+pub const NO_TOKEN: &str = "No token for ";
+pub const LACKS_PERMISSION: &str = "The token lacks a permission: ";
+pub const NO_ACCOUNT: &str = "No GitLab account for ";
+
+pub fn about_account(text: &str) -> bool {
+    [REJECTED_TOKEN, NO_TOKEN, LACKS_PERMISSION, NO_ACCOUNT]
+        .iter()
+        .any(|phrase| text.contains(phrase))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Account {
     pub url: String,

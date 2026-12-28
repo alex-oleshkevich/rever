@@ -697,13 +697,20 @@ fn target_choices_table() {
 fn git_version_table() {
     let path = Path::new("/usr/bin/git");
     let cases = [
-        ("git version 2.40.0\n", GitCheck::Ready),
+        ("git version 2.41.0\n", GitCheck::Ready),
         ("git version 2.45.1.windows.1\n", GitCheck::Ready),
         ("git version 3.0.0\n", GitCheck::Ready),
         (
             "git version 2.34.1\n",
             GitCheck::TooOld {
                 version: "2.34.1".into(),
+                path: path.into(),
+            },
+        ),
+        (
+            "git version 2.40.4\n",
+            GitCheck::TooOld {
+                version: "2.40.4".into(),
                 path: path.into(),
             },
         ),

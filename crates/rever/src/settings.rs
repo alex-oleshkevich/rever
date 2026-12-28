@@ -430,6 +430,12 @@ impl SettingsView {
         }
     }
 
+    // project scope has no Accounts page
+    pub(crate) fn show_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_scope(Scope::User, window, cx);
+        self.go(Page::Accounts, window, cx);
+    }
+
     fn go(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
         self.search

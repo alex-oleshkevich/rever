@@ -1,3 +1,4 @@
+mod checkout;
 mod editor;
 mod forge;
 mod git;
@@ -39,15 +40,15 @@ pub use rever_model::{
     BrowserDraft, Change, Commit, Control, DiffRefs, DiffView, Draft, DraftId, DraftInput, Entry,
     FileDiff, FileKind, FileLoad, FileStatus, FileText, Files, ForgeWrite, GitAction, GitCheck,
     GitWrite, HunkAction, JobId, Layout, LineRef, LineSide, Listing, Load, Mr, MrGroups, MrInfo,
-    MrList, MrState, Note, Notice, NoticeId, NoticeSource, OpenFile, Outcome, Page, PanelLayout,
-    Part, Past, Post, PostCall, PostReply, PostState, Project, ProjectId, ProjectLoad,
+    MrList, MrState, Note, Notice, NoticeId, NoticeSource, OpenFile, Opening, Outcome, Page,
+    PanelLayout, Part, Past, Post, PostCall, PostReply, PostState, Project, ProjectId, ProjectLoad,
     ProjectSettings, Push, PushTo, Pushes, REGISTRY, Rebase, Refresh, Remote, Repo, Review,
     ReviewDraft, ReviewId, SavedMessage, Scope, Secret, SeenFile, Setting, SettingKey, SettingSpec,
     Settings, Since, Source, Spot, Staging, State, Stored, Submission, SubmitInput, Target, Theme,
-    Thread, ThreadList, Threads, UiMsg, Verdict, WindowLayout, Work, WriteError, active_settings,
-    batch_ssh, blocked, commit_span, compare, display_lines, first_new_push, has_hidden_new,
-    is_shown, is_viewed, link_url, new_target, outgoing, plain_output, read_status, reads_as_mr,
-    settings_pages, settings_rows, settings_search, starts_collapsed, target_choices,
+    Thread, ThreadList, Threads, UiMsg, Verdict, WindowLayout, Work, WriteError, about_account,
+    active_settings, batch_ssh, blocked, commit_span, compare, display_lines, first_new_push,
+    has_hidden_new, is_shown, is_viewed, link_url, new_target, outgoing, plain_output, read_status,
+    reads_as_mr, settings_pages, settings_rows, settings_search, starts_collapsed, target_choices,
 };
 pub use tokens::OpenKeyring;
 
@@ -156,7 +157,11 @@ impl Core {
             .enable_time()
             .build()?;
         let search_path = config.search_path.clone();
-        let git = Git::new(config.search_path, config.home_dir.clone());
+        let git = Git::new(
+            config.search_path,
+            config.home_dir.clone(),
+            &config.state_dir,
+        );
         state.git = thread::scope(|scope| scope.spawn(|| runtime.block_on(git.check())).join())
             .unwrap_or(GitCheck::Missing);
 

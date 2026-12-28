@@ -12,9 +12,10 @@ use crate::submit::Submission;
 use crate::thread::{MrInfo, Threads, load_threads};
 use crate::{Effect, NoticeSource, Settings, State, show_notice};
 
-const MIN_GIT: (u32, u32) = (2, 40);
+const MIN_GIT: (u32, u32) = (2, 41);
 const HUGE_CHANGED_LINES: u32 = 5_000;
 const MAX_PROJECTS: usize = 50;
+const SHORT_SHA: usize = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ProjectId(pub u64);
@@ -278,6 +279,19 @@ pub enum GitJob {
         reviewed: Arc<str>,
         to: DiffRefs,
     },
+    CheckOut {
+        repo: Arc<Path>,
+        number: u64,
+        sha: Arc<str>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opening {
+    pub job_id: JobId,
+    pub number: u64,
+    pub path: Arc<str>,
+    pub line: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -302,6 +316,10 @@ pub enum GitOutput {
     Compared {
         files: Arc<[Arc<FileDiff>]>,
         conflicts: bool,
+    },
+    CheckedOut {
+        folder: Arc<Path>,
+        stays_at: Option<Arc<str>>,
     },
 }
 
@@ -456,7 +474,8 @@ pub(crate) fn open_project(state: &mut State, source: Source) -> Vec<Effect> {
     };
     let project_id = project.project_id;
     let job_id = JobId(take_id(state));
-    let mut effects = close_review(state);
+    let mut effects: Vec<Effect> = leave_mr(state).into_iter().collect();
+    effects.extend(close_review(state));
 
     project.load = ProjectLoad::Loading { job_id };
     projects.insert(0, project);
@@ -571,7 +590,16 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
         _ => None,
     };
 
-    let mut effects = close_review(state);
+    let leaves = state
+        .reviews
+        .values()
+        .any(|old| old.project_id != project_id || old.history != history);
+    let mut effects: Vec<Effect> = leaves
+        .then(|| leave_mr(state))
+        .flatten()
+        .into_iter()
+        .collect();
+    effects.extend(close_review(state));
     let review_id = ReviewId(take_id(state));
     let job_id = JobId(take_id(state));
     let review = Review {
@@ -632,6 +660,10 @@ pub(crate) fn git_done(
     job_id: JobId,
     result: Result<GitOutput, String>,
 ) -> Vec<Effect> {
+    if let Some(opening) = state.opening.take_if(|opening| opening.job_id == job_id) {
+        return checked_out(state, &opening, result);
+    }
+
     // no job id is kept: the answer names the version it was made for
     let result = match result {
         Ok(GitOutput::Moved { to, moves }) => return drafts_moved(state, &to, moves),
@@ -708,7 +740,8 @@ pub(crate) fn git_done(
                 | GitOutput::Paths(_)
                 | GitOutput::File(_)
                 | GitOutput::Moved { .. }
-                | GitOutput::New { .. },
+                | GitOutput::New { .. }
+                | GitOutput::CheckedOut { .. },
             ) => {
                 review.load = Load::Failed("git: unexpected output".into());
             }
@@ -742,7 +775,8 @@ pub(crate) fn git_done(
                 | GitOutput::File(_)
                 | GitOutput::Moved { .. }
                 | GitOutput::New { .. }
-                | GitOutput::Compared { .. },
+                | GitOutput::Compared { .. }
+                | GitOutput::CheckedOut { .. },
             ) => Listing::Failed("git: unexpected output".into()),
             Err(text) => Listing::Failed(text.into()),
         };
@@ -767,7 +801,8 @@ pub(crate) fn git_done(
                 | GitOutput::Paths(_)
                 | GitOutput::Moved { .. }
                 | GitOutput::New { .. }
-                | GitOutput::Compared { .. },
+                | GitOutput::Compared { .. }
+                | GitOutput::CheckedOut { .. },
             ) => FileLoad::Failed("git: unexpected output".into()),
             Err(text) => FileLoad::Failed(text.into()),
         };
@@ -785,7 +820,8 @@ fn project_done(state: &mut State, index: usize, result: Result<GitOutput, Strin
             | GitOutput::File(_)
             | GitOutput::Moved { .. }
             | GitOutput::New { .. }
-            | GitOutput::Compared { .. },
+            | GitOutput::Compared { .. }
+            | GitOutput::CheckedOut { .. },
         ) => Err("git: unexpected output".into()),
         Err(text) => Err(text),
     };
@@ -831,6 +867,41 @@ fn project_done(state: &mut State, index: usize, result: Result<GitOutput, Strin
         effects.extend(open_review(state, project_id, default_target(&repo)));
     }
     effects
+}
+
+fn checked_out(
+    state: &mut State,
+    opening: &Opening,
+    result: Result<GitOutput, String>,
+) -> Vec<Effect> {
+    let number = opening.number;
+    let error = match result {
+        Ok(GitOutput::CheckedOut { folder, stays_at }) => {
+            if let Some(sha) = stays_at {
+                let sha: String = sha.chars().take(SHORT_SHA).collect();
+                let text =
+                    format!("The checkout of !{number} has your changes, so it stays at {sha}");
+                show_notice(state, NoticeSource::Action, text);
+            }
+            return vec![Effect::OpenInEditor(
+                folder.join(&*opening.path),
+                opening.line,
+            )];
+        }
+        Ok(
+            GitOutput::Repo(_)
+            | GitOutput::Review { .. }
+            | GitOutput::Paths(_)
+            | GitOutput::File(_)
+            | GitOutput::Moved { .. }
+            | GitOutput::New { .. }
+            | GitOutput::Compared { .. },
+        ) => "git: unexpected output".into(),
+        Err(error) => error,
+    };
+    let text = format!("Couldn't check out !{number}: {error}");
+    show_notice(state, NoticeSource::Action, text);
+    Vec::new()
 }
 
 fn save_projects(state: &State) -> Effect {
@@ -1141,10 +1212,20 @@ pub(crate) fn close_file(state: &mut State, review_id: ReviewId) -> Vec<Effect> 
     }
 }
 
+pub fn leave_mr(state: &mut State) -> Option<Effect> {
+    state.opening = None;
+    let review = state.reviews.values().next()?;
+    let Target::Mr { number, .. } = review.history else {
+        return None;
+    };
+    let repo = repo_path(state, review.project_id)?;
+    Some(Effect::LeaveMr(repo, number))
+}
+
 pub(crate) fn open_in_editor(
-    state: &State,
+    state: &mut State,
     review_id: ReviewId,
-    path: &str,
+    path: Arc<str>,
     line: u32,
 ) -> Vec<Effect> {
     let Some(review) = state.reviews.get(&review_id) else {
@@ -1153,7 +1234,26 @@ pub(crate) fn open_in_editor(
     let Some(repo) = repo_path(state, review.project_id) else {
         return Vec::new();
     };
-    vec![Effect::OpenInEditor(repo.join(path), line)]
+    let Target::Mr { number, .. } = review.history else {
+        return vec![Effect::OpenInEditor(repo.join(&*path), line)];
+    };
+    let Some(diff_refs) = &review.diff_refs else {
+        return Vec::new();
+    };
+    if let Some(opening) = &mut state.opening {
+        opening.path = path;
+        opening.line = line;
+        return Vec::new();
+    }
+    let sha = diff_refs.head_sha.clone();
+    let job_id = JobId(take_id(state));
+    state.opening = Some(Opening {
+        job_id,
+        number,
+        path,
+        line,
+    });
+    vec![Effect::Git(job_id, GitJob::CheckOut { repo, number, sha })]
 }
 
 pub(crate) fn repo_path(state: &State, project_id: ProjectId) -> Option<Arc<Path>> {

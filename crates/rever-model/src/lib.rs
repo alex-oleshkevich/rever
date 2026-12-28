@@ -16,7 +16,8 @@ mod submit;
 mod thread;
 
 pub use account::{
-    Account, AccountCall, AccountCheck, AccountError, AccountInput, AccountReply, Secret,
+    Account, AccountCall, AccountCheck, AccountError, AccountInput, AccountReply, LACKS_PERMISSION,
+    NO_ACCOUNT, NO_TOKEN, REJECTED_TOKEN, Secret, about_account,
 };
 pub use draft::{
     Anchor, Draft, DraftId, DraftInput, Hunk, LineRef, LineSide, SavedReview, Stored, counterpart,
@@ -34,9 +35,9 @@ use refresh::Next;
 pub use refresh::Refresh;
 pub use review::{
     Branch, Commit, FileDiff, FileKind, FileLoad, FileStatus, FileText, GitCheck, GitJob,
-    GitOutput, JobId, Listing, Load, OpenFile, Project, ProjectId, ProjectLoad, Remote, Repo,
-    Review, ReviewId, Source, Target, active_settings, commit_span, default_target, is_shown,
-    is_viewed, starts_collapsed, target_choices, tree_order,
+    GitOutput, JobId, Listing, Load, OpenFile, Opening, Project, ProjectId, ProjectLoad, Remote,
+    Repo, Review, ReviewId, Source, Target, active_settings, commit_span, default_target, is_shown,
+    is_viewed, leave_mr, starts_collapsed, target_choices, tree_order,
 };
 pub use staging::{
     Change, Entry, Files, GitAction, GitWrite, HunkAction, Part, PushTo, SavedMessage, SeenFile,
@@ -488,6 +489,8 @@ pub struct State {
     pub refresh: Refresh,
     // the history whose shown version is behind
     pub newer: Option<Target>,
+    // the file that waits for its checkout
+    pub opening: Option<Opening>,
     next: Option<Next>,
     // the refs the thread list on screen was read against
     listed_refs: Option<DiffRefs>,
@@ -603,6 +606,8 @@ pub enum Effect {
     Account(AccountCall),
     SaveAccount(Account),
     RemoveAccount(String),
+    // removes the checkout of an MR, unless somebody worked in it
+    LeaveMr(Arc<Path>, u64),
 }
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
@@ -772,7 +777,7 @@ fn step(state: &mut State, msg: Msg) -> Vec<Effect> {
         Msg::Ui(UiMsg::EditSettingsFile) => vec![Effect::OpenSettingsFile],
         Msg::Ui(UiMsg::OpenInEditor(review_id, path, line)) => {
             retain_notices(state, |notice| notice.source != NoticeSource::Action);
-            review::open_in_editor(state, review_id, &path, line)
+            review::open_in_editor(state, review_id, path, line)
         }
         Msg::Ui(UiMsg::SaveDraft(review_id, input)) => draft::save_draft(state, review_id, input),
         Msg::Ui(UiMsg::DeleteDraft(review_id, draft_id)) => {
