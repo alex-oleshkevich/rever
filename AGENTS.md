@@ -113,6 +113,6 @@ markdown TODO lists, no memory files. Run `bd prime` when context is missing.
 1. `just fmt`, then `just verify` clean with zero warnings.
 2. Delete dead code; fix any doc the change made false (`PLAN.md`, `docs/architecture.md`,
    `FEATURES.md` status, the mockup).
-3. File beads for remaining work and update the status of what was worked on.
+3. Finish leftovers inside the current bead and update its status.
 4. Merge the pull request, then hand off: changed files, what was verified, bead status, the pull
    request.
