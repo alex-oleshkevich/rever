@@ -2040,7 +2040,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:75ba80142a7946a52b2a841b5d0c3a5dda45a2adc8910baeda20ed07cf6c55ca
+  content_hash: sha256:c8f85ea552650b34857ba81eac1700f951432557192dd588e63fb77945e74595
 - kind: project-relative
   target: claude
   value: .claude/skills/work-loop
@@ -2058,7 +2058,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:01c770e48f51a8688b9b375bb717014d237f7b1d690a49ecd9e74cc251259238
+  content_hash: sha256:e08e968ecb1e13c8313eaabe0820d65c807109097ea21b62dc9ef37a4896a470
 - kind: project-relative
   target: codex
   value: .agents/skills/acp
@@ -3381,7 +3381,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:75ba80142a7946a52b2a841b5d0c3a5dda45a2adc8910baeda20ed07cf6c55ca
+  content_hash: sha256:c8f85ea552650b34857ba81eac1700f951432557192dd588e63fb77945e74595
 - kind: project-relative
   target: codex
   value: .agents/skills/work-loop
@@ -3399,7 +3399,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:01c770e48f51a8688b9b375bb717014d237f7b1d690a49ecd9e74cc251259238
+  content_hash: sha256:e08e968ecb1e13c8313eaabe0820d65c807109097ea21b62dc9ef37a4896a470
 local_deployed_files:
 - .agents/skills/acp
 - .agents/skills/acp/SKILL.md
@@ -3464,8 +3464,8 @@ local_deployed_file_hashes:
   .agents/skills/rever-ui/references/review-patterns.md: sha256:7990f2c96dc510a43df334a5aea7f650847dafa557caf90e79046111bc2cf06b
   .agents/skills/rever-ui/scripts/contrast.py: sha256:d7f6b6b79b68596b9e3d188f88e61a5ad8de17c2ca22bcfda9ec8882d673cca2
   .agents/skills/testing/SKILL.md: sha256:6dce3ca9eac2215ff6bf7430a04c9ed4811c1bc037b3b45a4e2424dc5d339e4f
-  .agents/skills/work-in-team/SKILL.md: sha256:75ba80142a7946a52b2a841b5d0c3a5dda45a2adc8910baeda20ed07cf6c55ca
-  .agents/skills/work-loop/SKILL.md: sha256:01c770e48f51a8688b9b375bb717014d237f7b1d690a49ecd9e74cc251259238
+  .agents/skills/work-in-team/SKILL.md: sha256:c8f85ea552650b34857ba81eac1700f951432557192dd588e63fb77945e74595
+  .agents/skills/work-loop/SKILL.md: sha256:e08e968ecb1e13c8313eaabe0820d65c807109097ea21b62dc9ef37a4896a470
   .claude/skills/acp/SKILL.md: sha256:b7ff012b59e2029a8390e999c93a6099dab7b31d7a8dace4e31dd35f185113e0
   .claude/skills/code-style/SKILL.md: sha256:4e954b753aa37bf01ec2249895dfefdf5761cd72deab4d2fa1fd376b33a3df3f
   .claude/skills/diff-view/SKILL.md: sha256:ae51e7bb17b48ea6539e044d97d5be030de736b4124a885c51e8ec57442eb4dc
@@ -3478,5 +3478,5 @@ local_deployed_file_hashes:
   .claude/skills/rever-ui/references/review-patterns.md: sha256:7990f2c96dc510a43df334a5aea7f650847dafa557caf90e79046111bc2cf06b
   .claude/skills/rever-ui/scripts/contrast.py: sha256:d7f6b6b79b68596b9e3d188f88e61a5ad8de17c2ca22bcfda9ec8882d673cca2
   .claude/skills/testing/SKILL.md: sha256:6dce3ca9eac2215ff6bf7430a04c9ed4811c1bc037b3b45a4e2424dc5d339e4f
-  .claude/skills/work-in-team/SKILL.md: sha256:75ba80142a7946a52b2a841b5d0c3a5dda45a2adc8910baeda20ed07cf6c55ca
-  .claude/skills/work-loop/SKILL.md: sha256:01c770e48f51a8688b9b375bb717014d237f7b1d690a49ecd9e74cc251259238
+  .claude/skills/work-in-team/SKILL.md: sha256:c8f85ea552650b34857ba81eac1700f951432557192dd588e63fb77945e74595
+  .claude/skills/work-loop/SKILL.md: sha256:e08e968ecb1e13c8313eaabe0820d65c807109097ea21b62dc9ef37a4896a470

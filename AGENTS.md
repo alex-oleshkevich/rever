@@ -76,8 +76,9 @@ Linux, macOS and Windows and publishes the GitHub release.
 
 ## Hard rules
 
-- **Commit and push only after the user approves an epic**: the epic reaches `main` of the public
-  GitHub repo `origin` as one squash-merged pull request. Never `bd dolt push` unless asked.
+- **Commit and push to your own branch without asking.** An epic reaches `main` of the public
+  GitHub repo `origin` as one squash-merged pull request, which its author merges once the reviewer
+  approved the current commit and the checks are green. Never `bd dolt push` unless asked.
 - **Comments only for a "why" the code can't show**, per `code-style`; no doc comments. `///` on
   clap types is help text and stays.
 - Every line of code must be earned. Write the simplest solution; no checks for edge cases a user
@@ -113,4 +114,5 @@ markdown TODO lists, no memory files. Run `bd prime` when context is missing.
 2. Delete dead code; fix any doc the change made false (`PLAN.md`, `docs/architecture.md`,
    `FEATURES.md` status, the mockup).
 3. File beads for remaining work and update the status of what was worked on.
-4. Hand off: changed files, what was verified, bead status; after approval, the commit and pull request.
+4. Merge the pull request, then hand off: changed files, what was verified, bead status, the pull
+   request.

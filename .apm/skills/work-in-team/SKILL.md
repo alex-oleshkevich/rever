@@ -28,8 +28,9 @@ adjudicates. It writes no production code.
    evidence. The lead sorts each finding into defect, spec defect or taste. A spec defect is fixed
    in the plan first, then relayed to the same worker. A worker gets at most two rounds, then a
    fresh one. A trivial delta is verified by the lead without a new review.
-6. **Hand back** to the user with the evidence. Once the user approves: close the beads, commit
-   the epic as one commit, open its pull request and take it through review and merge.
+6. **Land and hand back:** commit the epic, open its pull request, get the reviewer's approval of
+   the current commit, merge once the checks are green, close the beads, then hand back to the user
+   with the evidence.
 
 Text sent through tool calls can lose JSON `\uXXXX` escapes: write a literal backslash from
 Python with `chr(92)`, describe escapes to agents in words, and grep the file to confirm.
