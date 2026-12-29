@@ -35,7 +35,7 @@ Every round runs all of these against the whole batch:
    streaming): measure against the frame budget in `PLAN.md` §8 before and after.
 4. **Security review** for every change to tokens, forges, ssh, git invocation, agents, MCP or
    rendering of remote text. Write the result to `var/reports/<epic>-security.md`: scope, each
-   finding with severity, `file:line`, the probe and its output, and its fix or bead.
+   finding with severity, `file:line`, the probe and its output, and its fix.
 5. **Record findings**: every failure, warning, wrong output, rough edge, or gap against the
    epic's acceptance criteria.
 
