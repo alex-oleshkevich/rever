@@ -5,7 +5,7 @@ description: Use when planning, reviewing or dispatching a rever epic or step (a
 
 # Rever planning
 
-Use the global `planning` skill (or `plan-precision`) for the method and plan format. This adds
+Use the `planning` skill for the method and plan format. This adds
 rever specifics only.
 
 ## The spec
