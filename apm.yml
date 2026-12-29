@@ -25,9 +25,6 @@ dependencies:
       path: adversarial-review
     - git: alex-oleshkevich/skills
       ref: c39c467babfd8a6555f38a8d538396c759506dd5
-      path: epic-orchestrator
-    - git: alex-oleshkevich/skills
-      ref: c39c467babfd8a6555f38a8d538396c759506dd5
       path: guided-code-steps
     - git: apollographql/skills
       ref: 9dda1397730370aeb8df4ff8f2015c34c86b5003

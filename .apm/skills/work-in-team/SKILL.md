@@ -1,6 +1,6 @@
 ---
 name: work-in-team
-description: Runs a rever epic with worker agents: lead and worker roles, plan review, dispatch, briefs, verification, code review and hand-back. Use when starting or resuming an epic, dispatching or briefing a worker or reviewer, or when more than one rever task is in flight.
+description: "Runs a rever epic with worker agents: lead and worker roles, plan review, dispatch, briefs, verification, code review and hand-back. Use when starting or resuming an epic, dispatching or briefing a worker or reviewer, or when more than one rever task is in flight."
 ---
 
 # Work in team
