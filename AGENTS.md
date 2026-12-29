@@ -77,8 +77,7 @@ Linux, macOS and Windows and publishes the GitHub release.
 ## Hard rules
 
 - **Commit and push only after the user approves an epic**: the epic reaches `main` of the public
-  GitHub repo `origin` as one squash-merged pull request, which the user merges. Never
-  `bd dolt push` unless asked.
+  GitHub repo `origin` as one squash-merged pull request. Never `bd dolt push` unless asked.
 - **Comments only for a "why" the code can't show**, per `code-style`; no doc comments. `///` on
   clap types is help text and stays.
 - Every line of code must be earned. Write the simplest solution; no checks for edge cases a user

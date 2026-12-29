@@ -29,7 +29,7 @@ adjudicates. It writes no production code.
    in the plan first, then relayed to the same worker. A worker gets at most two rounds, then a
    fresh one. A trivial delta is verified by the lead without a new review.
 6. **Hand back** to the user with the evidence. Once the user approves: close the beads, commit
-   the epic as one commit, open its pull request and have a fresh agent review it. The user merges.
+   the epic as one commit, open its pull request and take it through review and merge.
 
 Text sent through tool calls can lose JSON `\uXXXX` escapes: write a literal backslash from
 Python with `chr(92)`, describe escapes to agents in words, and grep the file to confirm.
