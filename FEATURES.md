@@ -289,14 +289,16 @@ The steps of E13 to E18 and E30 for GitHub (D32). Needs: E30.
 
 Review work where a coding agent runs on a server. Needs: E4, E11.
 
-- 📋 Remotes page: host, path, Test; Add ssh remote… in the project picker
-- 📋 System OpenSSH with `BatchMode=yes`, ControlMaster on Linux and macOS
-- 📋 One `ssh host sh -s` round trip per view, on every OS
-- 📋 Remote git older than 2.30 reported with the version found
-- 📋 Host key, agent, passphrase and 2FA failures explained with fixes
-- 📋 Offline host: last snapshot stays readable, drafts keep working, retries with backoff
-- 📋 Export review over ssh
-- 📋 Open in editor for ssh sources, with an MR's checkout on the server
+- ✅ Remotes page: host, path, Test, Remove; Add ssh remote… in the project picker
+- ✅ System OpenSSH with `BatchMode=yes`, ControlMaster on Linux and macOS
+- ✅ Git calls that wait together go out as one `ssh host sh -s`, on every OS
+- ✅ Remote git older than 2.30 reported with the version found
+- ✅ Host key, agent, passphrase and 2FA failures explained with fixes
+- ✅ Offline host: the diff stays readable, drafts keep working, Retry in the status bar
+- ✅ Stage, commit and push on the server, with its hooks; a lost answer is never repeated
+- ✅ MRs of a server's repository, fetched with the server's own access; the token stays here
+- ✅ Export review over ssh
+- ✅ Open in editor for ssh sources (Zed, VS Code), with an MR's checkout on the server
 
 ## E20. Forgejo and Gitea (M)
 

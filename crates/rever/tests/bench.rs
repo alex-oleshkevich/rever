@@ -367,6 +367,8 @@ async fn review_suite(cx: &mut TestAppContext) {
         project_id: ProjectId(0),
         target: Target::WorkingTree,
         load: Load::Ready,
+        loaded: true,
+        offline: None,
         files,
         commits: Arc::from([]),
         expanded: Arc::from([]),
@@ -604,6 +606,8 @@ fn review_with(files: &Arc<[Arc<FileDiff>]>, viewed: Arc<BTreeMap<Arc<str>, Arc<
         project_id: ProjectId(0),
         target: Target::WorkingTree,
         load: Load::Ready,
+        loaded: true,
+        offline: None,
         files: files.clone(),
         commits: Arc::from([]),
         expanded: Arc::from([]),
@@ -1348,6 +1352,7 @@ async fn bench_submit_popover(cx: &mut TestAppContext) {
         visual: None,
         editor: None,
         keyring: None,
+        ssh: rever_core::SshConfig::default(),
     })
     .unwrap();
     core.send(UiMsg::OpenProject(Source::Local {

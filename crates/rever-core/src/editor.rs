@@ -3,45 +3,57 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
 };
 
 use tracing::{info, warn};
 
-use crate::spawn;
+use crate::{spawn, ssh::Queue};
+
+// run in the folder of the address, which can start with `~`: the absolute path is the server's to
+// say. The MR chooses where a link in its checkout points, maybe to a file of yours
+const ON_SERVER: &str = r#"[ -e "$1" ] || { printf gone; exit; }
+w=${HOME%/}/.local/state/rever/worktrees
+w=$(cd "$w" 2>/dev/null && pwd -P) || w=/dev/null
+case $(pwd -P)/$1 in "$w"/*)
+  f=$(readlink -f -- "$1") || { printf out; exit; }
+  case $f in "$w"/*) ;; *) printf out; exit ;; esac
+esac
+printf %s "$PWD/$1""#;
+
+pub(crate) struct File {
+    // apart, so that the address of a server is never joined
+    pub(crate) repo: Arc<Path>,
+    pub(crate) path: Arc<str>,
+    // Some: both are there
+    pub(crate) server: Option<Arc<Queue>>,
+    pub(crate) checkouts_dir: PathBuf,
+}
 
 pub(crate) async fn open(
-    path: PathBuf,
+    file: File,
     line: u32,
     visual: Option<OsString>,
     editor: Option<OsString>,
     search_path: Option<OsString>,
-    checkouts_dir: PathBuf,
 ) -> Result<(), String> {
-    launch(&path, line, visual, editor, search_path, &checkouts_dir)
+    launch(&file, line, visual, editor, search_path)
         .await
         .inspect_err(|error| warn!(error = %error, "editor open failed"))
 }
 
 async fn launch(
-    path: &Path,
+    file: &File,
     line: u32,
     visual: Option<OsString>,
     editor: Option<OsString>,
     search_path: Option<OsString>,
-    checkouts_dir: &Path,
 ) -> Result<(), String> {
     let io_error = |error: io::Error| format!("Couldn't open in editor: {error}");
-    if !path.exists() {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        return Err(format!("Couldn't open in editor: {name} isn't on disk"));
-    }
-    // the MR chooses where a link in its checkout points, maybe to a file of yours
-    if path.starts_with(checkouts_dir) && !stays_in(path, checkouts_dir) {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        return Err(format!(
-            "Couldn't open in editor: {name} leads out of the checkout"
-        ));
-    }
+    let path = match &file.server {
+        None => here(file.repo.join(&*file.path), &file.checkouts_dir)?,
+        Some(server) => there(server, &file.repo, &file.path).await?,
+    };
     let (program, argv) = candidates(visual.as_deref(), editor.as_deref())
         .into_iter()
         .find_map(|argv| {
@@ -54,11 +66,15 @@ async fn launch(
             Some((program, argv))
         })
         .ok_or("Couldn't open in editor: set $VISUAL or install Zed")?;
+    let file_args = match &file.server {
+        None => editor_args(&program, &path, line),
+        Some(server) => server_args(&program, server, &path, line)?,
+    };
 
     let mut command = spawn::command(&program);
     command
         .args(&argv[1..])
-        .args(editor_args(&program, path, line))
+        .args(file_args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(false);
@@ -74,6 +90,95 @@ async fn launch(
         return Err(format!("Couldn't open in editor: {name} failed ({status})"));
     }
     Ok(())
+}
+
+fn here(path: PathBuf, checkouts_dir: &Path) -> Result<PathBuf, String> {
+    if !path.exists() {
+        return Err(not_on_disk(&path));
+    }
+    // the MR chooses where a link in its checkout points, maybe to a file of yours
+    if path.starts_with(checkouts_dir) && !stays_in(&path, checkouts_dir) {
+        return Err(leads_out(&path));
+    }
+    Ok(path)
+}
+
+async fn there(server: &Arc<Queue>, repo: &Path, file: &str) -> Result<PathBuf, String> {
+    let found = server
+        .shell(repo, ON_SERVER, &[file.into()], &[], None)
+        .await?;
+    match found.as_slice() {
+        b"gone" => Err(not_on_disk(Path::new(file))),
+        b"out" => Err(leads_out(Path::new(file))),
+        found => str::from_utf8(found)
+            .ok()
+            .filter(|path| path.starts_with('/'))
+            .map(PathBuf::from)
+            .ok_or_else(|| {
+                let name = server.name();
+                format!("Couldn't open in editor: rever can't use the path of this file on {name}")
+            }),
+    }
+}
+
+fn not_on_disk(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    format!("Couldn't open in editor: {name} isn't on disk")
+}
+
+fn leads_out(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    format!("Couldn't open in editor: {name} leads out of the checkout")
+}
+
+// each is one argument, and none starts with a dash that the server chose
+fn server_args(
+    program: &Path,
+    server: &Queue,
+    path: &Path,
+    line: u32,
+) -> Result<Vec<OsString>, String> {
+    let host = server.name();
+    let path = path.to_string_lossy();
+    match stem(program).as_str() {
+        "zed" | "zeditor" => {
+            let path = url_path(&path);
+            Ok(vec![format!("ssh://{host}{path}:{line}").into()])
+        }
+        "code" | "code-insiders" | "codium" | "cursor" => {
+            let (destination, port) = server.destination();
+            if port.is_some() {
+                return Err(format!(
+                    "VS Code can't open {host}: name it in your ssh config without a port"
+                ));
+            }
+            Ok(vec![
+                "--remote".into(),
+                format!("ssh-remote+{destination}").into(),
+                "--goto".into(),
+                format!("{path}:{line}").into(),
+            ])
+        }
+        _ => {
+            let name = program.file_name().unwrap_or_default().to_string_lossy();
+            Err(format!(
+                "Couldn't open in editor: {name} can't open files on {host}. Set $VISUAL to Zed or VS Code"
+            ))
+        }
+    }
+}
+
+// byte by byte: what a URL gives a meaning, and what it can't hold
+fn url_path(path: &str) -> String {
+    path.bytes()
+        .map(|byte| {
+            if byte.is_ascii_graphic() && !b"%?#:".contains(&byte) {
+                char::from(byte).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect()
 }
 
 fn stays_in(path: &Path, dir: &Path) -> bool {

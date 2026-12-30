@@ -511,6 +511,8 @@ fn review(id: u64, files: Vec<FileDiff>) -> Review {
         project_id: ProjectId(0),
         target: Target::WorkingTree,
         load: Load::Ready,
+        loaded: true,
+        offline: None,
         files: files.into_iter().map(Arc::new).collect(),
         commits: Arc::from([]),
         expanded: Arc::from([]),

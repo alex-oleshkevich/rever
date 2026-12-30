@@ -188,6 +188,7 @@ async fn launch<R>(
         visual: None,
         editor: None,
         keyring: None,
+        ssh: rever_core::SshConfig::default(),
     };
     std::fs::create_dir_all(&config.config_dir).unwrap();
     let core = Core::start(config).unwrap();
@@ -616,6 +617,8 @@ fn empty_review(listing: Listing, open_file: Option<OpenFile>) -> Review {
         project_id: ProjectId(0),
         target: Target::WorkingTree,
         load: Load::Ready,
+        loaded: true,
+        offline: None,
         files: Vec::<Arc<FileDiff>>::new().into(),
         commits: Vec::<Commit>::new().into(),
         expanded: Vec::<Arc<str>>::new().into(),
@@ -4136,6 +4139,7 @@ async fn click_holds_while_the_diff_is_parsed(cx: &mut TestAppContext) {
         visual: None,
         editor: None,
         keyring: None,
+        ssh: rever_core::SshConfig::default(),
     };
     std::fs::create_dir_all(&config.config_dir).unwrap();
     let core = Core::start(config).unwrap();

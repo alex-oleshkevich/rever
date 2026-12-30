@@ -115,6 +115,7 @@ pub(crate) fn refreshed(state: &mut State, result: Result<ForgeReply, String>) -
     let review_id = review.review_id;
     let history = review.history.clone();
     let same_version = review.diff_refs.as_ref() == Some(&diff_refs);
+    let offline = review.offline.is_some();
     if review.mr.as_deref() != Some(&mr)
         && let Some(review) = review_mut(state, review_id)
     {
@@ -138,7 +139,12 @@ pub(crate) fn refreshed(state: &mut State, result: Result<ForgeReply, String>) -
         {
             take_pushes(review, pushes);
         }
-        return replace_threads(state, review_id, threads);
+        let mut effects = replace_threads(state, review_id, threads);
+        // the forge answered, the server still owes its part
+        if offline {
+            effects.extend(reload_running(state, review_id));
+        }
+        return effects;
     }
 
     state.newer = Some(history);

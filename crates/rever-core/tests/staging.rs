@@ -17,8 +17,8 @@ use std::{
 };
 
 use rever_core::{
-    Change, Core, CoreConfig, Entry, FileDiff, FileStatus, Files, Load, NoticeId, Part, Project,
-    ProjectLoad, PushTo, Review, Source, State, Stored, Target, UiMsg, Work,
+    Change, Core, CoreConfig, Entry, FileDiff, FileStatus, Files, Listing, Load, NoticeId, Part,
+    Project, ProjectLoad, PushTo, Review, Source, State, Stored, Target, UiMsg, Work,
 };
 use rever_testkit::{
     build_staging_repo, clean_repo, empty_repo, own_git, remote_pair, staging_repo,
@@ -147,6 +147,7 @@ fn config(sandbox: &Path) -> CoreConfig {
         visual: None,
         editor: None,
         keyring: None,
+        ssh: rever_core::SshConfig::default(),
     }
 }
 
@@ -2190,6 +2191,7 @@ async fn the_staged_view_ignores_untracked_files() {
 // GIVEN S in the Staged view, then a merge outside that leaves a conflict
 // WHEN the review reloads
 // THEN `part` is All and the files are those a fresh load of All gives
+// Added 2026-12-30 (E19): AND the Explorer lists the conflicted file once
 #[tokio::test]
 async fn a_conflict_shows_the_full_view() {
     let fixture = staging_repo();
@@ -2220,6 +2222,16 @@ async fn a_conflict_shows_the_full_view() {
     let full = rig.reload().await;
     assert!(files(&full).contains(&("note1.txt", FileStatus::Added)));
     assert_eq!(shown.files, full.files);
+
+    rig.core.send(UiMsg::ListFiles(full.review_id));
+    let state = wait_for(&rig.core, |state| {
+        review(state).is_some_and(|review| matches!(review.listing, Listing::Ready(_)))
+    })
+    .await;
+    let Listing::Ready(paths) = &review(&state).unwrap().listing else {
+        unreachable!()
+    };
+    assert_eq!(paths.iter().filter(|path| &***path == "f.txt").count(), 1);
 }
 
 // AC 28b: a rename stays a rename when the user's status shows none.

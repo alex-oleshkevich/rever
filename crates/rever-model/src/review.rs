@@ -7,6 +7,7 @@ use crate::forge::{self, DiffRefs};
 use crate::post::settle;
 use crate::pushes::{Past, Push, Rebase, Since, fetch_call, find_new, new_found};
 use crate::refresh::{Refresh, show_next, stop};
+use crate::remote::{self, RemoteCheck, about_host};
 use crate::staging::{Part, SavedMessage, Staging, Work, drop_landed};
 use crate::submit::Submission;
 use crate::thread::{MrInfo, Threads, load_threads};
@@ -29,6 +30,119 @@ pub struct JobId(pub u64);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     Local { path: PathBuf },
+    // `path` as typed at first (`~/work/api`), absolute once the repository was opened
+    Ssh { host: Arc<str>, path: Arc<str> },
+}
+
+impl Source {
+    // what `Repo.path`, `projects.json` and the settings hold
+    pub fn address(&self) -> PathBuf {
+        match self {
+            Source::Local { path } => path.clone(),
+            Source::Ssh { host, path } => {
+                // as git writes it: `ssh://host/~/work/api`
+                let slash = if path.starts_with('~') { "/" } else { "" };
+                format!("ssh://{host}{slash}{path}").into()
+            }
+        }
+    }
+
+    // None: not a folder and not a host that ssh can be given
+    pub fn from_address(address: &Path) -> Option<Source> {
+        if !is_remote(address) {
+            return Some(Source::Local {
+                path: address.to_path_buf(),
+            });
+        }
+        read_url(address.to_str()?.strip_prefix("ssh://")?)
+    }
+}
+
+pub fn is_remote(address: &Path) -> bool {
+    address
+        .as_os_str()
+        .as_encoded_bytes()
+        .starts_with(b"ssh://")
+}
+
+// `devbox:~/work/api`, `me@devbox:/srv/api`, `ssh://me@devbox:2222/srv/api`; None: neither
+pub fn read_remote(text: &str) -> Option<Source> {
+    if let Some(url) = text.strip_prefix("ssh://") {
+        return read_url(url);
+    }
+
+    let colon = text.find(':')?;
+    let end = if text[..colon].contains('[') {
+        text.find(']')? + 1
+    } else {
+        colon
+    };
+    let (host, path) = (&text[..end], text[end..].strip_prefix(':')?);
+    let drive = cfg!(windows) && host.len() == 1;
+    // `//` after the colon is a web address, such as `https://host/x`
+    if drive || path.starts_with("//") {
+        return None;
+    }
+    remote(host, path)
+}
+
+// what follows `ssh://`
+fn read_url(url: &str) -> Option<Source> {
+    let (host, path) = url.split_at(url.find('/')?);
+    let path = if path.starts_with("/~") {
+        &path[1..]
+    } else {
+        path
+    };
+    remote(host, path)
+}
+
+fn remote(host: &str, path: &str) -> Option<Source> {
+    let from_home = path == "~" || path.starts_with("~/");
+    (is_host(host) && (path.starts_with('/') || from_home)).then(|| Source::Ssh {
+        host: host.into(),
+        path: path.into(),
+    })
+}
+
+// `[user@]name[:port]`: ssh gets it, and the user's `ProxyCommand` can hand it to a shell
+fn is_host(host: &str) -> bool {
+    let is_word = |word: &str, marks: &str| {
+        !word.is_empty()
+            && !word.starts_with('-')
+            && word
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || marks.contains(c))
+    };
+
+    let (user, host) = match host.split_once('@') {
+        Some((user, host)) => (Some(user), host),
+        None => (None, host),
+    };
+    if user.is_some_and(|user| !is_word(user, "._-+")) {
+        return false;
+    }
+
+    let (name_is_good, port) = match host.strip_prefix('[') {
+        Some(rest) => {
+            let Some((name, rest)) = rest.split_once(']') else {
+                return false;
+            };
+            let address = !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.');
+            match rest.strip_prefix(':') {
+                Some(port) => (address, Some(port)),
+                None => (address && rest.is_empty(), None),
+            }
+        }
+        None => match host.split_once(':') {
+            Some((name, port)) => (is_word(name, "._-"), Some(port)),
+            None => (is_word(host, "._-"), None),
+        },
+    };
+    name_is_good && port.is_none_or(|port| port.parse::<u16>().is_ok())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,6 +251,8 @@ pub struct Project {
     pub source: Source,
     pub name: Arc<str>,
     pub load: ProjectLoad,
+    // once, now or in an earlier run: a server can be back later, a typing mistake can't
+    pub opened: bool,
     pub work: Work,
 }
 
@@ -153,6 +269,10 @@ pub struct Review {
     pub project_id: ProjectId,
     pub target: Target,
     pub load: Load,
+    // has been ready once: a server that is out of reach then doesn't take the diff away
+    pub loaded: bool,
+    // why the shown diff may be old; None: it is what the server had at the last load
+    pub offline: Option<Arc<str>>,
     pub files: Arc<[Arc<FileDiff>]>,
     pub commits: Arc<[Commit]>,
     pub expanded: Arc<[Arc<str>]>,
@@ -251,6 +371,10 @@ impl GitCheck {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitJob {
     OpenRepo {
+        path: PathBuf,
+    },
+    // as OpenRepo, without the sweep: its MR's checkout may be in use
+    TestRepo {
         path: PathBuf,
     },
     LoadReview {
@@ -453,6 +577,7 @@ pub(crate) fn remember_projects(
             source,
             name,
             load: ProjectLoad::NotOpened,
+            opened: true,
             work: Work::Idle,
         });
     }
@@ -461,16 +586,22 @@ pub(crate) fn remember_projects(
 }
 
 pub(crate) fn open_project(state: &mut State, source: Source) -> Vec<Effect> {
-    let Source::Local { path } = &source;
-    let path = path.clone();
+    if state.remote_check == RemoteCheck::Added(source.clone()) {
+        state.remote_check = RemoteCheck::Tested(source.clone());
+    }
+    let path = source.address();
     let mut projects = state.projects.to_vec();
     let mut project = match projects.iter().position(|project| project.source == source) {
         Some(index) => projects.remove(index),
         None => Project {
             project_id: ProjectId(take_id(state)),
-            name: path.display().to_string().into(),
+            name: match &source {
+                Source::Local { path } => path.display().to_string().into(),
+                Source::Ssh { host, path } => format!("{host}:{path}").into(),
+            },
             source,
             load: ProjectLoad::NotOpened,
+            opened: false,
             work: Work::Idle,
         },
     };
@@ -611,6 +742,8 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
         project_id,
         target,
         load: Load::Loading { job_id },
+        loaded: false,
+        offline: None,
         files: Arc::default(),
         commits,
         expanded: Arc::default(),
@@ -667,6 +800,10 @@ pub(crate) fn git_done(
     if let Some(opening) = state.opening.take_if(|opening| opening.job_id == job_id) {
         return checked_out(state, &opening, result);
     }
+    if matches!(state.remote_check, RemoteCheck::Testing { job_id: testing, .. } if testing == job_id)
+    {
+        return remote::checked(state, result);
+    }
 
     // no job id is kept: the answer names the version it was made for
     let result = match result {
@@ -697,6 +834,8 @@ pub(crate) fn git_done(
         let review = Arc::make_mut(review);
         let review_id = review.review_id;
         let mut changed = false;
+        let mut unreached = false;
+        review.offline = None;
         match result {
             Ok(GitOutput::Review {
                 files,
@@ -749,9 +888,15 @@ pub(crate) fn git_done(
             ) => {
                 review.load = Load::Failed("git: unexpected output".into());
             }
+            Err(text) if review.loaded && about_host(&text) => {
+                review.load = Load::Ready;
+                review.offline = Some(text.into());
+                unreached = true;
+            }
             Err(text) => review.load = Load::Failed(text.into()),
         }
-        let failed = matches!(review.load, Load::Failed(_));
+        review.loaded |= review.load == Load::Ready;
+        let failed = unreached || matches!(review.load, Load::Failed(_));
         let next = state.next.take().filter(|_| !failed);
         if state.refresh == Refresh::Running(job_id) {
             state.refresh = if failed || changed || next.is_some() {
@@ -840,12 +985,11 @@ fn project_done(state: &mut State, index: usize, result: Result<GitOutput, Strin
         }
     };
 
-    let source = Source::Local {
-        path: repo.path.to_path_buf(),
-    };
+    let source = Source::from_address(&repo.path).unwrap_or_else(|| projects[index].source.clone());
     projects[index].source = source.clone();
     projects[index].name = repo.name.clone();
     projects[index].load = ProjectLoad::Ready(repo.clone());
+    projects[index].opened = true;
 
     // one entry per repository: the active one stays, else the finished one
     if let Some(other) = projects
@@ -887,7 +1031,8 @@ fn checked_out(
                 show_notice(state, NoticeSource::Action, text);
             }
             return vec![Effect::OpenInEditor(
-                folder.join(&*opening.path),
+                folder,
+                opening.path.clone(),
                 opening.line,
             )];
         }
@@ -907,15 +1052,16 @@ fn checked_out(
     Vec::new()
 }
 
-fn save_projects(state: &State) -> Effect {
+pub(crate) fn save_projects(state: &State) -> Effect {
     let paths = state
         .projects
         .iter()
-        .filter(|project| !matches!(project.load, ProjectLoad::Failed(_)))
-        .filter_map(|project| {
-            let Source::Local { path } = &project.source;
-            path.to_str().map(str::to_string)
+        // a folder that doesn't open is gone
+        .filter(|project| {
+            (project.opened && matches!(project.source, Source::Ssh { .. }))
+                || !matches!(project.load, ProjectLoad::Failed(_))
         })
+        .filter_map(|project| project.source.address().to_str().map(str::to_string))
         .take(MAX_PROJECTS)
         .collect();
     Effect::SaveProjects(paths)
@@ -1238,7 +1384,7 @@ pub(crate) fn open_in_editor(
         return Vec::new();
     };
     let Target::Mr { forge, number, .. } = review.history else {
-        return vec![Effect::OpenInEditor(repo.join(&*path), line)];
+        return vec![Effect::OpenInEditor(repo, path, line)];
     };
     let Some(diff_refs) = &review.diff_refs else {
         return Vec::new();

@@ -21,6 +21,7 @@ fn dirs() -> (TempDir, CoreConfig) {
         visual: None,
         editor: None,
         keyring: None,
+        ssh: rever_core::SshConfig::default(),
     };
     (root, config)
 }

@@ -113,6 +113,7 @@ async fn start_forge(
         visual: setup.editor.then(|| "fake-visual".into()),
         editor: None,
         keyring: None,
+        ssh: rever_core::SshConfig::default(),
     };
     fs::create_dir_all(&config.config_dir).unwrap();
     if setup.account {

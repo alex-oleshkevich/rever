@@ -54,6 +54,7 @@ fn config(root: &Path, keyring: Option<OpenKeyring>) -> CoreConfig {
         visual: None,
         editor: None,
         keyring,
+        ssh: rever_core::SshConfig::default(),
     }
 }
 

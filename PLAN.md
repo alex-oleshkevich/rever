@@ -96,7 +96,7 @@ Status: design approved for planning. Reviewed by Gemini 4 Neon twice on 2026-12
     - `?` opens the shortcut list. A Diff setting turns off single-key shortcuts for people who prefer only modified keys.
 15. **Open in editor**
     - `Ctrl+O` opens the current file at the current line, or at the first selected one, for local and ssh sources. In a merge request it opens the file of the MR's head, in a checkout made for it (D30).
-    - A GUI editor (`$VISUAL`, else Zed when installed, else a GUI editor in `$EDITOR`) starts directly. A terminal editor (`$EDITOR` set to vim, Neovim, Helix, nano, micro, Kakoune or `emacs -nw`) opens in a new terminal tab; for an ssh source that tab runs the host's `$EDITOR` there.
+    - A GUI editor (`$VISUAL`, else Zed when installed, else a GUI editor in `$EDITOR`) starts directly. A terminal editor (`$EDITOR` set to vim, Neovim, Helix, nano, micro, Kakoune or `emacs -nw`) opens in a new terminal tab; for an ssh source that tab runs the host's `$EDITOR` there. For an ssh source the GUI editor must be one that opens files on a server itself: Zed, or VS Code and its relatives; another one gets a message that names it.
 16. **Terminal panel**
     - A panel under the diff with tabs, one shell per tab, as many as you open. A tab's title comes from the shell (its OSC title), else the shell's name; a tab closes when its shell exits.
     - A new tab starts in the project: your checkout for a local source; for an ssh source an interactive `ssh -t <host>` that changes to the repo path and starts the login shell (the one ssh call without `BatchMode`, so password and 2FA prompts work).
@@ -157,7 +157,7 @@ The app looks and behaves like a native desktop app, Zed-style. Design rules are
 
 | Region | Contents |
 |---|---|
-| Title bar | The app menu (Open folder…, Command palette, Settings, Keyboard shortcuts, Quit; in the menu bar on macOS), project picker (the button shows the folder's name, its tooltip the path; rows show the name, then the folder it is in; ssh remotes and local repos, the latest opened first, then Open folder… and Add ssh remote…), target picker ("Uncommitted changes", then the repository's MRs when its remote is on a forge with an account, then its branches, under "Local" when there are MRs; loading, an error and "Only the latest 100 are listed" stand in one line under the list), Submit review with the number of your drafts (Export review for targets that aren't merge requests), window controls (round buttons on Linux) |
+| Title bar | The app menu (Open folder…, Command palette, Settings, Keyboard shortcuts, Quit; in the menu bar on macOS), project picker (the button shows the folder's name and, for a project on a server, the host beside it; its tooltip the path; rows show the name, then the folder it is in; ssh remotes and local repos, the latest opened first, then Open folder… and Add ssh remote…; a typed `host:path` opens it), target picker ("Uncommitted changes", then the repository's MRs when its remote is on a forge with an account, then its branches, under "Local" when there are MRs; loading, an error and "Only the latest 100 are listed" stand in one line under the list), Submit review with the number of your drafts (Export review for targets that aren't merge requests), window controls (round buttons on Linux) |
 | Sidebar | Three views: **Explorer** (the whole repository; changed files are colored, and an unchanged file opens read-only in a plain file view), **Changes** (the changed files as a tree, with the MR Overview at the top; in uncommitted changes with something staged, the groups Staged and Unstaged, and under the list the commit box with the message, Commit and Push), **History** (pushes, then commits; checking two pushes compares them, checking commits sets the range, and commits new since your last review carry a dot) |
 | Diff header | +/− totals and the Unified / Split switch |
 | Diff view | The files, or an MR's Overview in their place. File headers are sticky and collapsible, with a viewed toggle. Hovering a line inside a hunk shows a + in the gutter that opens the composer for that line, or for the selection if the line is in it. Threads, drafts and the composer are inline blocks under their lines |
@@ -237,7 +237,7 @@ The Diff keys that are a single letter or bracket work while the sidebar has the
 | Diff | user, project | Diff view, hide whitespace, context lines, collapse generated files; single-key shortcuts (user only, applied at once) |
 | Assistant | user, project | Agent. In project scope also the agent's session options (model, effort), overriding the agent page |
 | Accounts | user | GitLab and GitHub accounts: URL, service, token (keyring), custom CA certificate, Test, Remove |
-| Remotes | user | ssh hosts and repo paths, Test |
+| Remotes | user | The projects on servers that rever remembers, each with Test and Remove; a form that connects to a host and folder and opens it, with the hosts of `~/.ssh/config` as suggestions |
 | Terminal | user | Shell and its arguments; empty means the login shell (`$SHELL`), or PowerShell on Windows |
 | Agents → *each agent* | user | Name, Run on (this computer or a remote), Command, Arguments, Environment (secret values go to the keyring), then the agent's session options with Refresh (see §7). Remove agent |
 | Agents → Add agent | user | Creates an empty agent page |
@@ -302,7 +302,7 @@ flowchart LR
 | Uncommitted changes | Your checkout, with read-only commands, and `update-index`, `apply --cached`, `reset`, `commit` and `push`, each only when you ask (D31) |
 | MR / PR | The project's repository (on this computer or over ssh), where the fetched commits are diffed like a branch. Opening a file in the editor makes a detached worktree of the MR head beside it (D30). Comparing two pushes fetches the old commits and stores the replayed tree, as objects without a ref: `git gc` may drop them |
 
-- **Versions:** git on this computer must be 2.41 or newer, for `merge-tree --write-tree` and `GIT_ATTR_SOURCE`, which keeps an MR from choosing a program of yours. A remote host needs 2.30 or newer.
+- **Versions:** git on this computer must be 2.41 or newer, for `merge-tree --write-tree` and `GIT_ATTR_SOURCE`, which keeps an MR from choosing a program of yours. A remote host needs 2.30 or newer to look at changes, branches and commits, and 2.41 to review an MR or compare pushes. Below 2.40 the generated files of a branch come from the attributes of the server's working tree.
 - **Local sources** run `git` directly, several calls in parallel; nothing goes through a shell, so Windows needs no POSIX `sh`.
 - **Trust:** opening a folder trusts its `.git`: git runs the clean filters its config names (LFS, git-crypt) on `status` and `diff`, as any shell prompt or editor showing git status does. When it reads, rever turns off external diff, textconv, fsmonitor and signature checks. Clone a repository from an untrusted archive with `git clone --no-local` first. Commit and Push also run the repository's hooks, as in a terminal; staging runs only `post-index-change`.
 - **Untracked files** come from `git status --porcelain=v2` and are diffed with `git diff --no-index` against an empty file. A repository with no commits diffs against git's empty tree.
@@ -373,11 +373,13 @@ flowchart LR
 ### ssh
 
 - rever uses the system OpenSSH client with `BatchMode=yes`, so `~/.ssh/config`, ProxyJump and the ssh agent work unchanged.
-- **Linux and macOS:** `ControlMaster=auto` and `ControlPersist=10m`, so commands after the first skip the handshake.
-- **Batching on every platform:** the git calls a view needs run as one `ssh host sh -s`, with the script sent over **stdin** and each output block **length-prefixed**.
+- **Linux and macOS:** commands after the first skip the handshake. rever joins a connection you hold open yourself (`ssh -O check`) and never becomes the master of your socket; without one it shares its own (`ControlMaster=auto`, `ControlPersist=10m`) and stops it when it quits.
+- **Batching on every platform:** git calls that wait at the same time go out as one `ssh host sh -s`, with the script sent over **stdin** and the length of each output sent **ahead of it**. A load takes at most three round trips: the status, the diffs, then the attributes of the files.
   - The remote login shell only ever runs `sh -s`, so fish, csh and zsh are all fine.
   - Nothing has to be quoted through Windows `CreateProcess`.
-  - Windows OpenSSH has no ControlMaster; batching keeps a load to one round trip there too.
+  - Windows OpenSSH has no ControlMaster, so there each round trip is a handshake.
+  - An answer that is cut off or whose lengths don't add up is an error, never part of a diff.
+- **Your forge token never goes to a server.** Only six named variables, for git's language and locks, can be set there. An MR's commits are fetched with the server's own access.
 - The remote only needs git and a POSIX `sh`.
 - ssh failures (unknown host key, no agent, passphrase or 2FA prompts) come with fixes in §9.
 
@@ -440,7 +442,7 @@ Rever's drafts are local until Submit, so "Comment now" never collides with a re
 
 - An agent is a command that speaks ACP over stdio.
 - The config shape mirrors Zed's `agent_servers` (`command`, `args`, `env`), so users can copy their existing entries.
-- **Run on** picks this computer or one of the configured remotes. A remote agent starts as `ssh host sh -s` over the connection rever already holds for that host. Rever writes a short script on stdin that exports the environment (single-quoted), changes to the repo path and `exec`s the agent; POSIX `sh` stops reading at that line, so the agent's ACP traffic follows on the same stdin. Secrets never appear in argv.
+- **Run on** picks this computer or one of the configured remotes. A remote agent starts as `ssh host sh -s` over the connection rever already holds for that host. Rever writes a short script on stdin that exports the environment (single-quoted), changes to the repo path and `exec`s the agent. dash and busybox read ahead of the line they run, so the script prints a marker just before `exec`, and the agent's ACP traffic follows on the same stdin only after rever has read it. Secrets never appear in argv.
 - Closing a chat closes the agent's stdin and waits two seconds before ending the process, so remote agents don't linger.
 
 ### Model, effort and other session options
@@ -535,10 +537,10 @@ Memory: ≤ 150 MB idle on a typical MR (a guess until measured), ≤ 1 GB on th
 
 | Failure | Behavior |
 |---|---|
-| ssh: unknown host key | Message: "Connect once with `ssh <host>` in a terminal to trust the host key." |
+| ssh: unknown or changed host key | Unknown: the message says to connect once with `ssh <host>` in a terminal. Changed: to find out why first, then the `ssh-keygen -R` line |
 | ssh: no agent or passphrase-protected key | Message with the fix for each OS. On Windows that means enabling the `ssh-agent` service |
-| ssh: 2FA or interactive bastion | Message suggesting a ControlMaster session (Linux/macOS) or a key-based jump host |
-| ssh connection drops | The status bar shows the host as offline. The last snapshot stays readable and drafts keep working. Rever retries with backoff |
+| ssh: password or 2FA | The message holds the `ssh -fNM -S …` line that opens a session rever can use (Linux and macOS) |
+| ssh connection drops | The diff stays on screen and drafts keep working. The status bar says why the server can't be reached, with Retry; coming back to the window tries once more. No timer (D18). A stage, commit or push whose answer was lost is never sent again: the message says to look whether it went through |
 | Token invalid or expired (401/403) | A status-bar error links to Accounts, and a page that couldn't load has an Open Accounts button. Drafts stay saved on disk |
 | Token lacks a scope | The error names the scopes rever needs and links to Accounts |
 | Rate limited (429, or GraphQL `RATE_LIMITED`) | Backoff using `Retry-After`, with the wait shown in the status bar |
@@ -574,7 +576,7 @@ Memory: ≤ 150 MB idle on a typical MR (a guess until measured), ≤ 1 GB on th
 | Moving drafts | Every edit of a five-line file: a draft moves exactly if all its lines survive, and then holds the same text |
 | Push compare | Fixture repositories with a rebase onto a newer base, with and without conflicts |
 | `forge` | `httpmock` with recorded JSON per forge and version, covering pagination, 429, GraphQL `errors`, GitHub's `ETag`, the pending-review conflict, a resumed GitHub submit and GitLab's remote drafts. Anchor positions are checked against the forge documentation examples |
-| ssh | The batch script and framing are tested by piping them into a local `sh -s` on Linux and macOS. One optional test runs against a real sshd container |
+| ssh | A fake `ssh` runs the batch script in a local `sh -s`, dash, bash and busybox where installed. A live run against a real sshd container covers sh, bash, zsh and fish as login shells |
 | `agent` | A small fake ACP agent built as a test binary. It checks the handshake, prompt, streaming, cancel, MCP tool calls, the remote start script and that edit/execute permission requests are denied |
 | `update` | Pure tests: feed messages, assert state and effects, with no runtime. Most domain behavior is tested here |
 | UI | gpui `TestAppContext`, only for what gpui itself can get wrong: panel toggles, sidebar views, navigation, collapse, composer, context menus, settings window and scopes, empty states |
@@ -637,7 +639,7 @@ Each milestone groups epics from FEATURES.md and produces something you can use.
 | D18 | No background polling: a review looks for news on window focus, and refreshes on Refresh and before Submit; `ETag` where the forge doesn't count a 304 (GitHub) |
 | D19 | Rever speaks ACP v1 only. Agent options are cached from real sessions and refreshed on request, never by opening a settings page |
 | D20 | MCP runs on `127.0.0.1` with a session token, reached through the `rever-cli mcp` stdio bridge on every OS |
-| D21 | git ≥ 2.41 on this computer, ≥ 2.30 on remote hosts |
+| D21 | git ≥ 2.41 on this computer; on remote hosts ≥ 2.30 to look, ≥ 2.41 for MRs and comparing pushes |
 | D22 | Raw HTML in forge and agent markdown shows as text, remote images are not loaded, links show their full URL |
 | D23 | Offline, Submit waits: no queued submit. Drafts are already safe |
 | D24 | One main window in v1, one `Core` per process |
@@ -646,7 +648,7 @@ Each milestone groups epics from FEATURES.md and produces something you can use.
 | D27 | E0 go on Linux: keep gpui-component's `Diff`, syntax colors through its highlighter hook. Accepted: the 105 ms unified/split switch and 8 s full coloring on the stress fixture. Open: the Windows build, IME. The macOS build and the Xcode git version are left out of E0 |
 | D28 | No database. Each review, project and agent has one JSON file in the state directory, loaded when it opens and replaced atomically on save; new fields take serde defaults, so there are no migrations. `rever.lock` keeps one rever per user: a second launch exits and says why |
 | D29 | Settings and the keymap are TOML (`settings.toml`, `keymap.toml`), edited in place with comments kept; `toml_edit` approved |
-| D30 | A project is a repository folder you open, as in Zed, on this computer or over ssh; there are no forge-only projects and no managed cache. An MR review is a detached worktree of the MR head, fetched into the project's repository under `refs/rever/mr/<N>/` and diffed like a branch; hooks are off on checkout; the worktree is removed when the review closes (user, 2026-12-08). Since E30 it is made at the first Open in editor, lives in the state directory and stays if you worked in it (lead, 2026-12-27) |
+| D30 | A project is a repository folder you open, as in Zed, on this computer or over ssh; there are no forge-only projects and no managed cache. An MR review is a detached worktree of the MR head, fetched into the project's repository under `refs/rever/mr/<N>/` and diffed like a branch; hooks are off on checkout; the worktree is removed when the review closes (user, 2026-12-08). Since E30 it is made at the first Open in editor, lives in the state directory and stays if you worked in it (lead, 2026-12-27). For a project on a server it lives there, in `~/.local/state/rever/worktrees/<id>/`, where the id names this computer's rever, so that two never remove each other's (lead, 2026-12-30) |
 | D31 | Staging works on files and hunks, and only on text rever has shown: if the branch, the index or the file changed since, rever refuses and shows the new diff. Commit and push run your git with your hooks, signing and credentials; rever never asks for a password. A hook or another program can still change a commit while it is made; rever then says so. A push sends the current branch to the same name on its configured remote, and sets the upstream when there is none. Single lines, amend, discard, force push, pull, merge, rebase and new branches stay in the terminal (user, 2026-12-22) |
 | D32 | GitLab first: E13 to E18 are built for GitLab, then the same steps for GitHub (E29), then Forgejo and Gitea (E20) (user, 2026-12-24) |
 

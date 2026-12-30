@@ -58,6 +58,7 @@ async fn harness_with_layout<R>(
         visual: None,
         editor: None,
         keyring: None,
+        ssh: rever_core::SshConfig::default(),
     };
     fs::create_dir_all(&config.config_dir).unwrap();
     if let Some(text) = settings {

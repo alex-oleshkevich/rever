@@ -7,7 +7,8 @@ use std::{
 };
 
 use rever_model::{
-    BrowserDraft, Draft, Layout, ProjectSettings, ReviewDraft, SavedMessage, SavedReview, Target,
+    BrowserDraft, Draft, Layout, ProjectSettings, ReviewDraft, SavedMessage, SavedReview, Source,
+    Target,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -84,8 +85,8 @@ pub fn save_layout(path: &Path, layout: Layout) {
     }
 }
 
-pub fn load_projects(path: &Path) -> Vec<PathBuf> {
-    match fs::read(path) {
+pub fn load_projects(path: &Path) -> Vec<Source> {
+    let addresses: Vec<PathBuf> = match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
             warn!(error = %error, "projects read failed");
             Vec::new()
@@ -96,7 +97,18 @@ pub fn load_projects(path: &Path) -> Vec<PathBuf> {
             }
             Vec::new()
         }
-    }
+    };
+
+    addresses
+        .iter()
+        .filter_map(|address| {
+            let source = Source::from_address(address);
+            if source.is_none() {
+                warn!(address = ?address, "project address refused");
+            }
+            source
+        })
+        .collect()
 }
 
 pub fn save_projects(path: &Path, projects: &[String]) {

@@ -42,6 +42,7 @@ impl Fixture {
             visual: visual.map(OsString::from),
             editor: editor.map(OsString::from),
             keyring: None,
+            ssh: rever_core::SshConfig::default(),
         })
         .unwrap();
         core.send(UiMsg::OpenProject(Source::Local {

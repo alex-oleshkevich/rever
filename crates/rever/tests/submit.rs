@@ -135,6 +135,7 @@ async fn launch(
         visual: None,
         editor: None,
         keyring: None,
+        ssh: rever_core::SshConfig::default(),
     };
     let core = Core::start(config).unwrap();
     core.send(UiMsg::OpenProject(Source::Local {

@@ -1086,6 +1086,54 @@ fn a_failed_stage_is_a_notice_and_a_failed_commit_keeps_the_message() {
     );
 }
 
+// E19 AC 113: a commit whose answer was lost, and that went through, takes its message along.
+// GIVEN a commit "x" that fails with "Couldn't reach devbox: the connection was lost. …"
+// WHEN the next load shows "x" on top of the old head
+// THEN the message is empty, in the file too, and the failure gives way to "Committed"
+#[test]
+fn a_lost_commit_that_landed_leaves_no_message() {
+    let mut state = ready(false, base_staging(), screen(&["a.txt"]));
+    let effects = ui(&mut state, UiMsg::Write(ReviewId(2), JobId(3), commit("x")));
+    let text = "Couldn't reach devbox: the connection was lost. Look whether it went through before you try again";
+    let effects = update(
+        &mut state,
+        Msg::Written(
+            job_of(&effects),
+            Err(WriteError {
+                text: text.into(),
+                output: "".into(),
+            }),
+        ),
+    );
+    assert!(matches!(state.projects[0].work, Work::Failed { .. }));
+    assert_eq!(&*state.reviews[&ReviewId(2)].message.text, "x");
+
+    let head = base_staging().head;
+    let landed = [("new", "x"), (&*head, "old")].map(|(sha, subject)| Commit {
+        sha: sha.into(),
+        subject: subject.into(),
+    });
+    let effects = update(
+        &mut state,
+        Msg::Git(
+            job_of(&effects),
+            Ok(GitOutput::Review {
+                files: screen(&["a.txt"]),
+                commits: Some(landed.into()),
+                staging: Some(Arc::new(base_staging())),
+            }),
+        ),
+    );
+
+    assert_eq!(&*state.reviews[&ReviewId(2)].message.text, "");
+    assert!(matches!(&state.projects[0].work, Work::Done { text, .. } if &**text == "Committed"));
+    assert!(effects.contains(&Effect::SaveMessage(
+        Path::new("/r").into(),
+        Target::WorkingTree,
+        SavedMessage::default(),
+    )));
+}
+
 // AC 8a: a write that starts clears the notice of the action before it.
 // GIVEN working tree review 2 with a.txt unstaged, a settings notice and the notice of a failed stage
 // WHEN a.txt is staged again

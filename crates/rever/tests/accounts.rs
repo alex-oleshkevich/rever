@@ -89,6 +89,7 @@ async fn start_with(
         visual: None,
         editor: None,
         keyring,
+        ssh: rever_core::SshConfig::default(),
     };
     fs::create_dir_all(&config.config_dir).unwrap();
     fs::write(config.config_dir.join("settings.toml"), accounts).unwrap();

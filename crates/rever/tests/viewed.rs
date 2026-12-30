@@ -138,6 +138,7 @@ async fn launch<R>(
         visual: None,
         editor: None,
         keyring: None,
+        ssh: rever_core::SshConfig::default(),
     };
     fs::create_dir_all(&config.config_dir).unwrap();
     if let Some(text) = settings {
@@ -825,6 +826,8 @@ fn pane_review(files: Vec<FileDiff>, viewed: &Arc<BTreeMap<Arc<str>, Arc<str>>>)
         project_id: ProjectId(0),
         target: Target::WorkingTree,
         load: Load::Ready,
+        loaded: true,
+        offline: None,
         files: files.into_iter().map(Arc::new).collect(),
         commits: Arc::from([]),
         expanded: Arc::from([]),

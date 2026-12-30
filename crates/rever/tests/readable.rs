@@ -292,6 +292,8 @@ fn review(id: u64, files: Vec<FileDiff>) -> Review {
         project_id: ProjectId(0),
         target: Target::WorkingTree,
         load: Load::Ready,
+        loaded: true,
+        offline: None,
         files: files.into_iter().map(Arc::new).collect(),
         commits: Arc::from([]),
         expanded: Arc::from([]),
@@ -648,6 +650,7 @@ async fn open_shell(
         visual: None,
         editor: None,
         keyring: None,
+        ssh: rever_core::SshConfig::default(),
     };
     fs::create_dir_all(&config.config_dir).unwrap();
     fs::create_dir_all(root.path().join("home")).unwrap();

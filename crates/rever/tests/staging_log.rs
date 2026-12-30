@@ -98,6 +98,7 @@ fn the_log_has_the_files_and_no_message() {
         visual: None,
         editor: None,
         keyring: None,
+        ssh: rever_core::SshConfig::default(),
     })
     .unwrap();
     core.send(UiMsg::OpenProject(Source::Local {

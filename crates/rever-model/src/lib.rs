@@ -10,6 +10,7 @@ mod forge;
 mod post;
 mod pushes;
 mod refresh;
+mod remote;
 mod review;
 mod staging;
 mod submit;
@@ -25,6 +26,7 @@ pub use draft::{
 };
 pub use forge::{
     DiffRefs, ForgeCall, ForgeProject, ForgeReply, Mr, MrGroups, MrList, project_path, reads_as_mr,
+    remote_name,
 };
 pub use post::{
     ForgeWrite, Outcome, Post, PostCall, PostReply, PostState, arrivals, comparable, highest,
@@ -35,11 +37,13 @@ pub use pushes::{
 };
 use refresh::Next;
 pub use refresh::Refresh;
+pub use remote::{OFFLINE, RemoteCheck, about_host};
 pub use review::{
     Branch, Commit, FileDiff, FileKind, FileLoad, FileStatus, FileText, GitCheck, GitJob,
     GitOutput, JobId, Listing, Load, OpenFile, Opening, Project, ProjectId, ProjectLoad, Remote,
-    Repo, Review, ReviewId, Source, Target, active_settings, commit_span, default_target, is_shown,
-    is_viewed, leave_mr, starts_collapsed, target_choices, tree_order,
+    Repo, Review, ReviewId, Source, Target, active_settings, commit_span, default_target,
+    is_remote, is_shown, is_viewed, leave_mr, read_remote, starts_collapsed, target_choices,
+    tree_order,
 };
 pub use staging::{
     Change, Entry, Files, GitAction, GitWrite, HunkAction, Part, PushTo, SavedMessage, SeenFile,
@@ -261,6 +265,7 @@ pub enum Page {
     Appearance,
     Diff,
     Accounts,
+    Remotes,
 }
 
 impl Page {
@@ -269,6 +274,7 @@ impl Page {
             Page::Appearance => "Appearance",
             Page::Diff => "Diff",
             Page::Accounts => "Accounts",
+            Page::Remotes => "Remotes",
         }
     }
 }
@@ -414,10 +420,10 @@ pub const REGISTRY: [SettingSpec; 11] = [
 pub type ProjectSettings = BTreeMap<String, Vec<Setting>>;
 
 pub fn settings_pages(scope: Scope) -> Vec<Page> {
-    [Page::Appearance, Page::Diff, Page::Accounts]
+    [Page::Appearance, Page::Diff, Page::Accounts, Page::Remotes]
         .into_iter()
         .filter(|&page| match page {
-            Page::Accounts => scope == Scope::User,
+            Page::Accounts | Page::Remotes => scope == Scope::User,
             _ => !settings_rows(scope, page).is_empty(),
         })
         .collect()
@@ -485,6 +491,9 @@ pub struct State {
     pub hide_whitespace: bool,
     pub hide_viewed: bool,
     pub account_check: AccountCheck,
+    pub remote_check: RemoteCheck,
+    // the names in the user's ssh config, offered as suggestions
+    pub ssh_hosts: Arc<[Arc<str>]>,
     pub mr_lists: Arc<BTreeMap<ProjectId, MrList>>,
     pub posts: Arc<BTreeMap<JobId, Post>>,
     pub submission: Submission,
@@ -561,6 +570,10 @@ pub enum UiMsg {
     ConnectAccount(AccountInput),
     TestAccount(String),
     RemoveAccount(String),
+    TestRemote(Source),
+    AddRemote(Source),
+    RemoveRemote(ProjectId),
+    ListSshHosts,
 }
 
 #[derive(Debug)]
@@ -578,6 +591,7 @@ pub enum Msg {
     ReviewState(ReviewId, SavedReview),
     Written(JobId, Result<Arc<str>, WriteError>),
     Account(Result<AccountReply, AccountError>),
+    SshHosts(Vec<Arc<str>>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -601,7 +615,8 @@ pub enum Effect {
     ForgetDraft(Arc<Path>, Target, Draft),
     KeepDraft(Arc<Path>, Target, Draft),
     WriteExport(PathBuf, Arc<str>),
-    OpenInEditor(PathBuf, u32),
+    // the repository's address or folder, and the path in it
+    OpenInEditor(Arc<Path>, Arc<str>, u32),
     SaveProjects(Vec<String>),
     Write(JobId, GitWrite),
     SaveMessage(Arc<Path>, Target, SavedMessage),
@@ -610,6 +625,12 @@ pub enum Effect {
     RemoveAccount(String),
     // removes the checkout of an MR, unless somebody worked in it
     LeaveMr(Arc<Path>, Forge, u64),
+    ListSshHosts,
+}
+
+fn is_loading(state: &State, job_id: JobId) -> bool {
+    let mut reviews = state.reviews.values();
+    reviews.any(|review| review.load == Load::Loading { job_id })
 }
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
@@ -715,7 +736,10 @@ fn step(state: &mut State, msg: Msg) -> Vec<Effect> {
             submit::checked(state, result)
         }
         Msg::Forge(job_id, result) => match state.refresh {
-            Refresh::Looking(job) | Refresh::Running(job) if job == job_id => {
+            // a reload that fetches first runs as a refresh too
+            Refresh::Looking(job) | Refresh::Running(job)
+                if job == job_id && !is_loading(state, job_id) =>
+            {
                 refresh::refreshed(state, result)
             }
             _ => thread::forge_answered(state, job_id, result),
@@ -797,6 +821,14 @@ fn step(state: &mut State, msg: Msg) -> Vec<Effect> {
         Msg::Ui(UiMsg::ConnectAccount(input)) => account::connect(state, input),
         Msg::Ui(UiMsg::TestAccount(url)) => account::test(state, &url),
         Msg::Ui(UiMsg::RemoveAccount(url)) => account::remove(state, url),
+        Msg::Ui(UiMsg::TestRemote(source)) => remote::check(state, source, false),
+        Msg::Ui(UiMsg::AddRemote(source)) => remote::check(state, source, true),
+        Msg::Ui(UiMsg::RemoveRemote(project_id)) => remote::remove(state, project_id),
+        Msg::Ui(UiMsg::ListSshHosts) => vec![Effect::ListSshHosts],
+        Msg::SshHosts(hosts) => {
+            state.ssh_hosts = hosts.into();
+            Vec::new()
+        }
         Msg::Written(job_id, result) => staging::written(state, job_id, result),
         Msg::Account(result) => account::done(state, result),
         Msg::ActionFailed(text) => {

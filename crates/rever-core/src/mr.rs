@@ -1,7 +1,6 @@
 use std::{
     collections::HashSet,
     path::{Path, PathBuf, absolute},
-    process::ExitStatus,
     sync::Arc,
     time::Instant,
 };
@@ -9,7 +8,7 @@ use std::{
 use reqwest::Url;
 use rever_model::{
     AccountError, DiffRefs, Forge, ForgeCall, ForgeProject, ForgeReply, LACKS_PERMISSION, Mr,
-    MrGroups, MrInfo, MrState, Push, Pushes, Secret,
+    MrGroups, MrInfo, MrState, Push, Pushes, Secret, remote_name,
 };
 use serde_json::Value;
 use tokio::task::spawn_blocking;
@@ -18,7 +17,7 @@ use tracing::{info, warn};
 use crate::{
     checkout::HOOKS_OFF,
     forge::{Answer, Http, account_url, address, cut, find_token, host, not_gitlab},
-    git::{Git, argv, failure},
+    git::{Exit, Git, argv, failure},
     github::{self, Head, single_sign_on},
     markdown::shown,
     staging::host_key_failure,
@@ -247,7 +246,7 @@ async fn fetch_pushes(
     git: Git,
     tokens: Tokens,
 ) -> Result<(), String> {
-    let cli = git.cli().ok_or("git not found")?;
+    let cli = git.cli(repo).ok_or("git not found")?;
     let mut missing = Vec::new();
     for head in heads {
         let commit = format!("{head}^{{commit}}");
@@ -277,14 +276,24 @@ async fn fetch(
     git: Git,
 ) -> Result<(), String> {
     let project = &from.project;
-    let cli = git.cli().ok_or("git not found")?;
+    let mut cli = git.cli(repo).ok_or("git not found")?;
     let mut command = cli.remote_command(repo).await?;
     // hooks a config defines ignore hooksPath and would see the token
     let mut args = argv(&["-c", "core.fsmonitor=false"]);
     args.extend(argv(&HOOKS_OFF));
-    let remote = match &from.ssh {
-        Some(ssh) => ssh.to_string(),
-        None => {
+    let remote = match (&cli.host, &from.ssh) {
+        // a server fetches with its own access, and this account's token stays here. By the
+        // remote's name: the address in the server's config can hold that access
+        (Some(server), _) => remote_name(&cli.remotes(repo).await?, from)
+            .ok_or_else(|| {
+                let name = server.name();
+                format!(
+                    "{project} isn't a remote of this repository on {name} any more: reopen the project"
+                )
+            })?
+            .to_string(),
+        (None, Some(ssh)) => ssh.to_string(),
+        (None, None) => {
             let remote = format!("{}/{project}.git", account_url(url));
             let server = format!("{}://{}", url.scheme(), host(url));
             let username = match from.account.forge {
@@ -325,14 +334,16 @@ async fn fetch(
         "--no-write-fetch-head",
         "--no-auto-maintenance",
         "--no-recurse-submodules",
-        "--",
-        &remote,
     ]));
+    args.extend(argv(&["--", &remote]));
     args.extend(refspecs.iter().map(Into::into));
+    // the server's own way to its forge (GIT_SSH_COMMAND, GIT_ASKPASS) stays, as for a push
+    cli.keep = true;
 
     let (status, _, stderr) = cli.output(command, repo, args, None).await?;
     if !status.success() {
-        return Err(explain(&stderr, status, from, &host(url), number));
+        let through = cli.host.as_ref().map(|server| server.name());
+        return Err(explain(&stderr, status, from, &host(url), number, through));
     }
     Ok(())
 }
@@ -620,16 +631,26 @@ pub(crate) fn is_sha(text: &str) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+// through: the server whose git fetched with its own access
 fn explain(
     stderr: &[u8],
-    status: ExitStatus,
+    status: Exit,
     from: &ForgeProject,
     server: &str,
     number: u64,
+    through: Option<&str>,
 ) -> String {
     let output = String::from_utf8_lossy(stderr);
     let says = |sign: &str| output.contains(sign);
     let forge = from.account.forge;
+    if let Some(through) = through
+        && no_access(&output)
+    {
+        let project = &from.project;
+        return format!(
+            "{server} doesn't let {through} read {project}: set up git's access there, then retry"
+        );
+    }
     // before the 403, which comes with it over https
     if forge == Forge::GitHub && says("SAML SSO") {
         return match from.ssh {
@@ -666,4 +687,21 @@ fn explain(
             })
         });
     failure(reason.map_or(stderr, str::as_bytes), status)
+}
+
+// a key, a host key or a password that is missing or wrong, or https's 403 or 404
+fn no_access(output: &str) -> bool {
+    let says = |sign: &str| output.contains(sign);
+    let signs = [
+        "Permission denied (",
+        "Host key verification failed",
+        "could not read Username",
+        "could not read Password",
+        "Authentication failed",
+        "returned error: 403",
+        "returned error: 404",
+    ];
+    // a changed host key is a warning, not access that is missing
+    !says("REMOTE HOST IDENTIFICATION HAS CHANGED")
+        && (signs.into_iter().any(says) || says("fatal: repository '") && says("' not found"))
 }

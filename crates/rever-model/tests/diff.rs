@@ -626,7 +626,11 @@ fn open_in_editor_resolves_the_repository_path() {
 
     assert_eq!(
         effects,
-        vec![Effect::OpenInEditor(PathBuf::from("/r/src/a.rs"), 12)]
+        vec![Effect::OpenInEditor(
+            Path::new("/r").into(),
+            "src/a.rs".into(),
+            12
+        )]
     );
 }
 

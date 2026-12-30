@@ -465,6 +465,33 @@ pub fn setting_row(
     let label = label.into();
     let description = description.into();
 
+    let text = v_flex()
+        .child(
+            div()
+                .min_w_0()
+                .text_base()
+                .text_color(palette.text)
+                .child(label.clone())
+                .test_text(label),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .text_size(px(SETTING_DESCRIPTION_SIZE))
+                .text_color(palette.muted)
+                .child(description.clone())
+                .test_text(description),
+        );
+    setting_frame(id, text, controls, cx)
+}
+
+// a row of a settings page around a caller's own text
+pub fn setting_frame(
+    id: impl Into<ElementId>,
+    text: Div,
+    controls: impl IntoElement,
+    cx: &App,
+) -> ObservedElement<Stateful<Div>> {
     h_flex()
         .id(id)
         .test_support()
@@ -473,28 +500,8 @@ pub fn setting_row(
         .py(px(SETTING_ROW_PADDING))
         .gap(px(SETTING_ROW_GAP))
         .border_b_1()
-        .border_color(palette.line)
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .min_w_0()
-                        .text_base()
-                        .text_color(palette.text)
-                        .child(label.clone())
-                        .test_text(label),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .text_size(px(SETTING_DESCRIPTION_SIZE))
-                        .text_color(palette.muted)
-                        .child(description.clone())
-                        .test_text(description),
-                ),
-        )
+        .border_color(cx.global::<Palette>().line)
+        .child(text.flex_1().min_w_0())
         .child(h_flex().gap(px(SETTING_CONTROLS_GAP)).child(controls))
 }
 

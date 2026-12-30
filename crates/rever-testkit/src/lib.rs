@@ -4,6 +4,8 @@ mod github;
 mod gitlab;
 mod mr;
 mod repo;
+#[cfg(unix)]
+mod ssh;
 
 #[cfg(unix)]
 pub use github::fake_gh;
@@ -17,6 +19,8 @@ pub use repo::{
 };
 #[cfg(unix)]
 pub use repo::{editor_bin, fake_editor, fake_git, own_git, slow_git};
+#[cfg(unix)]
+pub use ssh::{FakeSsh, SshRun, fake_ssh};
 
 pub const FILE_COUNT: usize = 2_000;
 pub const BIG_FILE_INDEX: usize = 0;

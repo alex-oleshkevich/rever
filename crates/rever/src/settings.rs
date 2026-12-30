@@ -1,14 +1,15 @@
 mod accounts;
+mod remotes;
 
 pub use accounts::account_line;
 
 use std::{collections::BTreeMap, iter, mem::replace, sync::Arc};
 
 use gpui_kit::{
-    App, AppContext as _, Axis, Bounds, Context, Entity, FocusHandle, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled, Subscription, TestSupportExt as _,
-    Window, WindowBounds, WindowOptions,
+    AnyElement, App, AppContext as _, Axis, Bounds, Context, ElementId, Entity, FocusHandle,
+    Focusable as _, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled, Subscription, TestSupportExt as _, Window, WindowBounds, WindowOptions,
     base::{Tabs, TestTextExt as _},
     component::{
         IconName, Sizable as _,
@@ -35,6 +36,7 @@ use rever_ui::{
 
 use crate::{targets::display_text, workspace::opened_project};
 use accounts::AccountsForm;
+use remotes::RemotesForm;
 
 const WIDTH: f32 = 820.;
 const HEIGHT: f32 = 640.;
@@ -45,6 +47,14 @@ const BAR_PADDING_Y: f32 = 10.;
 const BAR_GAP: f32 = 8.;
 const RADIUS: f32 = 5.;
 const FIELD_HEIGHT: f32 = 28.;
+const FIELD_WIDTH: f32 = 240.;
+const FIELD_PADDING_X: f32 = 9.;
+const HEADING_SIZE: f32 = 14.;
+const HEADING_MARGIN_TOP: f32 = 28.;
+const HEADING_MARGIN_BOTTOM: f32 = 4.;
+const ERROR_SIZE: f32 = 12.;
+const ERROR_MARGIN_TOP: f32 = 16.;
+const CONNECT_PADDING_Y: f32 = 16.;
 const SEARCH_PADDING_X: f32 = 9.;
 const NOTICES_PADDING_Y: f32 = 4.;
 const NOTICES_MAX_HEIGHT: f32 = 120.;
@@ -189,6 +199,83 @@ fn number_field(
     (Field::Number(input), subscription)
 }
 
+type RowFocus = Vec<(FocusHandle, Subscription)>;
+
+// one handle per child of the page, so that Tab into a row scrolls to it
+fn grow_focus(
+    row_focus: &mut RowFocus,
+    needed: usize,
+    window: &mut Window,
+    cx: &mut Context<SettingsView>,
+) {
+    while row_focus.len() < needed {
+        let child = row_focus.len() + 1;
+        let focus = cx.focus_handle();
+        let subscription = cx.on_focus_in(&focus, window, move |_, window, cx| {
+            // a click focuses the row too: scrolling then would lose the click
+            if window.last_input_was_keyboard() {
+                cx.defer_in(window, move |this, _, cx| {
+                    this.scroll.scroll_to_item(child);
+                    cx.notify();
+                });
+            }
+        });
+        row_focus.push((focus, subscription));
+    }
+}
+
+fn field(
+    input: &Entity<InputState>,
+    id: &'static str,
+    label: &'static str,
+    readonly: bool,
+    palette: Palette,
+) -> impl IntoElement + use<> {
+    div()
+        .flex_none()
+        .w(px(FIELD_WIDTH))
+        .h(px(FIELD_HEIGHT))
+        .child(Styled::h(
+            Input::new(input)
+                .id(id)
+                .aria_label(label)
+                .readonly(readonly)
+                .px(px(FIELD_PADDING_X))
+                .py_0()
+                .text_base()
+                .rounded(px(RADIUS))
+                .bg(palette.editor),
+            px(FIELD_HEIGHT),
+        ))
+}
+
+fn form_heading(text: &'static str) -> AnyElement {
+    div()
+        .flex_none()
+        .mt(px(HEADING_MARGIN_TOP))
+        .mb(px(HEADING_MARGIN_BOTTOM))
+        .text_size(px(HEADING_SIZE))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text)
+        .into_any_element()
+}
+
+fn form_error(id: impl Into<ElementId>, text: SharedString, palette: Palette) -> AnyElement {
+    div()
+        .id(id)
+        .test_support()
+        .flex_none()
+        .mt(px(ERROR_MARGIN_TOP))
+        .child(
+            div()
+                .text_size(px(ERROR_SIZE))
+                .text_color(palette.error)
+                .child(text.clone())
+                .test_text(text),
+        )
+        .into_any_element()
+}
+
 enum Field {
     Toggle,
     Select(Entity<SelectState<SearchableVec<SharedString>>>),
@@ -210,6 +297,7 @@ pub struct SettingsView {
     rows: BTreeMap<SettingKey, Row>,
     scroll: ScrollHandle,
     accounts: AccountsForm,
+    remotes: RemotesForm,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -296,6 +384,8 @@ impl SettingsView {
 
         let (accounts, account_subscriptions) = AccountsForm::new(window, cx);
         subscriptions.extend(account_subscriptions);
+        let (remotes, remote_subscriptions) = RemotesForm::new(window, cx);
+        subscriptions.extend(remote_subscriptions);
 
         let mut this = Self {
             core,
@@ -306,11 +396,13 @@ impl SettingsView {
             rows,
             scroll: ScrollHandle::new(),
             accounts,
+            remotes,
             _subscriptions: subscriptions,
         };
         this.sync(None, window, cx);
         let old = this.state.clone();
         this.accounts_changed(&old, window, cx);
+        this.remotes_changed(&old, window, cx);
         this
     }
 
@@ -341,6 +433,14 @@ impl SettingsView {
             || !Arc::ptr_eq(&old.settings, &self.state.settings)
         {
             self.accounts_changed(&old, window, cx);
+        }
+
+        if old.remote_check != self.state.remote_check
+            || !Arc::ptr_eq(&old.projects, &self.state.projects)
+            || !Arc::ptr_eq(&old.ssh_hosts, &self.state.ssh_hosts)
+            || old.active_project_id != self.state.active_project_id
+        {
+            self.remotes_changed(&old, window, cx);
         }
     }
 
@@ -432,10 +532,13 @@ impl SettingsView {
         }
     }
 
-    // project scope has no Accounts page
-    pub(crate) fn show_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    // project scope has no Accounts or Remotes page
+    pub(crate) fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.set_scope(Scope::User, window, cx);
-        self.go(Page::Accounts, window, cx);
+        self.go(page, window, cx);
+        if page == Page::Remotes {
+            self.focus_host(window, cx);
+        }
     }
 
     fn go(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
@@ -443,6 +546,9 @@ impl SettingsView {
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
         self.scroll.set_offset(Default::default());
+        if page == Page::Remotes {
+            self.core.send(UiMsg::ListSshHosts);
+        }
         cx.notify();
     }
 
@@ -562,17 +668,17 @@ impl Render for SettingsView {
             .and_then(|project_key| self.state.project_settings.get(&project_key))
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let rows = if self.page == Page::Accounts && !searching {
-            self.account_rows(cx)
-        } else {
-            specs
+        let rows = match self.page {
+            Page::Accounts if !searching => self.account_rows(cx),
+            Page::Remotes if !searching => self.remote_rows(cx),
+            _ => specs
                 .into_iter()
                 .map(|spec| {
                     let overridden = overrides.iter().any(|setting| setting.key() == spec.key);
                     self.row(spec, shown.get(spec.key), overridden, window, cx)
                         .into_any_element()
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>(),
         };
 
         let title = title_bar(cx).child(

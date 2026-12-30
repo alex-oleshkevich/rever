@@ -13,6 +13,7 @@ mod post;
 mod runtime;
 mod settings;
 mod spawn;
+mod ssh;
 mod staging;
 mod store;
 mod submit;
@@ -44,15 +45,17 @@ pub use rever_model::{
     GitCheck, GitWrite, HunkAction, JobId, Layout, LineRef, LineSide, Listing, Load, Mr, MrGroups,
     MrInfo, MrList, MrState, Note, Notice, NoticeId, NoticeSource, OpenFile, Opening, Outcome,
     Page, PanelLayout, Part, Past, Post, PostCall, PostReply, PostState, Project, ProjectId,
-    ProjectLoad, ProjectSettings, Push, PushTo, Pushes, REGISTRY, Rebase, Refresh, Remote, Repo,
-    Review, ReviewDraft, ReviewId, SavedMessage, Scope, Secret, SeenFile, Setting, SettingKey,
-    SettingSpec, Settings, Since, Source, Spot, Staging, State, Stored, Submission, SubmitInput,
-    Target, Theme, Thread, ThreadList, ThreadSource, Threads, TokenFrom, UiMsg, Verdict,
-    WindowLayout, Work, WriteError, about_account, active_settings, batch_ssh, blocked,
-    commit_span, compare, display_lines, first_new_push, has_hidden_new, is_shown, is_viewed,
-    link_url, new_target, outgoing, plain_output, read_status, reads_as_mr, settings_pages,
-    settings_rows, settings_search, starts_collapsed, target_choices,
+    ProjectLoad, ProjectSettings, Push, PushTo, Pushes, REGISTRY, Rebase, Refresh, Remote,
+    RemoteCheck, Repo, Review, ReviewDraft, ReviewId, SavedMessage, Scope, Secret, SeenFile,
+    Setting, SettingKey, SettingSpec, Settings, Since, Source, Spot, Staging, State, Stored,
+    Submission, SubmitInput, Target, Theme, Thread, ThreadList, ThreadSource, Threads, TokenFrom,
+    UiMsg, Verdict, WindowLayout, Work, WriteError, about_account, about_host, active_settings,
+    batch_ssh, blocked, commit_span, compare, display_lines, first_new_push, has_hidden_new,
+    is_remote, is_shown, is_viewed, link_url, new_target, outgoing, plain_output, read_remote,
+    read_status, reads_as_mr, settings_pages, settings_rows, settings_search, starts_collapsed,
+    target_choices,
 };
+pub use ssh::SshConfig;
 pub use tokens::OpenKeyring;
 
 const WORKER_THREADS: usize = 2;
@@ -68,6 +71,7 @@ pub struct CoreConfig {
     pub visual: Option<OsString>,
     pub editor: Option<OsString>,
     pub keyring: Option<OpenKeyring>,
+    pub ssh: SshConfig,
 }
 
 impl CoreConfig {
@@ -86,6 +90,12 @@ impl CoreConfig {
             visual: std::env::var_os("VISUAL"),
             editor: std::env::var_os("EDITOR"),
             keyring: tokens::platform_keyring(),
+            ssh: SshConfig {
+                runtime_dir: std::env::var_os("XDG_RUNTIME_DIR")
+                    .map(PathBuf::from)
+                    .filter(|dir| dir.is_absolute()),
+                ..SshConfig::default()
+            },
         })
     }
 }
@@ -147,9 +157,14 @@ impl Core {
         state.project_settings = Arc::new(store::load_project_settings(&project_settings_path));
         let remembered = store::load_projects(&projects_path)
             .into_iter()
-            .map(|path| {
-                let name = git::short_name(&path, config.home_dir.as_deref()).into();
-                (Source::Local { path }, name)
+            .map(|source| {
+                let name = match &source {
+                    Source::Local { path } => {
+                        git::short_name(path, config.home_dir.as_deref()).into()
+                    }
+                    Source::Ssh { host, path } => format!("{host}:{path}").into(),
+                };
+                (source, name)
             })
             .collect();
         let _ = update(&mut state, Msg::Projects(remembered));
@@ -164,6 +179,7 @@ impl Core {
             config.search_path,
             config.home_dir.clone(),
             &config.state_dir,
+            config.ssh,
         );
         state.git = thread::scope(|scope| scope.spawn(|| runtime.block_on(git.check())).join())
             .unwrap_or(GitCheck::Missing);
@@ -184,6 +200,7 @@ impl Core {
                 search_path.clone(),
             ),
             state_dir: config.state_dir,
+            home_dir: config.home_dir.clone(),
             search_path,
             visual: config.visual,
             editor: config.editor,

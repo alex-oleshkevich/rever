@@ -211,8 +211,8 @@ fn checked_out(state: &mut State, job_id: JobId, stays_at: Option<Arc<str>>) -> 
     )
 }
 
-fn editor(path: &str, line: u32) -> Effect {
-    Effect::OpenInEditor(PathBuf::from(path), line)
+fn editor(repo: &str, path: &str, line: u32) -> Effect {
+    Effect::OpenInEditor(Path::new(repo).into(), path.into(), line)
 }
 
 fn open_target(state: &mut State, target: Target) -> Vec<Effect> {
@@ -324,7 +324,7 @@ fn an_mr_checks_out_before_the_editor() {
     assert_eq!(head, sha("h"));
 
     let effects = checked_out(&mut state, job_id, None);
-    assert_eq!(effects, [editor("/w/src/log.rs", 3)]);
+    assert_eq!(effects, [editor("/w", "src/log.rs", 3)]);
     assert_eq!(notices(&state), Vec::<String>::new());
     assert!(state.opening.is_none());
 }
@@ -343,7 +343,7 @@ fn the_last_file_opens() {
     assert_eq!(open_in_editor(&mut state, "src/token.rs", 1), []);
 
     let effects = checked_out(&mut state, job_id, None);
-    assert_eq!(effects, [editor("/w/src/token.rs", 1)]);
+    assert_eq!(effects, [editor("/w", "src/token.rs", 1)]);
 }
 
 // AC 3
@@ -373,7 +373,7 @@ fn a_checkout_that_stays_is_said() {
 
     let effects = checked_out(&mut state, job_id, Some(sha("a")));
 
-    assert_eq!(effects, [editor("/w/src/log.rs", 3)]);
+    assert_eq!(effects, [editor("/w", "src/log.rs", 3)]);
     assert_eq!(
         notices(&state),
         ["The checkout of !482 has your changes, so it stays at aaaaaaa"]
@@ -433,7 +433,7 @@ fn only_an_mr_is_checked_out() {
 
         let effects = open_in_editor(&mut state, "src/log.rs", 3);
 
-        assert_eq!(effects, [editor("/r/src/log.rs", 3)], "{target:?}");
+        assert_eq!(effects, [editor("/r", "src/log.rs", 3)], "{target:?}");
     }
 }
 
@@ -534,7 +534,7 @@ fn narrowing_still_opens_the_file() {
     check_commit(&mut state, false);
 
     let effects = checked_out(&mut state, job_id, None);
-    assert_eq!(effects, [editor("/w/src/log.rs", 3)]);
+    assert_eq!(effects, [editor("/w", "src/log.rs", 3)]);
 }
 
 // AC 9

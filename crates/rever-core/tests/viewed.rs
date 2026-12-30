@@ -29,6 +29,7 @@ fn config(root: &Path) -> CoreConfig {
         visual: None,
         editor: None,
         keyring: None,
+        ssh: rever_core::SshConfig::default(),
     }
 }
 

@@ -1,13 +1,13 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, PathPromptOptions,
-    SharedString, Styled, Subscription, TestSupportExt as _, Window,
+    SharedString, Styled as _, Subscription, TestSupportExt as _, Window,
     base::TestTextExt as _,
     component::{
         Disableable as _, IconName, h_flex,
-        input::{Input, InputEvent, InputState},
+        input::{InputEvent, InputState},
         searchable_list::SearchableVec,
         select::{Select, SelectEvent, SelectState},
     },
@@ -21,18 +21,13 @@ use rever_core::{
 use rever_ui::{Palette, icon_button, outline_button, setting_row, text_button};
 use tracing::warn;
 
-use super::{CONTROLS_GAP, FIELD_HEIGHT, NO_MATCH_PADDING, RADIUS, SettingsView};
+use super::{
+    CONNECT_PADDING_Y, CONTROLS_GAP, FIELD_HEIGHT, FIELD_PADDING_X, FIELD_WIDTH, NO_MATCH_PADDING,
+    RADIUS, RowFocus, SettingsView, field, form_error, form_heading, grow_focus,
+};
 use crate::targets::display_text;
 
-const FIELD_WIDTH: f32 = 240.;
-const FIELD_PADDING_X: f32 = 9.;
 const CA_MAX_WIDTH: f32 = 240.;
-const HEADING_SIZE: f32 = 14.;
-const HEADING_MARGIN_TOP: f32 = 28.;
-const HEADING_MARGIN_BOTTOM: f32 = 4.;
-const ERROR_SIZE: f32 = 12.;
-const ERROR_MARGIN_TOP: f32 = 16.;
-const CONNECT_PADDING_Y: f32 = 16.;
 
 pub(super) struct AccountsForm {
     url: Entity<InputState>,
@@ -41,7 +36,7 @@ pub(super) struct AccountsForm {
     // once the user picks a service, a typed address no longer changes it
     service_by_hand: bool,
     ca: Option<PathBuf>,
-    row_focus: Vec<(FocusHandle, Subscription)>,
+    row_focus: RowFocus,
 }
 
 impl AccountsForm {
@@ -191,16 +186,7 @@ impl SettingsView {
         }
 
         let first_field = accounts.len().max(1) + 2;
-        rows.push(
-            div()
-                .flex_none()
-                .mt(px(HEADING_MARGIN_TOP))
-                .mb(px(HEADING_MARGIN_BOTTOM))
-                .text_size(px(HEADING_SIZE))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("Add an account")
-                .into_any_element(),
-        );
+        rows.push(form_heading("Add an account"));
         rows.push(
             setting_row(
                 "account-url",
@@ -302,22 +288,7 @@ impl SettingsView {
             } else {
                 error.text().to_string()
             };
-            let text = display_text(&text);
-            rows.push(
-                div()
-                    .id("account-error")
-                    .test_support()
-                    .flex_none()
-                    .mt(px(ERROR_MARGIN_TOP))
-                    .child(
-                        div()
-                            .text_size(px(ERROR_SIZE))
-                            .text_color(palette.error)
-                            .child(text.clone())
-                            .test_text(text),
-                    )
-                    .into_any_element(),
-            );
+            rows.push(form_error("account-error", display_text(&text), palette));
         }
 
         let keep = (keyring && has_token).then(|| {
@@ -363,20 +334,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         let needed = self.state.settings.accounts.len().max(1) + 7;
-        while self.accounts.row_focus.len() < needed {
-            let child = self.accounts.row_focus.len() + 1;
-            let focus = cx.focus_handle();
-            let subscription = cx.on_focus_in(&focus, window, move |_, window, cx| {
-                // a click focuses the row too: scrolling then would lose the click
-                if window.last_input_was_keyboard() {
-                    cx.defer_in(window, move |this, _, cx| {
-                        this.scroll.scroll_to_item(child);
-                        cx.notify();
-                    });
-                }
-            });
-            self.accounts.row_focus.push((focus, subscription));
-        }
+        grow_focus(&mut self.accounts.row_focus, needed, window, cx);
 
         if old.account_check != self.state.account_check {
             let accounts = self.state.settings.accounts.len();
@@ -400,31 +358,6 @@ impl SettingsView {
         }
         cx.notify();
     }
-}
-
-fn field(
-    input: &Entity<InputState>,
-    id: &'static str,
-    label: &'static str,
-    readonly: bool,
-    palette: Palette,
-) -> impl IntoElement {
-    div()
-        .flex_none()
-        .w(px(FIELD_WIDTH))
-        .h(px(FIELD_HEIGHT))
-        .child(Styled::h(
-            Input::new(input)
-                .id(id)
-                .aria_label(label)
-                .readonly(readonly)
-                .px(px(FIELD_PADDING_X))
-                .py_0()
-                .text_base()
-                .rounded(px(RADIUS))
-                .bg(palette.editor),
-            px(FIELD_HEIGHT),
-        ))
 }
 
 fn select_service(

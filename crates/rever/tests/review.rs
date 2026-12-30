@@ -99,6 +99,7 @@ async fn build<R>(
         visual,
         editor: None,
         keyring: None,
+        ssh: rever_core::SshConfig::default(),
     };
     fs::create_dir_all(&config.config_dir).unwrap();
     if let Some(text) = settings {
@@ -996,6 +997,7 @@ async fn split_with_a_saved_terminal(cx: &mut TestAppContext, height: f32) -> Sp
         visual: None,
         editor: None,
         keyring: None,
+        ssh: rever_core::SshConfig::default(),
     };
     fs::create_dir_all(&config.config_dir).unwrap();
     let core = Core::start(config).unwrap();

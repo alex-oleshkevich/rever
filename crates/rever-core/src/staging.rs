@@ -2,8 +2,9 @@ use std::{
     collections::HashMap,
     env,
     fs::{self, File},
-    io::{self, Read, Seek, SeekFrom, Write},
-    path::Path,
+    io::{self, Read, Seek, SeekFrom, Write as _},
+    iter,
+    path::{Path, PathBuf},
     process::ExitStatus,
     sync::Arc,
     time::Instant,
@@ -12,20 +13,53 @@ use std::{
 use std::{fs::Permissions, os::unix::fs::PermissionsExt};
 
 use rever_model::{
-    Entry, FileStatus, Files, GitAction, GitWrite, HunkAction, LineRef, PushTo, SeenFile, Staging,
-    WriteError, batch_ssh, file_name, index_line, moved_on_text, pick_hunk, plain_output,
-    unfinished_text,
+    Entry, FileStatus, Files, GitAction, GitWrite, HunkAction, LineRef, OFFLINE, PushTo, SeenFile,
+    Staging, WriteError, batch_ssh, file_name, index_line, is_remote, moved_on_text, pick_hunk,
+    plain_output, read_status, unfinished_text,
 };
 use tempfile::{Builder, tempfile_in};
 use tokio::{process::Command, sync::oneshot};
 use tracing::info;
 
 use crate::{
-    git::{Cli, argv, bytes_path, failure, set_ceiling},
+    git::{Cli, Exit, STATUS_ARGS, argv, bytes_path, failure, set_ceiling, set_variables},
+    mr::is_sha,
     spawn,
+    ssh::{Answer, Call, MOVED_CODE, Queue, TOKEN, Write, WriteFailure},
 };
 
-const OUTPUT_TAIL: u64 = 65536;
+pub(crate) const OUTPUT_TAIL: u64 = 65536;
+// git's own variables that would send a write elsewhere; the user's others are theirs
+pub(crate) const USER_UNSET: [&str; 16] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+];
+// on a server: the files staged into a copy of the index, and what the copy then holds
+const STAGE_COPY: &str = r#"g() { git -c core.fsmonitor=false "$@"; }
+index=$(g rev-parse --git-path index) || exit
+d=$(mktemp -d) || exit
+trap 'rm -rf -- "$d"' EXIT
+trap 'exit 1' HUP INT TERM PIPE
+if [ -e "$index" ]; then cp -p -- "$index" "$d/index" || exit; fi
+export GIT_INDEX_FILE="$d/index"
+g update-index --add --remove --replace -z --stdin || exit
+g ls-files -s -z"#;
+// the new tree on fd 3, in the script of the commit
+const COMMIT_THEN_TREE: &str = r#""$@" && { git rev-parse 'HEAD^{tree}' >&3; :; }"#;
 const EXECUTABLE_BITS: u32 = 0o111;
 #[cfg(unix)]
 const PRIVATE_DIR_MODE: u32 = 0o700;
@@ -56,6 +90,10 @@ struct Job<'a> {
     seen: Arc<Staging>,
     started: Option<oneshot::Sender<()>>,
     code: Option<i32>,
+    // of the last check on a server
+    token: String,
+    // the user's own commit or push
+    users_own: bool,
 }
 
 impl Cli {
@@ -73,6 +111,8 @@ impl Cli {
             seen,
             started: Some(started),
             code: None,
+            token: String::new(),
+            users_own: matches!(action, GitAction::Commit(_) | GitAction::Push(_)),
         };
 
         let result = match &action {
@@ -152,6 +192,7 @@ impl Cli {
                     &output,
                     &to.remote,
                     job.seen.branch.as_deref().unwrap_or_default(),
+                    self.host.as_ref().map(|host| host.name()),
                 ),
             };
             WriteError {
@@ -161,13 +202,38 @@ impl Cli {
         })
     }
 
-    async fn check(&self, job: &Job<'_>) -> Result<Staging, Stop> {
-        let now = self.status(&job.repo).await?.staging;
+    async fn check(&self, job: &mut Job<'_>) -> Result<Staging, Stop> {
+        let now = match &self.host {
+            None => self.status(&job.repo).await?.staging,
+            Some(host) => self.token_and_status(host, job).await?,
+        };
         let seen = &job.seen;
         if now.branch != seen.branch || now.head != seen.head || now.staged != seen.staged {
             return Err(moved_on());
         }
         Ok(now)
+    }
+
+    // the token first: what changes before the status shows there, what changes after it in the
+    // guard of the write
+    async fn token_and_status(
+        &self,
+        host: &Arc<Queue>,
+        job: &mut Job<'_>,
+    ) -> Result<Staging, Stop> {
+        let script = format!("{TOKEN}\ng \"$@\"");
+        let args: Vec<PathBuf> = STATUS_ARGS.iter().map(PathBuf::from).collect();
+        let command = self.command(&job.repo);
+        let env = set_variables(&command);
+        let said = host.shell(&job.repo, &script, &args, &env, None).await?;
+
+        let mut parts = said.splitn(2, |&byte| byte == b'\n');
+        let token = parts.next().and_then(|token| str::from_utf8(token).ok());
+        let Some((token, status)) = token.filter(|token| is_sha(token)).zip(parts.next()) else {
+            return Err(format!("git: {} sent no token of the index", host.name()).into());
+        };
+        job.token = token.into();
+        Ok(read_status(status))
     }
 
     async fn stage(
@@ -204,44 +270,15 @@ impl Cli {
             }
         }
 
-        let index = self
-            .line(repo, &["rev-parse", "--git-path", "index"])
-            .await?;
-        let index = repo.join(bytes_path(&index));
-        let private = Builder::new();
-        #[cfg(unix)]
-        let private = {
-            let mut private = private;
-            private.permissions(Permissions::from_mode(PRIVATE_DIR_MODE));
-            private
+        let listed = match &self.host {
+            None => self.list_in_copy(job, repo, &paths).await?,
+            Some(host) => {
+                let command = self.command(repo);
+                let env = set_variables(&command);
+                host.shell(repo, STAGE_COPY, &[], &env, Some(&paths))
+                    .await?
+            }
         };
-        let folder = private.tempdir_in(job.dir)?;
-        let copy = folder.path().join("index");
-        if index.exists() {
-            fs::copy(&index, &copy)?;
-            // git trusts a file's stat only when it is older than the index, so keep the index's time
-            File::options()
-                .write(true)
-                .open(&copy)?
-                .set_modified(fs::metadata(&index)?.modified()?)?;
-        }
-
-        let mut command = self.command(repo);
-        command.env("GIT_INDEX_FILE", &copy).args([
-            "update-index",
-            "--add",
-            "--remove",
-            "--replace",
-            "-z",
-            "--stdin",
-        ]);
-        job.finish(command, &paths, None).await?;
-
-        let mut command = self.command(repo);
-        command.env("GIT_INDEX_FILE", &copy);
-        let listed = self
-            .run_command(command, repo, argv(&["ls-files", "-s", "-z"]), &[], None)
-            .await?;
         let listed: HashMap<&[u8], (&str, &str)> = listed
             .split(|&byte| byte == 0)
             .filter_map(|record| {
@@ -276,17 +313,70 @@ impl Cli {
         let mut command = self.command(repo);
         command.args(["update-index", "-z", "--index-info"]);
         let started = job.started.take();
-        job.finish(command, &lines, started).await?;
+        job.finish(self, command, &lines, started).await?;
 
         // --index-info leaves no file times, so every later diff would run the clean filters again
-        let mut command = self.command(repo);
-        command.args(["update-index", "-q", "--refresh"]);
-        exec(command, job.dir, &[], None).await.ok();
+        let refresh = ["update-index", "-q", "--refresh"];
+        if self.host.is_some() {
+            self.run(repo, argv(&refresh), &[]).await.ok();
+        } else {
+            let mut command = self.command(repo);
+            command.args(refresh);
+            exec(command, job.dir, &[], None).await.ok();
+        }
 
         Ok(match asked {
             Files::All => "Staged all files".into(),
             Files::One(path) => format!("Staged {}", file_name(path)),
         })
+    }
+
+    // the files staged into a private copy of the index, and what the copy then holds
+    async fn list_in_copy(
+        &self,
+        job: &mut Job<'_>,
+        repo: &Path,
+        paths: &[u8],
+    ) -> Result<Vec<u8>, Stop> {
+        let index = self
+            .line(repo, &["rev-parse", "--git-path", "index"])
+            .await?;
+        let index = repo.join(bytes_path(&index));
+        let private = Builder::new();
+        #[cfg(unix)]
+        let private = {
+            let mut private = private;
+            private.permissions(Permissions::from_mode(PRIVATE_DIR_MODE));
+            private
+        };
+        let folder = private.tempdir_in(job.dir)?;
+        let copy = folder.path().join("index");
+        if index.exists() {
+            fs::copy(&index, &copy)?;
+            // git trusts a file's stat only when it is older than the index, so keep the index's time
+            File::options()
+                .write(true)
+                .open(&copy)?
+                .set_modified(fs::metadata(&index)?.modified()?)?;
+        }
+
+        let mut command = self.command(repo);
+        command.env("GIT_INDEX_FILE", &copy).args([
+            "update-index",
+            "--add",
+            "--remove",
+            "--replace",
+            "-z",
+            "--stdin",
+        ]);
+        job.finish(self, command, paths, None).await?;
+
+        let mut command = self.command(repo);
+        command.env("GIT_INDEX_FILE", &copy);
+        let listed = self
+            .run_command(command, repo, argv(&["ls-files", "-s", "-z"]), &[], None)
+            .await?;
+        Ok(listed)
     }
 
     async fn unstage(
@@ -320,7 +410,7 @@ impl Cli {
             "--pathspec-file-nul",
         ]);
         let started = job.started.take();
-        job.finish(command, &paths, started).await?;
+        job.finish(self, command, &paths, started).await?;
 
         Ok(match asked {
             Files::All => "Unstaged all files".into(),
@@ -380,7 +470,7 @@ impl Cli {
         }
         command.arg("-");
         let started = job.started.take();
-        job.finish(command, &patch, started).await?;
+        job.finish(self, command, &patch, started).await?;
 
         let did = match action {
             HunkAction::Stage => "Staged",
@@ -395,23 +485,48 @@ impl Cli {
         // before the check: what gets staged between the two shows in one of the comparisons
         let mut command = self.command(repo);
         command.kill_on_drop(false);
-        let tree = self
-            .run_command(command, repo, argv(&["write-tree"]), &[], None)
-            .await?;
-        self.check(job).await?;
-        if let Some(what) = self.unfinished(repo).await? {
+        let tree = self.run_command(command, repo, argv(&["write-tree"]), &[], None);
+        let (tree, unfinished) = if self.host.is_some() {
+            // one trip: what `unfinished` could miss, the guard of the write holds
+            let (tree, checked, unfinished) =
+                tokio::join!(tree, self.check(job), self.unfinished(repo));
+            let tree = tree?;
+            checked?;
+            (tree, unfinished?)
+        } else {
+            let tree = tree.await?;
+            self.check(job).await?;
+            (tree, self.unfinished(repo).await?)
+        };
+        if let Some(what) = unfinished {
             return Err(Stop::Refused(unfinished_text(what)));
         }
 
-        let mut command = user_command(&self.program, repo);
+        // on a server the new tree is read in the same script: an agent's next commit must not
+        // look like a difference
+        let program = if self.host.is_some() {
+            Path::new("sh")
+        } else {
+            &self.program
+        };
+        let mut command = user_command(program, repo);
+        if self.host.is_some() {
+            command.args(["-c", COMMIT_THEN_TREE, "sh", "git"]);
+        }
         command.args(["commit", "-q", "-F", "-"]);
         let started = job.started.take();
-        job.finish(command, message.as_bytes(), started).await?;
+        let said = job
+            .finish(self, command, message.as_bytes(), started)
+            .await?;
 
-        let committed = self
-            .run(repo, argv(&["rev-parse", "HEAD^{tree}"]), &[])
-            .await;
-        if committed.is_ok_and(|committed| committed != tree) {
+        let committed = match &self.host {
+            None => self
+                .run(repo, argv(&["rev-parse", "HEAD^{tree}"]), &[])
+                .await
+                .ok(),
+            Some(_) => Some(said).filter(|said| !said.is_empty()),
+        };
+        if committed.is_some_and(|committed| committed != tree) {
             return Ok("The commit differs from what was staged".into());
         }
         Ok(match self.status(repo).await.map(|status| status.staging) {
@@ -436,12 +551,18 @@ impl Cli {
         let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
         command.args(["--", &to.remote, &refspec]);
         let started = job.started.take();
-        job.finish(command, &[], started).await?;
+        job.finish(self, command, &[], started).await?;
 
         Ok(format!("Pushed to {}/{branch}", to.remote))
     }
 
     pub(crate) async fn remote_command(&self, repo: &Path) -> Result<Command, String> {
+        // a server's ssh is its user's own: nothing of this computer's is read for it
+        if self.host.is_some() {
+            let mut command = user_command(&self.program, repo);
+            command.env("LC_ALL", "C");
+            return Ok(command);
+        }
         let command = user_command(&self.program, repo);
         let args = argv(&["config", "--get", "core.sshCommand"]);
         let config = self.run_command(command, repo, args, &[1], None).await?;
@@ -517,11 +638,21 @@ impl Cli {
             args.extend(argv(&["--git-path", file]));
         }
         let stdout = self.run(repo, args, &[]).await?;
-        Ok(stdout
+        let listed: Vec<(PathBuf, &'static str)> = stdout
             .split(|&byte| byte == b'\n')
             .zip(states)
-            .find(|(path, _)| repo.join(bytes_path(path)).exists())
-            .map(|(_, (_, what))| what))
+            .map(|(path, (_, what))| (bytes_path(path), what))
+            .collect();
+
+        let Some(host) = &self.host else {
+            let found = listed.iter().find(|(path, _)| repo.join(path).exists());
+            return Ok(found.map(|&(_, what)| what));
+        };
+        let paths: Vec<PathBuf> = listed.iter().map(|(path, _)| path.clone()).collect();
+        let script = r#"for p; do if [ -e "$p" ]; then printf 1; else printf 0; fi; done"#;
+        let exist = host.shell(repo, script, &paths, &[], None).await?;
+        let found = listed.iter().zip(exist).find(|&(_, exists)| exists == b'1');
+        Ok(found.map(|(&(_, what), _)| what))
     }
 
     async fn line(&self, repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
@@ -532,24 +663,64 @@ impl Cli {
 }
 
 impl Job<'_> {
+    // Ok: what a write on a server said beside git's output; empty here
     async fn finish(
         &mut self,
+        cli: &Cli,
         command: Command,
         input: &[u8],
         started: Option<oneshot::Sender<()>>,
-    ) -> Result<(), Stop> {
+    ) -> Result<Vec<u8>, Stop> {
         let writes = started.is_some();
-        let (status, output) = exec(command, self.dir, input, started).await?;
+        let (status, output, said) = match &cli.host {
+            None => {
+                let (status, output) = exec(command, self.dir, input, started).await?;
+                (Exit::Local(status), output, Vec::new())
+            }
+            Some(host) => {
+                let answer = self.send(host, command, input, started).await?;
+                (Exit::Server(answer.code), answer.stdout, answer.stderr)
+            }
+        };
         if writes {
             self.code = status.code();
         }
         if status.success() {
-            return Ok(());
+            return Ok(said);
         }
         Err(Stop::Git {
             reason: failure(&output, status),
             output: plain_output(&output),
         })
+    }
+
+    // one script that runs git only if the token is still that of the last check
+    async fn send(
+        &self,
+        host: &Arc<Queue>,
+        command: Command,
+        input: &[u8],
+        started: Option<oneshot::Sender<()>>,
+    ) -> Result<Answer, Stop> {
+        let program = command.as_std().get_program();
+        let argv = iter::once(program).chain(command.as_std().get_args());
+        let env = set_variables(&command);
+        let mut call = Call::new(&self.repo, argv, env, Some(input))?;
+        call.keep = self.users_own;
+        call.write = Some(Write {
+            guard: Some(self.token.clone()),
+            started,
+        });
+
+        match host.write(call).await {
+            Ok(answer) if answer.code == MOVED_CODE => Err(moved_on()),
+            Ok(answer) => Ok(answer),
+            Err(WriteFailure::NotRun(text)) => Err(Stop::Refused(text)),
+            Err(WriteFailure::Unknown(_)) => Err(Stop::Refused(format!(
+                "{OFFLINE}{}: the connection was lost. Look whether it went through before you try again",
+                host.name()
+            ))),
+        }
     }
 }
 
@@ -557,27 +728,13 @@ impl Job<'_> {
 fn user_command(program: &Path, repo: &Path) -> Command {
     let mut command = spawn::command(program);
     command.current_dir(repo).env("GIT_TERMINAL_PROMPT", "0");
-    for name in [
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_CONFIG",
-        "GIT_CONFIG_PARAMETERS",
-        "GIT_CONFIG_COUNT",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_IMPLICIT_WORK_TREE",
-        "GIT_GRAFT_FILE",
-        "GIT_INDEX_FILE",
-        "GIT_NO_REPLACE_OBJECTS",
-        "GIT_REPLACE_REF_BASE",
-        "GIT_PREFIX",
-        "GIT_SHALLOW_FILE",
-        "GIT_COMMON_DIR",
-        "GIT_NAMESPACE",
-    ] {
+    for name in USER_UNSET {
         command.env_remove(name);
     }
-    set_ceiling(&mut command, repo);
+    // on a server the script looks for `.git`
+    if !is_remote(repo) {
+        set_ceiling(&mut command, repo);
+    }
     command
 }
 
@@ -642,7 +799,9 @@ pub(crate) fn host_key_failure(output: &str, then: &str) -> Option<String> {
     }
 }
 
-fn push_failure(output: &str, remote: &str, branch: &str) -> String {
+// host: the server whose terminal it is
+fn push_failure(output: &str, remote: &str, branch: &str, host: Option<&str>) -> String {
+    let on = host.map(|host| format!(" on {host}")).unwrap_or_default();
     let refused = output
         .lines()
         .find_map(|line| line.strip_prefix("!\t")?.split('\t').nth(1));
@@ -663,13 +822,15 @@ fn push_failure(output: &str, remote: &str, branch: &str) -> String {
     }
     let says = |sign: &str| output.contains(sign);
     if let Some(text) = host_key_failure(output, "push") {
-        text
+        text.replace("a terminal", &format!("a terminal{on}"))
     } else if says("Permission denied (")
         || says("could not read Username")
         || says("could not read Password")
         || says("Authentication failed")
     {
-        "rever can't ask for a password. Push once from a terminal, or set up ssh-agent or a credential helper".into()
+        format!(
+            "rever can't ask for a password. Push once from a terminal{on}, or set up ssh-agent or a credential helper"
+        )
     } else {
         "Push failed".into()
     }

@@ -21,7 +21,7 @@ use tokio::{
 use tracing::{debug, info, warn};
 
 use crate::{
-    checkout::checkouts_dir, editor, forge, git::Git, keymap, mr, post, settings, store,
+    checkout::checkouts_dir, editor, forge, git::Git, keymap, mr, post, settings, ssh, store,
     tokens::Tokens,
 };
 
@@ -36,6 +36,7 @@ pub(crate) struct Paths {
     pub(crate) projects_path: PathBuf,
     pub(crate) reviews_dir: PathBuf,
     pub(crate) state_dir: PathBuf,
+    pub(crate) home_dir: Option<PathBuf>,
     pub(crate) tokens: Tokens,
     pub(crate) search_path: Option<OsString>,
     pub(crate) visual: Option<OsString>,
@@ -92,6 +93,7 @@ async fn effects_task(
                 let target = match &job {
                     GitJob::LoadReview { target, .. } => Some(target.clone()),
                     GitJob::OpenRepo { .. }
+                    | GitJob::TestRepo { .. }
                     | GitJob::ListFiles { .. }
                     | GitJob::ReadFile { .. }
                     | GitJob::MoveDrafts { .. }
@@ -332,6 +334,14 @@ async fn effects_task(
                 })
                 .await
             }
+            Effect::ListSshHosts => {
+                let home_dir = paths.home_dir.clone();
+                blocking(move || {
+                    let hosts = home_dir.as_deref().map(ssh::config_hosts);
+                    Some(Msg::SshHosts(hosts.unwrap_or_default()))
+                })
+                .await
+            }
             Effect::OpenSettingsFile => {
                 let path = paths.settings_path.clone();
                 let search_path = paths.search_path.clone();
@@ -343,15 +353,19 @@ async fn effects_task(
                 });
                 None
             }
-            Effect::OpenInEditor(path, line) => {
+            Effect::OpenInEditor(repo, path, line) => {
+                let file = editor::File {
+                    server: git.cli(&repo).and_then(|cli| cli.host),
+                    repo,
+                    path,
+                    checkouts_dir: checkouts_dir(&paths.state_dir),
+                };
                 let visual = paths.visual.clone();
                 let editor = paths.editor.clone();
                 let search_path = paths.search_path.clone();
-                let checkouts = checkouts_dir(&paths.state_dir);
                 let results = results.clone();
                 tokio::spawn(async move {
-                    let opened =
-                        editor::open(path, line, visual, editor, search_path, checkouts).await;
+                    let opened = editor::open(file, line, visual, editor, search_path).await;
                     if let Err(text) = opened {
                         results.send(Msg::ActionFailed(text)).await.ok();
                     }
@@ -364,7 +378,7 @@ async fn effects_task(
                 let git = git.clone();
                 let results = results.clone();
                 tokio::spawn(async move {
-                    let Some(cli) = git.cli() else {
+                    let Some(cli) = git.cli(&repo) else {
                         return;
                     };
                     let kept = git.checkouts.leave(&cli, &repo, number, started).await;
@@ -398,6 +412,7 @@ async fn effects_task(
     })
     .await
     .ok();
+    git.hosts.stop().await;
 }
 
 // not SettingsWriteFailed: the reload it asks for removes its own notice

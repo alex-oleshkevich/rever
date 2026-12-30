@@ -321,6 +321,7 @@ footer .tb { height: 20px; }
 .field.sel .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .field.sel .icon { width: 10px; height: 10px; color: var(--faint); }
 .opt .title { overflow: hidden; text-overflow: ellipsis; }
+.picker .folder { color: var(--faint); font-weight: 400; overflow: hidden; text-overflow: ellipsis; }
 .opt .folder { flex: 1 1 0; min-width: 0; text-align: left; color: var(--faint); overflow: hidden; text-overflow: ellipsis; }
 .opt .k { margin-left: auto; padding-left: 24px; color: var(--muted); font-size: 12px; }
 .opt.current .title { color: var(--accent); }
@@ -932,7 +933,7 @@ function splitName(name) { const i = name.lastIndexOf("/"); return i > 0 ? [name
 function renderTitle() {
   document.body.classList.toggle("first", S.empty === "first");
   const first = S.empty === "first";
-  $("projectPicker").innerHTML = `<span class="label">${esc(first ? "Open a project" : splitName(S.project.name)[0])}</span>`;
+  $("projectPicker").innerHTML = `<span class="label">${esc(first ? "Open a project" : splitName(S.project.name)[0])}</span>${!first && S.project.kind === "ssh" ? `<span class="folder">${esc(S.project.name.split(":")[0])}</span>` : ""}`;
   $("projectPicker").title = first ? "" : S.project.name;
   $("targetPicker").innerHTML = `${icon("branch")}<span class="label">${esc(S.target.label)}</span>`;
   $("targetPicker").title = S.target.label;
@@ -1911,8 +1912,19 @@ $("projectPicker").onclick = (e) => popup(e.currentTarget,
       keepComposer(); S.undo = null; S.target = S.project.forge ? MRS[0] : BRANCHES[1]; S.active = isMr() ? -1 : 0;
       resetCommits(); closePop(); renderAll();
     });
-    const add = { folder: () => { closePop(); openFolder(); }, ssh: () => { closePop(); openSettings({ scope: "user", page: "remotes" }); } };
+    const add = { folder: () => { closePop(); openFolder(); }, ssh: () => { closePop(); openSettings({ scope: "user", page: "remotes" }); $("swin").querySelector("#addForm input").focus(); } };
     p.querySelectorAll("[data-add]").forEach((b) => b.onclick = add[b.dataset.add]);
+    p.insertAdjacentHTML("beforeend", `<button class="opt" id="openTypedRemote" hidden><span class="title"></span></button>`);
+    const f = p.querySelector("input.filter"), row = $("openTypedRemote"), filter = f.oninput;
+    f.oninput = () => {
+      filter();
+      const text = f.value.trim();
+      row.hidden = !/^(?:[\w.+-]+@)?\w[\w.-]*:(?:~$|~\/|\/(?!\/))/.test(text);
+      if (row.hidden) return;
+      p.querySelector(".left-empty").hidden = true;
+      row.firstElementChild.textContent = "Open " + text;
+      row.onclick = () => { closePop(); say("Opened " + text); };
+    };
   });
 
 $("targetPicker").onclick = (e) => popup(e.currentTarget,
@@ -2297,8 +2309,10 @@ function renderSettings() {
     body = hits.length ? hits.join("") : `<div class="none">No settings match</div>`;
   } else if (pg === "agent") body = agentPage(AGENTS.find((a) => a.id === id) || AGENTS[0]);
   else if (pg === "accounts") body = accountsPage();
-  else if (pg === "remotes") body = `<h3>Remotes</h3>${REMOTES.map((r, i) => `<div class="srow"><span class="k">${esc(r.host)}</span><div class="sctl"><span class="muted">${esc(r.path)}</span><span id="rt${i}"></span><button class="tb" data-test="${i}">Test</button><button class="tb" data-rm="${i}">Remove</button></div></div>`).join("")}
-      <form class="foot" id="addForm"><input class="field" placeholder="Host" aria-label="Host" required><input class="field" placeholder="Path" aria-label="Path" required><button class="tb" type="submit">Add</button></form>`;
+  else if (pg === "remotes") body = `<h3>Remotes</h3>${REMOTES.map((r, i) => { const active = S.project.name === `${r.host}:${r.path}`; return `<div class="srow"><span class="k">${esc(r.host)}</span><div class="sctl"><span class="muted">${esc(r.path)}</span><span id="rt${i}"></span><button class="tb" data-test="${i}">Test</button><button class="tb" data-rm="${i}" ${active ? `disabled title="Open another project first"` : ""}>Remove</button></div></div>`; }).join("") || `<p class="muted">No remotes yet</p>`}
+      <h4>Add a remote</h4>
+      <form class="foot" id="addForm"><input class="field" placeholder="devbox or me@devbox:2222" aria-label="Host" required><input class="field" placeholder="~/work/api" aria-label="Folder" required><button class="tb" type="submit">Add</button></form>
+      <p class="muted">From your ssh config: ${["devbox", "build", "gpu-1"].map((h) => `<button class="tb" data-host="${h}">${h}</button>`).join(" ")}</p>`;
   else {
     body = `<h3>${PAGES[pg]}</h3>${rowsFor(pg).map(settingRow).join("")}`;
     if (pg === "assistant") { const a = AGENTS.find((x) => x.id === (user ? S.cfg.user.agent : eff("agent"))); if (a && !user) body += optRows(a, true); }
@@ -2368,7 +2382,8 @@ function wireSettings(w) {
   if (!sw.q.trim() && sw.page === "accounts") wireAccounts(w);
   if (!sw.q.trim() && sw.page === "remotes") {
     w.querySelectorAll("[data-rm]").forEach((b) => b.onclick = () => { REMOTES.splice(+b.dataset.rm, 1); renderSettings(); });
-    w.querySelector("#addForm").onsubmit = (e) => { e.preventDefault(); const f = e.target; REMOTES.push({ host: f[0].value, path: f[1].value }); renderSettings(); };
+    w.querySelector("#addForm").onsubmit = (e) => { e.preventDefault(); const f = e.target, path = /^[~/]/.test(f[1].value) ? f[1].value : "~/" + f[1].value; f[2].textContent = "Connecting…"; f[2].disabled = true; setTimeout(() => { REMOTES.unshift({ host: f[0].value, path }); renderSettings(); }, 700); };
+    w.querySelectorAll("[data-host]").forEach((b) => b.onclick = () => { const f = w.querySelector("#addForm"); f[0].value = b.dataset.host; f[1].focus(); });
   }
 }
 $("appMenu").onclick = (e) => {

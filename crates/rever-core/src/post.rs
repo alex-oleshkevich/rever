@@ -221,7 +221,7 @@ pub(crate) async fn comment(
         }
         Anchor::Line { path, start, end } => {
             let old_path = old_path.unwrap_or(path);
-            let cli = git.cli().ok_or("git not found")?;
+            let cli = git.cli(repo).ok_or("git not found")?;
             let hunks = hunks(&cli, repo, &refs.base_sha, &refs.head_sha, old_path, path).await?;
             let mut position = position(refs, "text", old_path, path);
             let last = line(&hunks, *end);

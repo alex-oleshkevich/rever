@@ -38,6 +38,7 @@ fn start_in(root: &Path, search_path: Option<OsString>, home_dir: Option<PathBuf
         visual: None,
         editor: None,
         keyring: None,
+        ssh: rever_core::SshConfig::default(),
     })
     .unwrap()
 }

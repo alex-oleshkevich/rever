@@ -97,6 +97,7 @@ async fn start_serving(cx: &mut TestAppContext, serve: impl FnOnce(&MrOrigin) ->
         visual: None,
         editor: None,
         keyring: None,
+        ssh: rever_core::SshConfig::default(),
     };
     fs::create_dir_all(&config.config_dir).unwrap();
     fs::write(

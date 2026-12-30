@@ -160,6 +160,7 @@ async fn start_account<R>(
         visual: None,
         editor: None,
         keyring: None,
+        ssh: rever_core::SshConfig::default(),
     };
     fs::create_dir_all(&config.config_dir).unwrap();
     fs::write(
@@ -629,6 +630,8 @@ fn review_of(target: Target, files: Vec<Arc<FileDiff>>, threads: Vec<Arc<Thread>
         project_id: ProjectId(0),
         target,
         load: Load::Ready,
+        loaded: true,
+        offline: None,
         files: files.into(),
         commits: Arc::from([]),
         expanded: Arc::from([]),

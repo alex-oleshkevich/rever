@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use crate::account::NO_ACCOUNT;
 use crate::draft::{Draft, move_drafts};
 use crate::pushes::{Pushes, find_new};
+use crate::refresh::Refresh;
+use crate::remote::about_host;
 use crate::review::{
     JobId, Load, ProjectId, Remote, Repo, Target, active_settings, load_job, open_review,
     ready_repo, repo_path, review_mut, take_id,
@@ -227,9 +229,9 @@ fn forge_project(remote: &Remote, account: &Account) -> Option<ForgeProject> {
     })
 }
 
-fn ordered_remotes(repo: &Repo) -> Vec<&Remote> {
+fn ordered_remotes(remotes: &[Remote]) -> Vec<&Remote> {
     let first = ["upstream", "origin"];
-    let mut remotes: Vec<&Remote> = repo.remotes.iter().collect();
+    let mut remotes: Vec<&Remote> = remotes.iter().collect();
     remotes.sort_by_key(|remote| {
         first
             .iter()
@@ -239,8 +241,19 @@ fn ordered_remotes(repo: &Repo) -> Vec<&Remote> {
     remotes
 }
 
+// the remote that leads to the project now, for a fetch that names no address
+pub fn remote_name(remotes: &[Remote], from: &ForgeProject) -> Option<Arc<str>> {
+    ordered_remotes(remotes)
+        .into_iter()
+        .find(|remote| {
+            forge_project(remote, &from.account)
+                .is_some_and(|found| found.project.eq_ignore_ascii_case(&from.project))
+        })
+        .map(|remote| remote.name.clone())
+}
+
 fn forge_projects(repo: &Repo, accounts: &[Account]) -> Vec<ForgeProject> {
-    ordered_remotes(repo)
+    ordered_remotes(&repo.remotes)
         .into_iter()
         .filter_map(|remote| {
             accounts
@@ -262,7 +275,7 @@ pub(crate) fn no_account(host: &str, ssh: bool) -> String {
 }
 
 fn no_match(repo: &Repo) -> String {
-    let hosted = ordered_remotes(repo)
+    let hosted = ordered_remotes(&repo.remotes)
         .into_iter()
         .find_map(|remote| remote_url(&remote.url));
     match hosted {
@@ -477,7 +490,17 @@ pub(crate) fn forge_done(
             | ForgeReply::DraftNotes { .. },
         ) => Vec::new(),
         Err(text) => {
-            review.load = Load::Failed(text.into());
+            if review.loaded && about_host(&text) {
+                review.load = Load::Ready;
+                review.offline = Some(text.into());
+            } else {
+                review.load = Load::Failed(text.into());
+                review.offline = None;
+            }
+            if state.refresh == Refresh::Running(job_id) {
+                state.refresh = Refresh::Idle;
+                state.next = None;
+            }
             Vec::new()
         }
     }

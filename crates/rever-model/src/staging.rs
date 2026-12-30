@@ -5,6 +5,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::draft::{LineRef, LineSide, Stored};
+use crate::remote::about_host;
 use crate::review::{
     FileDiff, FileKind, FileStatus, JobId, Load, Project, ProjectId, Review, ReviewId, Target,
     reload, repo_path, review_mut, take_id, tree_order,
@@ -560,6 +561,8 @@ pub(crate) fn written(
         return Vec::new();
     };
     let worked = result.is_ok();
+    // it may have gone through: the next load tells, by the parent
+    let unknown = matches!(&result, Err(error) if about_host(&error.text));
     let work = match result {
         Ok(text) => Work::Done { job_id, text },
         Err(error)
@@ -581,7 +584,7 @@ pub(crate) fn written(
 
     let mut effects = Vec::new();
     if let Change::Commit(committed) = &change {
-        effects.extend(after_commit(state, project_id, committed, worked));
+        effects.extend(after_commit(state, project_id, committed, worked, unknown));
     }
     let working_tree = state
         .reviews
@@ -607,6 +610,7 @@ fn after_commit(
     project_id: ProjectId,
     committed: &Arc<str>,
     worked: bool,
+    unknown: bool,
 ) -> Vec<Effect> {
     let Some(review_id) = state
         .reviews
@@ -630,7 +634,7 @@ fn after_commit(
     }
     if worked {
         review.message = SavedMessage::default();
-    } else {
+    } else if !unknown {
         review.message.parent = None;
     }
     vec![Effect::SaveMessage(
@@ -690,8 +694,20 @@ pub(crate) fn drop_landed(state: &mut State, review_id: ReviewId) -> Vec<Effect>
     let Some(repo) = repo_path(state, review.project_id) else {
         return Vec::new();
     };
+    let project_id = review.project_id;
     if let Some(review) = review_mut(state, review_id) {
         review.message = SavedMessage::default();
+    }
+    let failed = state
+        .projects
+        .iter()
+        .find_map(|project| match project.work {
+            Work::Failed { job_id, .. } if project.project_id == project_id => Some(job_id),
+            _ => None,
+        });
+    if let Some(job_id) = failed {
+        let text = "Committed".into();
+        set_work(state, project_id, Work::Done { job_id, text });
     }
     vec![Effect::SaveMessage(
         repo,

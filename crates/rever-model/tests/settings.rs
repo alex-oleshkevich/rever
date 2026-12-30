@@ -281,11 +281,12 @@ fn get_returns_the_row_key() {
 // THEN the user scope has the Appearance and Diff pages
 // AND the project scope has only the Diff page
 // Added 2026-12-24 (E13): the user scope also has Accounts
+// Added 2026-12-30 (E19): and Remotes
 #[test]
 fn pages_per_scope() {
     assert_eq!(
         settings_pages(Scope::User),
-        vec![Page::Appearance, Page::Diff, Page::Accounts]
+        vec![Page::Appearance, Page::Diff, Page::Accounts, Page::Remotes]
     );
     assert_eq!(settings_pages(Scope::Project), vec![Page::Diff]);
     assert_eq!(Page::Accounts.title(), "Accounts");

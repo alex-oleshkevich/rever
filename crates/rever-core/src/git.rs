@@ -1,8 +1,10 @@
 use std::{
     collections::{HashMap, HashSet},
-    ffi::OsString,
+    ffi::{OsStr, OsString},
+    fmt,
     fs::read_link,
     future::Future,
+    iter,
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
     sync::{Arc, Mutex},
@@ -10,12 +12,12 @@ use std::{
 };
 
 #[cfg(unix)]
-use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+use std::os::unix::ffi::OsStrExt;
 
 use rever_model::{
     Branch, Commit, DiffRefs, FileDiff, FileKind, FileStatus, FileText, GitCheck, GitJob,
-    GitOutput, GitWrite, Part, Rebase, Remote, Repo, Since, Staging, Target, WriteError,
-    read_status, starts_collapsed, tree_order,
+    GitOutput, GitWrite, Part, Rebase, Remote, Repo, Since, Source, Staging, Target, WriteError,
+    display_lines, read_status, starts_collapsed, tree_order,
 };
 use tokio::{
     io::{self, AsyncRead, AsyncReadExt, AsyncWriteExt},
@@ -26,17 +28,36 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 
-use crate::{checkout::Checkouts, moves::moves, mr::is_sha, spawn};
+use crate::{
+    checkout::Checkouts,
+    moves::moves,
+    mr::is_sha,
+    spawn,
+    ssh::{Call, Hosts, Queue, SshConfig},
+};
 
 const CHECK_TIMEOUT_SECS: u64 = 5;
 const CONTEXT_LINES: u32 = 3;
 const FULL_CONTEXT_LINES: u32 = 1_000_000_000;
 const UNTRACKED_PARALLEL: usize = 8;
 const UNTRACKED_LIMIT: usize = 500;
+const SERVER_GIT: (u32, u32) = (2, 30);
+// `check-attr --source`
+const ATTR_SOURCE_GIT: (u32, u32) = (2, 40);
+// `merge-tree` takes the merge drivers, and `worktree add` the filters, from `GIT_ATTR_SOURCE`
+const ATTR_ENV_GIT: (u32, u32) = (2, 41);
+pub(crate) const STATUS_ARGS: [&str; 6] = [
+    "status",
+    "--porcelain=v2",
+    "-z",
+    "--untracked-files=all",
+    "--branch",
+    "--find-renames=50%",
+];
 const HISTORY_LIMIT: usize = 1000;
 const SUBJECT_LIMIT: usize = 500;
-const ERROR_LIMIT: usize = 500;
-const STDERR_LIMIT: u64 = 65536;
+pub(crate) const ERROR_LIMIT: usize = 500;
+pub(crate) const STDERR_LIMIT: u64 = 65536;
 const SYMLINK_MODE: u32 = 0o120000;
 const SUBMODULE_MODE: u32 = 0o160000;
 const PREVIEW_LIMIT: u64 = 1_048_576;
@@ -70,6 +91,7 @@ pub(crate) struct Git {
     home_dir: Option<PathBuf>,
     program: Arc<Mutex<Option<PathBuf>>>,
     pub(crate) checkouts: Checkouts,
+    pub(crate) hosts: Hosts,
 }
 
 impl Git {
@@ -77,9 +99,11 @@ impl Git {
         search_path: Option<OsString>,
         home_dir: Option<PathBuf>,
         state_dir: &Path,
+        ssh: SshConfig,
     ) -> Git {
         Git {
             checkouts: Checkouts::new(state_dir),
+            hosts: Hosts::new(search_path.clone(), state_dir, ssh),
             search_path,
             home_dir,
             program: Arc::default(),
@@ -142,12 +166,20 @@ impl Git {
         &self,
         job: GitJob,
     ) -> impl Future<Output = Result<GitOutput, String>> + Send + 'static {
-        let program = self.program();
+        let folder: &Path = match &job {
+            GitJob::OpenRepo { path } | GitJob::TestRepo { path } => path,
+            GitJob::LoadReview { repo, .. }
+            | GitJob::ListFiles { repo, .. }
+            | GitJob::ReadFile { repo, .. }
+            | GitJob::MoveDrafts { repo, .. }
+            | GitJob::FindNew { repo, .. }
+            | GitJob::CheckOut { repo, .. } => repo,
+        };
+        let cli = self.cli(folder);
         let home_dir = self.home_dir.clone();
         let checkouts = self.checkouts.clone();
         async move {
-            let program = program.ok_or_else(|| "git not found".to_string())?;
-            let cli = Cli { program };
+            let cli = cli.ok_or_else(|| "git not found".to_string())?;
             match job {
                 GitJob::OpenRepo { path } => {
                     let opened = cli.open_repo(&path, home_dir.as_deref()).await?;
@@ -158,6 +190,7 @@ impl Git {
                     }
                     Ok(opened)
                 }
+                GitJob::TestRepo { path } => cli.open_repo(&path, home_dir.as_deref()).await,
                 GitJob::LoadReview {
                     repo,
                     target,
@@ -203,13 +236,13 @@ impl Git {
         write: GitWrite,
         started: oneshot::Sender<()>,
     ) -> impl Future<Output = Result<Arc<str>, WriteError>> + Send + 'static {
-        let program = self.program();
+        let cli = self.cli(&write.repo);
         async move {
-            let program = program.ok_or_else(|| WriteError {
+            let cli = cli.ok_or_else(|| WriteError {
                 text: "git not found".into(),
                 output: "".into(),
             })?;
-            Cli { program }.write(&dir, write, started).await
+            cli.write(&dir, write, started).await
         }
     }
 
@@ -217,8 +250,21 @@ impl Git {
         self.program.lock().ok().and_then(|program| program.clone())
     }
 
-    pub(crate) fn cli(&self) -> Option<Cli> {
-        self.program().map(|program| Cli { program })
+    // None: no git here for a folder here, or an address that no host can be read from
+    pub(crate) fn cli(&self, repo: &Path) -> Option<Cli> {
+        match Source::from_address(repo)? {
+            Source::Local { .. } => self.program().map(|program| Cli {
+                program,
+                host: None,
+                keep: false,
+            }),
+            // the server runs its own git
+            Source::Ssh { host, .. } => Some(Cli {
+                program: "git".into(),
+                host: Some(self.hosts.queue(&host)),
+                keep: false,
+            }),
+        }
     }
 }
 
@@ -259,6 +305,15 @@ pub(crate) fn set_ceiling(command: &mut Command, cwd: &Path) {
     }
 }
 
+// for a server: a removal is of this computer's variables, the script unsets the server's own
+pub(crate) fn set_variables(command: &Command) -> Vec<(&OsStr, &OsStr)> {
+    command
+        .as_std()
+        .get_envs()
+        .filter_map(|(name, value)| Some((name, value?)))
+        .collect()
+}
+
 pub(crate) fn argv(parts: &[&str]) -> Vec<OsString> {
     parts.iter().map(OsString::from).collect()
 }
@@ -286,7 +341,36 @@ fn empty_tree() -> &'static str {
     "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 }
 
-pub(crate) fn failure(stderr: &[u8], status: ExitStatus) -> String {
+// how a git run ended: here, or in a script on a server
+#[derive(Clone, Copy)]
+pub(crate) enum Exit {
+    Local(ExitStatus),
+    Server(i32),
+}
+
+impl Exit {
+    pub(crate) fn code(self) -> Option<i32> {
+        match self {
+            Exit::Local(status) => status.code(),
+            Exit::Server(code) => Some(code),
+        }
+    }
+
+    pub(crate) fn success(self) -> bool {
+        self.code() == Some(0)
+    }
+}
+
+impl fmt::Display for Exit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Exit::Local(status) => status.fmt(f),
+            Exit::Server(code) => write!(f, "exit status: {code}"),
+        }
+    }
+}
+
+pub(crate) fn failure(stderr: &[u8], status: impl fmt::Display) -> String {
     let stderr = String::from_utf8_lossy(stderr);
     let line = stderr
         .lines()
@@ -314,19 +398,23 @@ pub(crate) fn bytes_path(bytes: &[u8]) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
 }
 
-async fn read_limited(mut reader: impl AsyncRead + Unpin, limit: u64) -> Vec<u8> {
+pub(crate) async fn read_limited(mut reader: impl AsyncRead + Unpin, limit: u64) -> Vec<u8> {
     let mut kept = Vec::new();
     (&mut reader).take(limit).read_to_end(&mut kept).await.ok();
     io::copy(&mut reader, &mut io::sink()).await.ok();
     kept
 }
 
-async fn symlink_diff(repo: &Path, path: &Path) -> Option<(FileDiff, PathBuf)> {
+// None: not a link
+async fn link_target(repo: &Path, path: &Path) -> Option<PathBuf> {
     let full = repo.join(path);
-    let target = spawn_blocking(move || read_link(full)).await.ok()?.ok()?;
+    spawn_blocking(move || read_link(full)).await.ok()?.ok()
+}
+
+fn symlink_diff(path: &Path, target: &Path) -> FileDiff {
     let name = path.to_string_lossy();
     let shown = target.to_string_lossy();
-    let file = FileDiff {
+    FileDiff {
         old_path: name.as_ref().into(),
         new_path: name.as_ref().into(),
         status: FileStatus::Added,
@@ -342,12 +430,28 @@ async fn symlink_diff(repo: &Path, path: &Path) -> Option<(FileDiff, PathBuf)> {
         generated: false,
         full_context: true,
         blob: Arc::default(),
-    };
-    Some((file, target))
+    }
 }
 
+fn distrusted(host: &str, stderr: &[u8]) -> Option<String> {
+    let stderr = String::from_utf8_lossy(stderr);
+    let (_, rest) = stderr.split_once("detected dubious ownership in repository at '")?;
+    // the path can hold a quote itself
+    let (path, _) = rest.lines().next()?.rsplit_once('\'')?;
+    let path: String = display_lines(path).chars().take(ERROR_LIMIT).collect();
+    let path = shlex::try_quote(&path).ok()?;
+    Some(format!(
+        "{host} doesn't trust this folder, which belongs to another user. If you do, run there: git config --global --add safe.directory {path}"
+    ))
+}
+
+#[derive(Clone)]
 pub(crate) struct Cli {
     pub(crate) program: PathBuf,
+    // Some: git runs on a server
+    pub(crate) host: Option<Arc<Queue>>,
+    // the server's own GIT_* stay
+    pub(crate) keep: bool,
 }
 
 struct LoadOptions<'a> {
@@ -386,12 +490,30 @@ impl Cli {
             .await
     }
 
+    // an older git on a server ignores `GIT_ATTR_SOURCE`: the MR would choose a program to run
+    pub(crate) fn require_attr_env(&self, action: &str) -> Result<(), String> {
+        let Some(host) = &self.host else {
+            return Ok(());
+        };
+        let (number, found) = host.git_version().unwrap_or_default();
+        if number >= ATTR_ENV_GIT {
+            return Ok(());
+        }
+        let (name, (major, minor)) = (host.name(), ATTR_ENV_GIT);
+        Err(format!(
+            "{name} has git {found}; {action} needs {major}.{minor} or newer"
+        ))
+    }
+
     pub(crate) fn command(&self, cwd: &Path) -> Command {
         let mut command = git_command(&self.program);
         command
             .current_dir(cwd)
             .args(["-c", "core.fsmonitor=false"]);
-        set_ceiling(&mut command, cwd);
+        // on a server the script looks for `.git`
+        if self.host.is_none() {
+            set_ceiling(&mut command, cwd);
+        }
         command
     }
 
@@ -418,9 +540,16 @@ impl Cli {
         cwd: &Path,
         args: Vec<OsString>,
         input: Option<&[u8]>,
-    ) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), String> {
+    ) -> Result<(Exit, Vec<u8>, Vec<u8>), String> {
         let started = Instant::now();
         command.args(&args);
+        if let Some(host) = &self.host {
+            let argv = iter::once(OsStr::new("git")).chain(command.as_std().get_args());
+            let mut call = Call::new(cwd, argv, set_variables(&command), input)?;
+            call.keep = self.keep;
+            let answer = host.answer(call).await?;
+            return Ok((Exit::Server(answer.code), answer.stdout, answer.stderr));
+        }
         if input.is_some() {
             command.stdin(Stdio::piped());
         }
@@ -458,27 +587,40 @@ impl Cli {
             elapsed_ms = started.elapsed().as_millis() as u64,
             "git"
         );
-        Ok((status, stdout, stderr))
+        Ok((Exit::Local(status), stdout, stderr))
     }
 
     async fn open_repo(&self, path: &Path, home_dir: Option<&Path>) -> Result<GitOutput, String> {
-        let toplevel = self
-            .run(path, argv(&["rev-parse", "--show-toplevel"]), &[])
-            .await?;
-        let toplevel = toplevel.strip_suffix(b"\n").unwrap_or(&toplevel);
-        let toplevel: PathBuf = bytes_path(toplevel).components().collect();
-
-        let (status, refs, remotes) = tokio::join!(
-            self.status(&toplevel),
-            self.refs(&toplevel),
-            self.remotes(&toplevel)
-        );
+        let (toplevel, name, (status, refs, remotes)) = match &self.host {
+            // one trip: status, refs and remotes are the same from any folder of a checkout
+            Some(host) => {
+                let (found, looked) = tokio::join!(self.find_on_server(host, path), async {
+                    tokio::join!(self.status(path), self.refs(path), self.remotes(path))
+                });
+                let (toplevel, name) = found?;
+                (toplevel, name, looked)
+            }
+            None => {
+                let toplevel = self
+                    .run(path, argv(&["rev-parse", "--show-toplevel"]), &[])
+                    .await?;
+                let toplevel = toplevel.strip_suffix(b"\n").unwrap_or(&toplevel);
+                let toplevel: PathBuf = bytes_path(toplevel).components().collect();
+                let looked = tokio::join!(
+                    self.status(&toplevel),
+                    self.refs(&toplevel),
+                    self.remotes(&toplevel)
+                );
+                let name = short_name(&toplevel, home_dir);
+                (toplevel, name, looked)
+            }
+        };
         let status = status?;
         let (branches, base) = refs?;
         let remotes = remotes.unwrap_or_default();
 
         Ok(GitOutput::Repo(Arc::new(Repo {
-            name: short_name(&toplevel, home_dir).into(),
+            name: name.into(),
             path: toplevel.into(),
             head: status.head.map(|name| format!("refs/heads/{name}").into()),
             dirty: status.dirty,
@@ -488,21 +630,81 @@ impl Cli {
         })))
     }
 
+    // the address of the checkout and its name, from the server's git and home folder
+    async fn find_on_server(
+        &self,
+        queue: &Arc<Queue>,
+        path: &Path,
+    ) -> Result<(PathBuf, String), String> {
+        let (version, home, toplevel) = tokio::join!(
+            self.output(self.command(path), path, argv(&["--version"]), None),
+            queue.shell(path, r#"printf %s "$HOME""#, &[], &[], None),
+            self.output(
+                self.command(path),
+                path,
+                argv(&["rev-parse", "--show-toplevel"]),
+                None
+            ),
+        );
+        let host = queue.name();
+
+        let (status, version, stderr) = version?;
+        if status.code() == Some(127) {
+            return Err(format!("{host} has no git on its PATH"));
+        }
+        if !status.success() {
+            return Err(failure(&stderr, status));
+        }
+        let version = String::from_utf8_lossy(&version);
+        let found = version
+            .trim()
+            .strip_prefix("git version ")
+            .and_then(|rest| rest.split_whitespace().next())
+            .unwrap_or_default();
+        let shown: String = display_lines(found).chars().take(ERROR_LIMIT).collect();
+        let mut parts = found.split('.').map_while(|part| part.parse::<u32>().ok());
+        let number = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+        if number < SERVER_GIT {
+            let (major, minor) = SERVER_GIT;
+            return Err(format!(
+                "{host} has git {shown}; rever needs {major}.{minor} or newer"
+            ));
+        }
+        queue.set_git_version(number, shown);
+
+        let (status, toplevel, stderr) = toplevel?;
+        if !status.success() {
+            return Err(distrusted(host, &stderr).unwrap_or_else(|| failure(&stderr, status)));
+        }
+        let toplevel = toplevel.strip_suffix(b"\n").unwrap_or(&toplevel);
+        let toplevel = str::from_utf8(toplevel)
+            .ok()
+            .filter(|path| path.starts_with('/'))
+            .ok_or_else(|| format!("rever can't use the path of this folder on {host}"))?;
+
+        let home = home?;
+        if let Ok(home) = str::from_utf8(&home) {
+            queue.set_home(home);
+        }
+        let home = String::from_utf8_lossy(&home);
+        // as text: on Windows a path of a server isn't absolute
+        let short = match toplevel.strip_prefix(home.trim_end_matches('/')) {
+            Some(rest) if home.starts_with('/') && (rest.is_empty() || rest.starts_with('/')) => {
+                format!("~{rest}")
+            }
+            _ => toplevel.to_string(),
+        };
+        let short = display_lines(&short).replace('\n', " ");
+        let address = Source::Ssh {
+            host: host.into(),
+            path: toplevel.into(),
+        }
+        .address();
+        Ok((address, format!("{host}:{short}")))
+    }
+
     pub(crate) async fn status(&self, cwd: &Path) -> Result<Status, String> {
-        let stdout = self
-            .run(
-                cwd,
-                argv(&[
-                    "status",
-                    "--porcelain=v2",
-                    "-z",
-                    "--untracked-files=all",
-                    "--branch",
-                    "--find-renames=50%",
-                ]),
-                &[],
-            )
-            .await?;
+        let stdout = self.run(cwd, argv(&STATUS_ARGS), &[]).await?;
 
         let mut status = Status {
             oid: None,
@@ -608,7 +810,7 @@ impl Cli {
         Ok((local, base))
     }
 
-    async fn remotes(&self, cwd: &Path) -> Result<Vec<Remote>, String> {
+    pub(crate) async fn remotes(&self, cwd: &Path) -> Result<Vec<Remote>, String> {
         let stdout = self.run(cwd, argv(&["remote", "-v"]), &[]).await?;
         let text = String::from_utf8_lossy(&stdout);
         Ok(text
@@ -699,6 +901,7 @@ impl Cli {
         from: &DiffRefs,
         onto: &str,
     ) -> Result<Option<String>, String> {
+        self.require_attr_env("comparing these pushes")?;
         let mut command = self.command(repo);
         no_attributes(&mut command);
         let merge_base = format!("--merge-base={}", from.base_sha);
@@ -874,7 +1077,14 @@ impl Cli {
         }
 
         let mut args = argv(&["check-attr", "-z", "--stdin"]);
-        if let Some(source) = source {
+        // an older git on a server reads the attributes of the working tree
+        let reads_source = self.host.as_ref().is_none_or(|host| {
+            host.git_version()
+                .is_some_and(|(number, _)| number >= ATTR_SOURCE_GIT)
+        });
+        if let Some(source) = source
+            && reads_source
+        {
             args.push(format!("--source={source}").into());
         }
         args.extend(argv(&["linguist-generated", "gitlab-generated"]));
@@ -903,44 +1113,106 @@ impl Cli {
         paths: Vec<PathBuf>,
         hide_whitespace: bool,
     ) -> Result<Vec<FileDiff>, String> {
-        let permits = Arc::new(Semaphore::new(UNTRACKED_PARALLEL));
+        // a server's script has its own limit, and a permit held here would split the batch
+        let parallel = match self.host {
+            Some(_) => paths.len(),
+            None => UNTRACKED_PARALLEL,
+        };
+        let permits = Arc::new(Semaphore::new(parallel));
         let mut tasks = JoinSet::new();
-        for path in paths {
+        for (at, path) in paths.iter().cloned().enumerate() {
             let permits = permits.clone();
-            let cli = Cli {
-                program: self.program.clone(),
-            };
+            let cli = self.clone();
             let repo = repo.to_path_buf();
             tasks.spawn(async move {
                 let _permit = permits.acquire().await;
-                if let Some((mut file, target)) = symlink_diff(&repo, &path).await {
-                    let blob = cli
-                        .run_with_input(
-                            &repo,
-                            argv(&["hash-object", "--stdin"]),
-                            &[],
-                            Some(target.as_os_str().as_encoded_bytes()),
-                        )
-                        .await?;
-                    file.blob = String::from_utf8_lossy(&blob).trim_end().into();
-                    return Ok(vec![file]);
+                if cli.host.is_none()
+                    && let Some(target) = link_target(&repo, &path).await
+                {
+                    return (at, cli.link_diff(&repo, &path, &target).await);
                 }
-                let mut args = diff_args(
-                    CONTEXT_LINES,
-                    hide_whitespace,
-                    &["--no-index", "--", "/dev/null"],
-                );
-                args.push(path.into_os_string());
-                let stdout = cli.run(&repo, args, &[1]).await?;
-                parse_diff(&stdout)
+                (at, cli.new_file_diff(&repo, path, hide_whitespace).await)
             });
         }
 
+        // asked while the tasks above queue, so that it goes out with them
+        let mut links = match &self.host {
+            Some(host) if !paths.is_empty() => self.server_links(host, repo, &paths).await?,
+            _ => Vec::new(),
+        };
+
         let mut files = Vec::new();
         while let Some(done) = tasks.join_next().await {
-            files.extend(done.map_err(|error| format!("git: {error}"))??);
+            let (at, diffed) = done.map_err(|error| format!("git: {error}"))?;
+            // a link wins over its diff: git 2.39 shows none for a link to a folder
+            match links.get_mut(at).and_then(Option::take) {
+                Some(target) => {
+                    let cli = self.clone();
+                    let repo = repo.to_path_buf();
+                    let path = paths[at].clone();
+                    tasks.spawn(async move { (at, cli.link_diff(&repo, &path, &target).await) });
+                }
+                None => files.extend(diffed?),
+            }
         }
         Ok(files)
+    }
+
+    async fn new_file_diff(
+        &self,
+        repo: &Path,
+        path: PathBuf,
+        hide_whitespace: bool,
+    ) -> Result<Vec<FileDiff>, String> {
+        let mut args = diff_args(
+            CONTEXT_LINES,
+            hide_whitespace,
+            &["--no-index", "--", "/dev/null"],
+        );
+        args.push(path.into_os_string());
+        let stdout = self.run(repo, args, &[1]).await?;
+        parse_diff(&stdout)
+    }
+
+    async fn link_diff(
+        &self,
+        repo: &Path,
+        path: &Path,
+        target: &Path,
+    ) -> Result<Vec<FileDiff>, String> {
+        let mut file = symlink_diff(path, target);
+        let blob = self
+            .run_with_input(
+                repo,
+                argv(&["hash-object", "--stdin"]),
+                &[],
+                Some(target.as_os_str().as_encoded_bytes()),
+            )
+            .await?;
+        file.blob = String::from_utf8_lossy(&blob).trim_end().into();
+        Ok(vec![file])
+    }
+
+    // per path the target of a link, else None
+    async fn server_links(
+        &self,
+        host: &Arc<Queue>,
+        repo: &Path,
+        paths: &[PathBuf],
+    ) -> Result<Vec<Option<PathBuf>>, String> {
+        // a NUL after each, as a target can hold a newline
+        let script = r#"for p; do if [ -L "$p" ]; then printf '1%s\000' "$(readlink -- "$p")"; else printf '0\000'; fi; done"#;
+        let stdout = host.shell(repo, script, paths, &[], None).await?;
+        let links: Vec<Option<PathBuf>> = stdout
+            .strip_suffix(b"\0")
+            .unwrap_or_default()
+            .split(|&byte| byte == 0)
+            .map(|link| link.strip_prefix(b"1").map(bytes_path))
+            .collect();
+        if links.len() != paths.len() {
+            return Err("git: unexpected output".into());
+        }
+        Ok(links)
     }
 
     async fn list_files(&self, repo: &Path, target: &Target) -> Result<GitOutput, String> {
@@ -951,7 +1223,6 @@ impl Cli {
                 "--cached",
                 "--others",
                 "--exclude-standard",
-                "--deduplicate",
             ]),
             _ => argv(&[
                 "ls-tree",
@@ -970,6 +1241,8 @@ impl Cli {
             .map(|entry| String::from_utf8_lossy(entry).into())
             .collect();
         paths.sort_by_cached_key(|path| tree_order(path));
+        // a conflicted file is listed once per stage, and git 2.30 has no `--deduplicate`
+        paths.dedup();
         Ok(GitOutput::Paths(paths.into()))
     }
 

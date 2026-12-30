@@ -134,6 +134,7 @@ fn open_project_starts_a_job() {
             source: Source::Local { path },
             name: "/r".into(),
             load: ProjectLoad::Loading { job_id: JobId(1) },
+            opened: false,
             work: Work::Idle,
         }]
     );
@@ -197,6 +198,8 @@ fn ready_project_opens_default_target() {
             load_id: JobId(3),
             message: SavedMessage::default(),
             past: Default::default(),
+            loaded: false,
+            offline: None,
         }
     );
     assert_eq!(
@@ -793,6 +796,7 @@ fn remembered_projects_start_not_opened() {
                 source: local("/a"),
                 name: "~/a".into(),
                 load: ProjectLoad::NotOpened,
+                opened: true,
                 work: Work::Idle,
             },
             Project {
@@ -800,6 +804,7 @@ fn remembered_projects_start_not_opened() {
                 source: local("/b"),
                 name: "~/b".into(),
                 load: ProjectLoad::NotOpened,
+                opened: true,
                 work: Work::Idle,
             },
         ]

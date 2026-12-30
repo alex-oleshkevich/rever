@@ -33,9 +33,9 @@ use gpui_kit::{
 use rever_core::{
     Anchor as DraftAnchor, Appearance, Change, Core, DiffView, DraftId, Files, ForgeWrite,
     GitCheck, JobId, Layout, Listing, Load, Page, PanelLayout, Part, PostState, Project,
-    ProjectLoad, Rebase, Refresh, Repo, Review, Setting, Settings, Source, State, Target, Theme,
-    UiMsg, Verdict, WindowLayout, Work, about_account, active_settings, blocked, has_hidden_new,
-    is_shown, new_target, reads_as_mr, target_choices,
+    ProjectLoad, Rebase, Refresh, RemoteCheck, Repo, Review, Setting, Settings, Source, State,
+    Target, Theme, UiMsg, Verdict, WindowLayout, Work, about_account, about_host, active_settings,
+    blocked, has_hidden_new, is_shown, new_target, read_remote, reads_as_mr, target_choices,
 };
 use rever_ui::{
     EMPTY_MAX_WIDTH, KIT_REM_SCALE, Metrics, Palette, Panel, Panels, PanelsChanged, PickerOpened,
@@ -66,9 +66,9 @@ use crate::{
     sidebar::{OVERVIEW, SidebarEvent, select_first, selected_file},
     submit::{Listed, SubmitForm, done_text, listed},
     targets::{
-        active_project, active_review, display_text, listed_mr, mr_note, mr_sections, open_item,
-        project_sections, review_label, split_name, target_items, target_label, text_tooltip,
-        title_target,
+        active_project, active_review, display_text, listed_mr, mr_note, mr_sections, on_server,
+        open_item, project_sections, review_label, split_name, target_items, target_label,
+        text_tooltip, title_target,
     },
     thread_view::first_line,
 };
@@ -77,7 +77,12 @@ const MESSAGE_SECONDS: u64 = 4;
 const LOADING_DELAY_MS: u64 = 150;
 const PORTAL_WAIT_MS: u64 = 1000;
 const LOOK_EVERY: Duration = Duration::from_secs(30);
+// the project picker's sections: projects, actions, the typed remote
 const OPEN_FOLDER_ROW: usize = 0;
+const ADD_REMOTE_ROW: usize = 1;
+const TYPED_REMOTE_SECTION: usize = 2;
+// far above the pickers' 1, so that a long host is cut before they are
+const HOST_SHRINK: f32 = 100.;
 // the target picker's sections: uncommitted, three of MRs, branches, the typed MR
 const BRANCH_SECTION: usize = 4;
 const TYPED_SECTION: usize = 5;
@@ -227,6 +232,11 @@ fn running_job(state: &State) -> Option<JobId> {
         (.., Refresh::Running(job_id)) => Some(job_id),
         _ => state.opening.as_ref().map(|opening| opening.job_id),
     }
+}
+
+fn git_blocks(state: &State) -> bool {
+    // git on this computer is only needed for a repository on it
+    state.git != GitCheck::Ready && !on_server(state)
 }
 
 pub(crate) fn opened_project(state: &State) -> Option<(&Project, &Arc<Repo>)> {
@@ -404,7 +414,7 @@ impl Workspace {
             cx.subscribe_in(
                 &project_picker,
                 window,
-                |this, _, event: &PickerPicked, window, cx| {
+                |this, picker, event: &PickerPicked, window, cx| {
                     // before the popover closes, or it hands the focus back to a text field
                     this.restore_focus(window, cx);
                     match (event.section, event.row) {
@@ -415,7 +425,14 @@ impl Workspace {
                             }
                         }
                         (1, OPEN_FOLDER_ROW) => this.open_folder(cx),
-                        _ => this.say("Not available yet", cx),
+                        (1, ADD_REMOTE_ROW) => this.open_settings(Some(Page::Remotes), window, cx),
+                        (TYPED_REMOTE_SECTION, _) => {
+                            let query = picker.read(cx).query(cx);
+                            if let Some(source) = read_remote(query.trim()) {
+                                this.send(UiMsg::OpenProject(source), cx);
+                            }
+                        }
+                        _ => {}
                     }
                 },
             ),
@@ -513,7 +530,7 @@ impl Workspace {
             } else if this.export.is_some() && !this.drafts.is_empty() {
                 this.copy_focus.focus(window, cx);
             } else {
-                let drawn = this.state.git == GitCheck::Ready && this.diff_on_screen();
+                let drawn = !git_blocks(&this.state) && this.diff_on_screen();
                 let away = drawn
                     && this
                         .review_pane
@@ -687,6 +704,11 @@ impl Workspace {
 
     fn sync(&mut self, old: &State, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state.clone();
+        if old.remote_check != state.remote_check
+            && let RemoteCheck::Added(source) = &state.remote_check
+        {
+            self.send(UiMsg::OpenProject(source.clone()), cx);
+        }
         let review = active_review(&state);
         let review_changed = match (active_review(old), review) {
             (Some(old), Some(new)) => !Arc::ptr_eq(old, new),
@@ -818,10 +840,9 @@ impl Workspace {
             self.say(format!("Opened {name}"), cx);
         }
 
-        match (&old.git, &state.git) {
-            (GitCheck::Ready, GitCheck::Ready) => {}
-            (GitCheck::Ready, _) => self.retry_focus.focus(window, cx),
-            (_, GitCheck::Ready) => self.focus.focus(window, cx),
+        match (git_blocks(old), git_blocks(&state)) {
+            (false, true) => self.retry_focus.focus(window, cx),
+            (true, false) => self.focus.focus(window, cx),
             _ => {}
         }
 
@@ -1230,11 +1251,17 @@ impl Workspace {
         self.review_pane.update(cx, |pane, _| pane.stop_writing());
     }
 
-    fn look(&mut self, cx: &App) {
+    fn look(&mut self, cx: &mut Context<Self>) {
+        let owed = owed_by_server(&self.state);
         // an MR that is still opening takes no look, so it must not start the wait
-        let Some(review) = active_review(&self.state).filter(|review| {
-            matches!(review.history, Target::Mr { .. }) && review.diff_refs.is_some()
-        }) else {
+        let message = owed.or_else(|| {
+            active_review(&self.state)
+                .filter(|review| {
+                    matches!(review.history, Target::Mr { .. }) && review.diff_refs.is_some()
+                })
+                .map(|review| UiMsg::Look(review.review_id))
+        });
+        let Some(message) = message else {
             return;
         };
         let now = cx.background_executor().now();
@@ -1245,7 +1272,7 @@ impl Workspace {
             return;
         }
         self.looked = Some(now);
-        self.core.send(UiMsg::Look(review.review_id));
+        self.send(message, cx);
     }
 
     fn refresh_review(&mut self, cx: &mut Context<Self>) {
@@ -1571,7 +1598,7 @@ impl Workspace {
     }
 
     fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.state.git != GitCheck::Ready {
+        if git_blocks(&self.state) {
             self.retry_focus.focus(window, cx);
         } else if file_shown(&self.state) {
             self.file_view
@@ -1616,8 +1643,8 @@ impl Workspace {
                 handle
                     .update(cx, |_, window, cx| {
                         window.activate_window();
-                        if page == Some(Page::Accounts) {
-                            view.update(cx, |view, cx| view.show_accounts(window, cx));
+                        if let Some(page) = page {
+                            view.update(cx, |view, cx| view.show_page(page, window, cx));
                         }
                     })
                     .ok();
@@ -1631,8 +1658,8 @@ impl Workspace {
         let options = settings_window_options(cx);
         let opened = gpui_kit::open_window(options, cx, move |window, cx| {
             let view = cx.new(|cx| SettingsView::new(core, window, cx));
-            if page == Some(Page::Accounts) {
-                view.update(cx, |view, cx| view.show_accounts(window, cx));
+            if let Some(page) = page {
+                view.update(cx, |view, cx| view.show_page(page, window, cx));
             }
             view
         });
@@ -1725,7 +1752,9 @@ impl Workspace {
         let title = "Open a project";
         let open_folder = start_row("open-folder", "Open folder…", None, cx)
             .on_click(cx.listener(|this, _, _, cx| this.open_folder(cx)));
-        let add_ssh = self.unavailable(start_row("add-ssh", "Add ssh remote…", None, cx), cx);
+        let add_ssh = start_row("add-ssh", "Add ssh remote…", None, cx).on_click(
+            cx.listener(|this, _, window, cx| this.open_settings(Some(Page::Remotes), window, cx)),
+        );
         let palette = start_row(
             "start-palette",
             "Command palette",
@@ -1904,6 +1933,9 @@ impl Workspace {
     }
 
     fn blocker(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !git_blocks(&self.state) {
+            return None;
+        }
         let detail = match &self.state.git {
             GitCheck::Ready => return None,
             GitCheck::Missing => "No git found on PATH. Install git 2.41 or newer with your package manager, then retry.".to_string(),
@@ -2645,6 +2677,20 @@ impl Render for Workspace {
             || "Open a project".to_string(),
             |name| split_name(name).0.to_string(),
         );
+        let host = project.and_then(|project| match &project.source {
+            Source::Ssh { host, .. } => Some(display_text(host)),
+            Source::Local { .. } => None,
+        });
+        let host = host.map(|host| {
+            div()
+                .id("project-host")
+                .min_w_0()
+                .flex_shrink(HOST_SHRINK)
+                .text_color(palette.muted)
+                .tooltip(text_tooltip(host.clone()))
+                .test_support()
+                .child(div().truncate().child(host.clone()).test_text(host))
+        });
         let project_trigger = picker("project-picker", project_label, cx)
             .font_weight(FontWeight::SEMIBOLD)
             .when_some(project_name, |trigger, name| trigger.tooltip(name));
@@ -2653,7 +2699,11 @@ impl Render for Workspace {
             project_trigger,
             &self.project_picker,
             if self.project_picker.read(cx).is_open() {
-                project_sections(&self.state)
+                let mut sections = project_sections(&self.state);
+                let query = self.project_picker.read(cx).query(cx);
+                let typed = read_remote(query.trim()).map(|_| open_item(&query));
+                sections.push(typed.into_iter().collect());
+                sections
             } else {
                 Vec::new()
             },
@@ -2690,6 +2740,7 @@ impl Render for Workspace {
                 .gap(px(TITLE_GAP))
                 .children(app_menu)
                 .child(project_picker)
+                .children(host)
                 .children(target_picker)
                 .child(div().flex_1())
                 .children(
@@ -2813,6 +2864,26 @@ impl Render for Workspace {
                     .child(button)
             })
             .collect::<Vec<_>>();
+        let offline_note = active_review(&self.state)
+            .and_then(|review| review.offline.as_deref())
+            .map(|text| {
+                let text = display_text(text);
+                let note = div()
+                    .id("offline")
+                    .min_w_0()
+                    .text_color(cx.global::<Palette>().error)
+                    .tooltip(text_tooltip(text.clone()))
+                    .test_support()
+                    .child(div().truncate().child(text.clone()).test_text(text));
+                let retry = notice_button("offline-retry", "Retry", palette.muted, cx)
+                    .flex_none()
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh_review(cx)));
+                h_flex()
+                    .min_w_0()
+                    .gap(px(NOTICE_GAP))
+                    .child(note)
+                    .child(retry)
+            });
         let newer_note = active_review(&self.state)
             .filter(|review| self.state.newer.as_ref() == Some(&review.history))
             .map(|_| {
@@ -3154,6 +3225,7 @@ impl Render for Workspace {
                                     .when_some(note, |row, note| row.child(note))
                                     .when_some(work_note, |row, note| row.child(note))
                                     .when_some(newer_note, |row, note| row.child(note))
+                                    .when_some(offline_note, |row, note| row.child(note))
                                     .children(notices),
                             )
                             .when_some(self.message.clone(), |bar, message| {
@@ -3279,6 +3351,22 @@ fn listed_rows<const COUNT: usize>(
         .filter(|(listed, ..)| *listed)
         .map(|(_, label, action)| (label, action))
         .collect()
+}
+
+// what a server that was out of reach didn't deliver, asked for as its Retry button does
+fn owed_by_server(state: &State) -> Option<UiMsg> {
+    let project = active_project(state).filter(|_| on_server(state))?;
+    if let ProjectLoad::Failed(error) = &project.load {
+        return about_host(error).then(|| UiMsg::OpenProject(project.source.clone()));
+    }
+    let review = active_review(state)?;
+    match &review.load {
+        Load::Failed(error) if about_host(error) => {
+            Some(UiMsg::OpenReview(review.project_id, review.target.clone()))
+        }
+        Load::Ready if review.offline.is_some() => Some(UiMsg::Refresh(review.review_id)),
+        Load::Failed(_) | Load::Ready | Load::Loading { .. } => None,
+    }
 }
 
 // the review `center` draws: a failed project or review shows its error instead

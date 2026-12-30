@@ -6,7 +6,7 @@ use gpui_kit::{
     AnyView, App, AppContext as _, Empty, ParentElement as _, SharedString, Styled as _, Window,
     base::TestTextExt as _, component::tooltip::Tooltip, div, px,
 };
-use rever_core::{Load, Mr, MrList, Project, Review, Source, State, Target};
+use rever_core::{Load, Mr, MrList, Project, Review, Source, State, Target, read_remote};
 use rever_ui::{PickerItem, PickerSection};
 
 pub use rever_core::display_lines;
@@ -104,6 +104,11 @@ pub fn active_project(state: &State) -> Option<&Project> {
         .projects
         .iter()
         .find(|project| project.project_id == project_id)
+}
+
+// its repository is on a server: no git is needed here
+pub fn on_server(state: &State) -> bool {
+    active_project(state).is_some_and(|project| matches!(project.source, Source::Ssh { .. }))
 }
 
 pub fn active_review(state: &State) -> Option<&Arc<Review>> {
@@ -237,7 +242,9 @@ pub fn folder_argument(arg: Option<OsString>) -> Option<PathBuf> {
 }
 
 pub fn start_source(arg: Option<OsString>, state: &State) -> Option<Source> {
-    folder_argument(arg)
-        .map(|path| Source::Local { path })
+    arg.as_deref()
+        .and_then(OsStr::to_str)
+        .and_then(read_remote)
+        .or_else(|| folder_argument(arg).map(|path| Source::Local { path }))
         .or_else(|| state.projects.first().map(|project| project.source.clone()))
 }

@@ -313,6 +313,7 @@ fn config(sandbox: &Path) -> CoreConfig {
         visual: Some("fake-visual".into()),
         editor: None,
         keyring: None,
+        ssh: rever_core::SshConfig::default(),
     }
 }
 

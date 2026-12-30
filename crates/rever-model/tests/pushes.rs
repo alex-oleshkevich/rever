@@ -5,8 +5,8 @@ use std::sync::Arc;
 use rever_model::{
     Account, Anchor, Commit, DiffRefs, Draft, DraftId, DraftInput, Effect, FileDiff, FileKind,
     FileStatus, Forge, ForgeCall, ForgeReply, GitJob, GitOutput, JobId, LineRef, LineSide, Load,
-    MrInfo, MrState, Msg, Note, Outcome, Past, PostReply, Push, Pushes, Rebase, Remote, Repo,
-    Review, ReviewId, SavedReview, Settings, Since, Source, Spot, State, SubmitInput, Target,
+    MrInfo, MrState, Msg, Note, Outcome, Past, PostReply, Push, Pushes, Rebase, Refresh, Remote,
+    Repo, Review, ReviewId, SavedReview, Settings, Since, Source, Spot, State, SubmitInput, Target,
     Thread, ThreadList, ThreadSource, UiMsg, Verdict, commit_span, compare, first_new_push,
     new_target, update,
 };
@@ -1177,4 +1177,45 @@ fn a_draft_on_a_comparison_belongs_to_the_newer_push() {
         assert_eq!(moved.len(), moves, "{case}: {effects:?}");
         assert!(moved.iter().all(|to| **to == refs()), "{case}");
     }
+}
+
+// E19 AC 107: a comparison that stays offline, try after try.
+// GIVEN an offline comparison of pushes 1 and 3
+// WHEN Refresh is sent twice with the server still away
+// THEN each time the forge is asked, the fetch fails, and it ends Ready, offline, the refresh Idle
+// WHEN the server is back and Refresh is sent
+// THEN it loads, offline is gone and no refresh is running
+#[test]
+fn an_offline_comparison_can_be_refreshed_again() {
+    const AWAY: &str = "Couldn't reach devbox: the connection was lost";
+    let away = |state: &mut State, job_id: JobId| {
+        update(state, Msg::Forge(job_id, Err(AWAY.into())));
+        assert_eq!(review(state).load, Load::Ready);
+        assert_eq!(review(state).offline.as_deref(), Some(AWAY));
+        assert_eq!(review(state).files, compared_files());
+        assert_eq!(state.refresh, Refresh::Idle);
+    };
+    let mut state = comparing(&[]);
+    let fetch_id = the_fetch(&ui(&mut state, UiMsg::HideWhitespace(true)));
+    away(&mut state, fetch_id);
+
+    for _ in 0..2 {
+        let effects = refreshed(&mut state, refs(), listed(&[3, 2, 1]));
+        let fetch_id = the_fetch(&effects);
+        away(&mut state, fetch_id);
+    }
+
+    let effects = refreshed(&mut state, refs(), listed(&[3, 2, 1]));
+    let load_id = the_fetch(&effects);
+    let jobs = loads(&fetched(&mut state, load_id));
+    assert_eq!(jobs.len(), 1);
+    compared(&mut state, jobs[0].0, false);
+
+    assert_eq!(review(&state).load, Load::Ready);
+    assert_eq!(review(&state).offline, None);
+    assert!(
+        !matches!(state.refresh, Refresh::Running(_)),
+        "{:?}",
+        state.refresh
+    );
 }

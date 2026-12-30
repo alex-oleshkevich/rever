@@ -129,7 +129,7 @@ pub struct Review {
     pub caps: Capabilities,
 }
 
-pub enum Source { Local { path }, Ssh { host, path }, Forge { account_id, repo } }
+pub enum Source { Local { path }, Ssh { host, path } }   // as a path everywhere else: `ssh://host/path`, from `Source::address`; never joined or opened as a file
 pub enum Target { WorkingTree, Branch { base, head }, Mr { project, number }, Commit { sha }, Range { from, to }, Pushes { from: Push, to: Push, rebase } }   // rebase: what only the newer base changed is hidden, shown, or part of the diff because the replay conflicts
 pub struct FileDiff { old_path: Arc<str>, new_path: Arc<str>, status, old_mode: u32, new_mode: u32, kind /* text|binary|symlink|submodule|lfs */, added: u32, removed: u32, patch: Arc<str>, generated: bool, full_context: bool }
 pub enum Anchor { Line { path, start: LineRef, end: LineRef }, File { path }, Reply { thread_id }, Edit { thread_id, note_id }, General }   // LineRef { side, line }: a range can start on the old side
@@ -312,7 +312,7 @@ flowchart TD
 7. **Watch receivers drop intermediate states.** That's intended. Anything the user must see once, such as a failed submit, stays in `State` until the user acts on it; it is never a transient value that a skipped state could hide.
 8. **`update` must stay fast.** It runs on one task. Anything heavier than a few milliseconds, such as parsing a patch, is an effect, not work inside `update`.
 9. **Terminal output must not reach `update`.** A `yes` in a tab would flood the one `update` task and every `State` publish. Bytes stay in the effect runner's grid; the GUI holds the grid lock only while copying the visible cells. Shells run through `alacritty_terminal`'s `tty`, not the spawn helper; ConPTY opens no console window.
-10. **The remote agent's start script must end in `exec`.** POSIX `sh -s` stops reading stdin after the line it runs, so everything after the `exec` line belongs to the agent. Any output the script prints before `exec` corrupts the ACP stream.
+10. **The remote agent's start script must end in `exec`.** dash and busybox read stdin in blocks, ahead of the line they run: bytes sent with the script never reach the agent. The script prints a marker as the last thing before `exec`; rever sends nothing until it has read it, and drops everything up to it.
 11. **GitHub's REST review endpoint rejects replies and file-level comments with 422.** Submit through GraphQL (PLAN §6). A REST reply needs the thread's root comment id.
 12. **Grammar licenses.** Every grammar crate and highlight query goes through `cargo deny` and the asset manifest, `docs/assets.md`. Ten grammar crates ship no license text and need a `clarify` entry for `cargo about`. nvim-treesitter queries use Neovim-only predicates; check each before copying. A grammar's external scanner that saves more than 1,024 bytes ends the whole process, in release too: read every new or updated scanner, and give it a guard in `highlight.rs` when nesting can overflow it (YAML, Python, Ruby and Kotlin have one). tree-sitter itself takes gigabytes at the end of some crafted texts, out of reach of the time limit (bead rever-q45).
 13. **A change made in a focus listener isn't drawn.** gpui runs `on_focus`, `on_blur`, `on_focus_in` and `on_focus_out` at the end of `Window::draw`, where `cx.notify` marks the view but asks for no frame: the change shows only after the next input. Make it in `cx.defer_in`. A test helper that draws a frame itself hides the fault, so such a test sends the key with `simulate_keystrokes` and draws nothing.

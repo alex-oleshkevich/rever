@@ -251,6 +251,7 @@ impl Shell {
             visual: None,
             editor: None,
             keyring: None,
+            ssh: rever_core::SshConfig::default(),
         };
         fs::create_dir_all(&config.config_dir).unwrap();
         let core = Core::start(config).unwrap();
@@ -624,6 +625,7 @@ fn project(work: Work) -> Project {
             remotes: Default::default(),
             branches: Arc::from([]),
         })),
+        opened: true,
         work,
     }
 }
@@ -656,6 +658,8 @@ fn review(staging: Staging, message: &str) -> Review {
         project_id: ProjectId(0),
         target: Target::WorkingTree,
         load: Load::Ready,
+        loaded: true,
+        offline: None,
         files: Arc::from([]),
         commits: Arc::from([]),
         expanded: Arc::from([]),
