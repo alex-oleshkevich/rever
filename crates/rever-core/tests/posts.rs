@@ -5,6 +5,7 @@ use std::{
     net::TcpStream,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    process::Command,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering},
@@ -1407,6 +1408,72 @@ async fn a_draft_on_a_line_that_came_back_is_on_the_new_side() {
             },
         })
     );
+}
+
+// E19 AC 126: a range of removed lines follows when only a new line between them changed.
+// GIVEN !490 with a draft on src/http.rs old 2 to old 11, at a version whose new 6 is "// new z"
+// WHEN the author pushes "// new a" there and the MR is opened again
+// THEN the draft is on src/net.rs old 3 to old 12
+// AND a draft on the file, whose version git lacks, is posted
+#[tokio::test]
+async fn a_range_of_removed_lines_ignores_the_new_ones() {
+    let (dir, origin) = fixture();
+    let s = Session::start(&origin, FakeGitLab::start(origin.answer(TOKEN))).await;
+    let review_id = s.open_mr(490).await;
+    let work = dir.path().join("reworded");
+    let git = |cwd: &Path, args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(cwd)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args(["-c", "user.name=Dan", "-c", "user.email=dan@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let folder = work.to_str().unwrap();
+    let add = ["worktree", "add", "-q", "--detach", folder];
+    git(&origin.repo, &[&add[..], &[&origin.renamed_head]].concat());
+    let http = fs::read_to_string(work.join("src/http.rs")).unwrap();
+    let reworded = http.replace("// new a", "// new z");
+    fs::write(work.join("src/http.rs"), reworded).unwrap();
+    git(&work, &["commit", "-q", "-a", "-m", "Reword"]);
+    let head = git(&work, &["rev-parse", "HEAD"]);
+    let at = version(&origin.base, &origin.start, &head);
+    let range = lines("src/http.rs", old_line(2), old_line(11));
+    keep(&s, review_id, range, "-// 2", "Why?", at).await;
+
+    origin.push();
+    let (review_id, state) = open_pushed(&s, 490, &origin.rebased_head).await;
+
+    let to = version(
+        &origin.rebased_base,
+        &origin.rebased_base,
+        &origin.rebased_head,
+    );
+    let moved = lines("src/net.rs", old_line(3), old_line(12));
+    assert_eq!(places(&state), [(moved, Some(to), false)]);
+
+    let gone = "f".repeat(40);
+    let input = DraftInput {
+        draft_id: None,
+        anchor: Anchor::File {
+            path: "src/http.rs".into(),
+        },
+        quote: "".into(),
+        body: "Here?".into(),
+        at: Some(version(&origin.base, &origin.start, &gone)),
+    };
+    s.core.send(UiMsg::PostNow(review_id, input));
+    wait_for(&s.core, |state| {
+        state.posts.is_empty() && !s.sent().is_empty()
+    })
+    .await;
+
+    let body: Value = serde_json::from_slice(&s.sent()[0].body).unwrap();
+    assert_eq!(body["position"]["head_sha"], gone);
+    assert_eq!(body["position"]["old_path"], "src/http.rs");
 }
 
 // E19 AC 126: a range from a removed line to a new one follows only with all its lines.

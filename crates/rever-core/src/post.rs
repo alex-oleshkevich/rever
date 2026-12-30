@@ -216,7 +216,10 @@ pub(crate) async fn comment(
         Anchor::Reply { .. } | Anchor::Edit { .. } | Anchor::General => {}
         Anchor::File { path } => {
             let cli = git.cli(repo).ok_or("git not found")?;
-            let old_path = old_path(&cli, repo, refs, path, &mut Names::new()).await?;
+            // the version can be gone from here, and few files were renamed
+            let old_path = old_path(&cli, repo, refs, path, &mut Names::new())
+                .await
+                .unwrap_or_else(|_| path.to_string());
             comment["position"] = position(refs, "file", &old_path, path).into();
         }
         Anchor::Line { path, start, end } => {
@@ -302,7 +305,13 @@ pub(crate) async fn diff(
     if !(is_sha(from) && is_sha(to)) {
         return Err("git: not a commit id".into());
     }
-    let mut args = argv(&["--literal-pathspecs", "diff"]);
+    // git can be set to print an empty context line without its sign
+    let mut args = argv(&[
+        "--literal-pathspecs",
+        "-c",
+        "diff.suppressBlankEmpty=false",
+        "diff",
+    ]);
     args.extend(argv(options));
     args.extend(argv(&[from, to, "--"]));
     args.extend(argv(paths));

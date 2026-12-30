@@ -161,8 +161,16 @@ async fn rows(
     let [Some(first), Some(last)] = found else {
         return Ok(None);
     };
-    let range = lines.get(first..=last);
-    Ok(range.map(|range| range.iter().map(|line| line.to_string()).collect()))
+    // as in the window: a range of the old side leaves the new lines between out
+    let old_only = ends.iter().all(|end| end.side == LineSide::Old);
+    let range = lines.get(first..=last).map(|range| {
+        range
+            .iter()
+            .filter(|line| !(old_only && line.starts_with('+')))
+            .map(|line| line.to_string())
+            .collect()
+    });
+    Ok(range)
 }
 
 // the name of a file before the changes of this version
