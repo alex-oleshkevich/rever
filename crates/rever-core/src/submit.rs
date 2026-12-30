@@ -975,6 +975,7 @@ async fn draft_note(git: &Git, call: &PostCall, carried: &ReviewDraft) -> Result
         draft,
         old_path,
         resolved,
+        reply_to: _,
     } = carried;
     let resolved = *resolved;
     // an outdated draft goes to its own version
