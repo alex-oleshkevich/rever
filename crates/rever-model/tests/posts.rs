@@ -494,7 +494,6 @@ fn a_comment_is_marked_and_sent() {
             sent: None,
             ..draft.clone()
         },
-        old_path: Some("src/token.rs".into()),
         reply_to: None,
     };
     assert_eq!(
@@ -1349,7 +1348,6 @@ fn an_edit_is_a_draft() {
                 sent: None,
                 ..draft.clone()
             },
-            old_path: None,
             reply_to: None,
         }
     );

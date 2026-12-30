@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::draft::{Anchor, Draft, DraftId, Stored, move_drafts, set_drafts};
 use crate::forge::{DiffRefs, ForgeCall, ForgeReply, account_project, host_of, no_account};
 use crate::post::{
-    ForgeWrite, Outcome, comparable, first_note_id, highest, name_of, old_path, on_its_way,
-    outgoing, route, start,
+    ForgeWrite, Outcome, comparable, first_note_id, highest, name_of, on_its_way, outgoing, route,
+    start,
 };
 use crate::refresh::refresh;
 use crate::review::{
@@ -72,7 +72,6 @@ pub struct SubmitInput {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewDraft {
     pub draft: Draft,
-    pub old_path: Option<Arc<str>>,
     pub resolved: bool,
     // the thread's first note
     #[serde(default)]
@@ -525,7 +524,6 @@ fn ask_drafts(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
 }
 
 fn review_draft(review: &Review, draft: Draft) -> ReviewDraft {
-    let old_path = old_path(review, &draft.anchor);
     // publishing a reply without it reopens the thread
     let resolved = match &draft.anchor {
         Anchor::Reply { thread_id } => review
@@ -539,7 +537,6 @@ fn review_draft(review: &Review, draft: Draft) -> ReviewDraft {
     let reply_to = first_note_id(review, &draft.anchor);
     ReviewDraft {
         draft,
-        old_path,
         resolved,
         reply_to,
     }

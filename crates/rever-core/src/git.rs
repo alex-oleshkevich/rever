@@ -40,7 +40,7 @@ const CHECK_TIMEOUT_SECS: u64 = 5;
 // longer than ssh may take to start, which has a text of its own
 const TEST_TIMEOUT_SECS: u64 = 90;
 const CONTEXT_LINES: u32 = 3;
-const FULL_CONTEXT_LINES: u32 = 1_000_000_000;
+pub(crate) const FULL_CONTEXT_LINES: u32 = 1_000_000_000;
 const UNTRACKED_PARALLEL: usize = 8;
 const UNTRACKED_LIMIT: usize = 500;
 const SERVER_GIT: (u32, u32) = (2, 30);

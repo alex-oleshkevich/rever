@@ -23,7 +23,6 @@ use crate::{Anchor, Effect, Forge, NoticeSource, State, retain_notices, show_not
 pub enum ForgeWrite {
     Comment {
         draft: Draft,
-        old_path: Option<Arc<str>>,
         // the thread's first note
         reply_to: Option<u64>,
     },
@@ -232,7 +231,6 @@ pub(crate) fn post_now(state: &mut State, review_id: ReviewId, input: DraftInput
         return Vec::new();
     }
 
-    let old_path = old_path(review, &draft.anchor);
     // with commits unchecked the line numbers belong to another version
     let other_lines = path_and_end(&draft.anchor).is_some() && review.target != review.history;
     let highest_listed = review
@@ -298,11 +296,7 @@ pub(crate) fn post_now(state: &mut State, review_id: ReviewId, input: DraftInput
         state,
         review_id,
         Route { diff_refs, ..route },
-        ForgeWrite::Comment {
-            draft,
-            old_path,
-            reply_to,
-        },
+        ForgeWrite::Comment { draft, reply_to },
     )
 }
 
@@ -531,15 +525,6 @@ pub(crate) fn posted(state: &mut State, job_id: JobId, reply: PostReply) -> Vec<
 
 pub(crate) fn settle(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
     settle_without(state, review_id, Vec::new())
-}
-
-pub(crate) fn old_path(review: &Review, anchor: &Anchor) -> Option<Arc<str>> {
-    let (path, _) = path_and_end(anchor)?;
-    review
-        .files
-        .iter()
-        .find(|file| *file.new_path == *path)
-        .map(|file| file.old_path.clone())
 }
 
 pub(crate) fn route(state: &mut State, review_id: ReviewId) -> Option<Route> {

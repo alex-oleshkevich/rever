@@ -15,6 +15,7 @@ use crate::{
     forge::{Http, Sent, host},
     git::{Cli, Git, argv},
     github,
+    moves::{Names, old_path},
     mr::{connect, is_sha, log_call, missing_mr},
     submit,
     threads::{self, discussions_path},
@@ -167,12 +168,9 @@ async fn write(http: &Http, call: &PostCall, git: &Git) -> Sent {
             http.send(Method::DELETE, &path, None, permission, &note_gone)
                 .await
         }
-        ForgeWrite::Comment {
-            draft, old_path, ..
-        } => {
-            let old_path = old_path.as_deref();
+        ForgeWrite::Comment { draft, .. } => {
             let refs = &call.diff_refs;
-            let body = match comment(git, &call.repo, refs, draft, old_path, "body").await {
+            let body = match comment(git, &call.repo, refs, draft, "body").await {
                 Ok(body) => body,
                 Err(text) => return Sent::Refused(text),
             };
@@ -210,7 +208,6 @@ pub(crate) async fn comment(
     repo: &Path,
     refs: &DiffRefs,
     draft: &Draft,
-    old_path: Option<&str>,
     key: &str,
 ) -> Result<Value, String> {
     let mut comment = json!({});
@@ -218,14 +215,16 @@ pub(crate) async fn comment(
     match &draft.anchor {
         Anchor::Reply { .. } | Anchor::Edit { .. } | Anchor::General => {}
         Anchor::File { path } => {
-            let old_path = old_path.unwrap_or(path);
-            comment["position"] = position(refs, "file", old_path, path).into();
+            let cli = git.cli(repo).ok_or("git not found")?;
+            let old_path = old_path(&cli, repo, refs, path, &mut Names::new()).await?;
+            comment["position"] = position(refs, "file", &old_path, path).into();
         }
         Anchor::Line { path, start, end } => {
-            let old_path = old_path.unwrap_or(path);
             let cli = git.cli(repo).ok_or("git not found")?;
-            let hunks = hunks(&cli, repo, &refs.base_sha, &refs.head_sha, old_path, path).await?;
-            let mut position = position(refs, "text", old_path, path);
+            // of the draft's own version: a later push can undo the rename
+            let old_path = old_path(&cli, repo, refs, path, &mut Names::new()).await?;
+            let hunks = hunks(&cli, repo, &refs.base_sha, &refs.head_sha, &old_path, path).await?;
+            let mut position = position(refs, "text", &old_path, path);
             let last = line(&hunks, *end);
             if start != end {
                 let range = json!({ "start": line(&hunks, *start), "end": &last });
@@ -252,7 +251,6 @@ fn position(refs: &DiffRefs, kind: &str, old_path: &str, new_path: &str) -> Map<
     .collect()
 }
 
-// from git, not from the shown patch: with whitespace hidden that one pairs other lines
 pub(crate) async fn hunks(
     cli: &Cli,
     repo: &Path,
@@ -261,8 +259,23 @@ pub(crate) async fn hunks(
     old_path: &str,
     new_path: &str,
 ) -> Result<Vec<Hunk>, String> {
+    let diff = file_diff(cli, repo, from, to, old_path, new_path, 0).await?;
+    Ok(diff.lines().filter_map(hunk).collect())
+}
+
+// from git, not from the shown patch: with whitespace hidden that one pairs other lines
+pub(crate) async fn file_diff(
+    cli: &Cli,
+    repo: &Path,
+    from: &str,
+    to: &str,
+    old_path: &str,
+    new_path: &str,
+    context: u32,
+) -> Result<String, String> {
+    let context = format!("--unified={context}");
     let options = [
-        "--unified=0",
+        &*context,
         // the user's diff.interHunkContext would count unchanged lines as changed
         "--inter-hunk-context=0",
         "-M50%",
@@ -274,8 +287,7 @@ pub(crate) async fn hunks(
         "--text",
     ];
     // without the old path git doesn't see a rename
-    let diff = diff(cli, repo, &options, from, to, &[old_path, new_path]).await?;
-    Ok(diff.lines().filter_map(hunk).collect())
+    diff(cli, repo, &options, from, to, &[old_path, new_path]).await
 }
 
 pub(crate) async fn diff(

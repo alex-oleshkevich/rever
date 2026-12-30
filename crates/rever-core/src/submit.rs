@@ -970,15 +970,13 @@ fn marked(mark: &Publishing) -> impl Iterator<Item = u64> + '_ {
 async fn draft_note(git: &Git, call: &PostCall, carried: &ReviewDraft) -> Result<Value, String> {
     let ReviewDraft {
         draft,
-        old_path,
         resolved,
         reply_to: _,
     } = carried;
     let resolved = *resolved;
     // an outdated draft goes to its own version
     let refs = draft.at.as_ref().unwrap_or(&call.diff_refs);
-    let mut comment =
-        post::comment(git, &call.repo, refs, draft, old_path.as_deref(), "note").await?;
+    let mut comment = post::comment(git, &call.repo, refs, draft, "note").await?;
     if let Anchor::Reply { thread_id } = &draft.anchor {
         comment["in_reply_to_discussion_id"] = thread_id.to_string().into();
         comment["resolve_discussion"] = resolved.into();

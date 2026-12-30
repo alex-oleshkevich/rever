@@ -1322,7 +1322,10 @@ async fn drafts_follow_a_rename_and_a_rebase() {
         v1.clone(),
     )
     .await;
-    keep(&s, review_id, removed, "-// 2", "Gone", v1).await;
+    keep(&s, review_id, removed, "-// 2", "Gone", v1.clone()).await;
+    // E19 AC 126: from a removed line to the unchanged one after it
+    let across = lines("src/http.rs", old_line(2), new_line(2));
+    keep(&s, review_id, across, "-// 2\n // 3", "Across", v1).await;
 
     origin.push();
     let (_, state) = open_pushed(&s, 490, &origin.rebased_head).await;
@@ -1331,6 +1334,7 @@ async fn drafts_follow_a_rename_and_a_rebase() {
         on_new("src/net.rs", 7),
         lines("src/net.rs", new_line(7), new_line(8)),
         lines("src/net.rs", old_line(3), old_line(3)),
+        lines("src/net.rs", old_line(3), new_line(3)),
     ]
     .map(|anchor| (anchor, Some(v2.clone()), false));
     assert_eq!(places(&state), expected);
@@ -1372,6 +1376,57 @@ async fn a_draft_on_a_line_that_came_back_is_on_the_new_side() {
         places(&state),
         [(back, Some(to), false), (range, Some(dropped), true)]
     );
+
+    // E19 AC 126: it is posted on its own version, with the name that the file had before it
+    let both = drafts(&state)[1].clone();
+    let input = DraftInput {
+        draft_id: Some(both.draft_id),
+        anchor: both.anchor,
+        quote: both.quote,
+        body: both.body,
+        at: None,
+    };
+    s.core.send(UiMsg::PostNow(review_id, input));
+    wait_for(&s.core, |state| draft_bodies(state) == ["Why?"]).await;
+
+    let body: Value = serde_json::from_slice(&s.sent()[0].body).unwrap();
+    assert_eq!(
+        body["position"],
+        json!({
+            "position_type": "text",
+            "base_sha": origin.base,
+            "start_sha": origin.start,
+            "head_sha": origin.renamed_head,
+            "old_path": "src/client.rs",
+            "new_path": "src/http.rs",
+            "old_line": 3,
+            "new_line": 2,
+            "line_range": {
+                "start": {"type": "old", "old_line": 2},
+                "end": {"old_line": 3, "new_line": 2},
+            },
+        })
+    );
+}
+
+// E19 AC 126: a range from a removed line to a new one follows only with all its lines.
+// GIVEN !482 with a draft on src/token.rs old 1 to new 1, two lines that follow each other
+// WHEN the author pushes a new line between them and the MR is opened again
+// THEN the draft is outdated
+#[tokio::test]
+async fn a_range_with_a_new_line_inside_is_outdated() {
+    let (_dir, origin) = fixture();
+    let s = Session::start(&origin, FakeGitLab::start(origin.answer(TOKEN))).await;
+    let review_id = s.open_mr(482).await;
+    let v1 = version(&origin.base, &origin.start, &origin.head);
+    let range = lines("src/token.rs", old_line(1), new_line(1));
+    let quote = "-pub fn refresh() {}\n+pub fn refresh() {";
+    keep(&s, review_id, range.clone(), quote, "Why?", v1.clone()).await;
+
+    origin.push();
+    let (_, state) = open_pushed(&s, 482, &origin.next_head).await;
+
+    assert_eq!(places(&state), [(range, Some(v1), true)]);
 }
 
 // AC 14
