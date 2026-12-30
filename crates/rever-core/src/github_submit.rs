@@ -92,8 +92,7 @@ pub(crate) async fn publish(
     carried: Carried<'_>,
     tokens: Tokens,
     path: &Path,
-    // dropped at the end: quitting waits for a submit as long as for any write
-    _answered: oneshot::Sender<()>,
+    answered: oneshot::Sender<()>,
 ) -> Result<Reply, Stop> {
     let Carried {
         drafts,
@@ -167,7 +166,7 @@ pub(crate) async fn publish(
     };
     uploads.publishing = Some(mark.clone());
     store::save_uploads(path, &uploads)?;
-    submit(&http, call, &mark, &review_id, verdict, path).await
+    submit(&http, call, &mark, &review_id, verdict, path, answered).await
 }
 
 // Err: the comment isn't sent
@@ -175,12 +174,9 @@ pub(crate) async fn before_comment(
     http: &Http,
     call: &PostCall,
     draft: &Draft,
+    uploads: Uploads,
     path: &Path,
 ) -> Result<(), Reply> {
-    let uploads = store::load_uploads(path);
-    if uploads == Uploads::default() {
-        return Ok(());
-    }
     match leftovers(http, call, draft, uploads, path).await {
         Ok(None) => Ok(()),
         // as if it had just been posted: the draft goes, and the comment shows
@@ -484,6 +480,12 @@ async fn clear(
     uploads: &mut Uploads,
     path: &Path,
 ) -> Result<(), String> {
+    uploads.let_go(
+        found
+            .comments
+            .iter()
+            .map(|comment| (comment.comment_id, &*comment.body)),
+    );
     // the comment of an upload whose answer was lost
     if let Some(sending) = uploads.sending.take() {
         let said = trimmed(&sending.note);
@@ -492,9 +494,9 @@ async fn clear(
                 && !uploads.ids.contains(&comment.comment_id)
                 && trimmed(&comment.body) == said
         });
-        uploads
-            .ids
-            .extend(claimed.map(|comment| comment.comment_id));
+        if let Some(comment) = claimed {
+            uploads.add(comment.comment_id, sending.note);
+        }
         store::save_uploads(path, uploads)?;
     }
 
@@ -649,7 +651,10 @@ async fn upload(
         name: Some(cut(&name_of(draft))),
     };
     let note = outgoing(Forge::GitHub, draft);
-    uploads.sending = Some(Sending { after, note });
+    uploads.sending = Some(Sending {
+        after,
+        note: note.clone(),
+    });
     store::save_uploads(path, uploads)?;
 
     // after a lost answer `sending` stays: the comment can be there, and `clear` finds it
@@ -682,7 +687,7 @@ async fn upload(
 
     let comment_id =
         github::database_id(comment).ok_or_else(|| text(unlike(Forge::GitHub, &server)))?;
-    uploads.ids.push(comment_id);
+    uploads.add(comment_id, note);
     uploads.sending = None;
     store::save_uploads(path, uploads)?;
     Ok(comment_id)
@@ -719,6 +724,7 @@ async fn submit(
     review_id: &str,
     verdict: Verdict,
     path: &Path,
+    answered: oneshot::Sender<()>,
 ) -> Result<Reply, Stop> {
     let general: Vec<String> = mark
         .drafts
@@ -769,8 +775,10 @@ async fn submit(
         }
     }
 
+    // quitting waits for the submit, not for the read, and then the mark still tells what went out
+    drop(answered);
+    let list = threads::load(http, &call.from.project, call.number, &call.diff_refs).await;
     // a write that fails is logged, and the next check clears the file up
     store::save_uploads(path, &Uploads::default()).ok();
-    let list = threads::load(http, &call.from.project, call.number, &call.diff_refs).await;
     Ok((Outcome::Done(None), Some(list)))
 }

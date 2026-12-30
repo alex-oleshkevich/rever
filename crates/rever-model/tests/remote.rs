@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use rever_model::{
     Anchor, DraftInput, Effect, FileDiff, FileKind, FileStatus, GitJob, GitOutput, JobId, LineRef,
-    LineSide, Load, Msg, ProjectId, Refresh, RemoteCheck, Repo, ReviewId, SavedReview, Source,
-    Staging, State, Target, UiMsg, read_remote, update,
+    LineSide, Load, Msg, Part, ProjectId, Refresh, RemoteCheck, Repo, ReviewId, SavedReview,
+    Source, Staging, State, Target, UiMsg, read_remote, update,
 };
 
 const SERVER_ADDRESS: &str = "ssh://devbox/home/me/work/api";
@@ -574,4 +574,41 @@ fn a_first_load_offline_is_failed() {
     let review = &state.reviews[&only_review(&state)];
     assert_eq!(review.load, Load::Failed(OFFLINE_TEXT.into()));
     assert_eq!(review.offline, None);
+}
+
+// E19 AC 114: when the server is out of reach, the filters name the diff that stays.
+// GIVEN a server's review on screen with all changes and whitespace shown
+// WHEN only staged changes are asked for, or whitespace is hidden, and the server can't be reached
+// THEN the old files stay, the part is All again and whitespace is shown again
+// AND with the server back the same choice loads the other diff
+#[test]
+fn an_offline_filter_goes_back_to_the_shown_diff() {
+    let choices: [(fn(ReviewId) -> UiMsg, Part, bool); 2] = [
+        (
+            |review_id| UiMsg::ShowPart(review_id, Part::Staged),
+            Part::Staged,
+            false,
+        ),
+        (|_| UiMsg::HideWhitespace(true), Part::All, true),
+    ];
+    for (choice, part, hidden) in choices {
+        let (mut state, review_id) = server_review();
+        let before = state.reviews[&review_id].files.clone();
+
+        let job_id = review_job(&send(&mut state, choice(review_id)));
+        update(&mut state, Msg::Git(job_id, Err(OFFLINE_TEXT.into())));
+
+        let review = &state.reviews[&review_id];
+        assert_eq!(review.offline.as_deref(), Some(OFFLINE_TEXT));
+        assert_eq!(review.files, before);
+        assert_eq!(review.part, Part::All);
+        assert!(!state.hide_whitespace);
+
+        let job_id = review_job(&send(&mut state, choice(review_id)));
+        update(&mut state, Msg::Git(job_id, Ok(loaded("b.txt"))));
+
+        let review = &state.reviews[&review_id];
+        assert_eq!(review.files, diff("b.txt"));
+        assert_eq!((review.part, state.hide_whitespace), (part, hidden));
+    }
 }

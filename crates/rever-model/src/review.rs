@@ -284,6 +284,8 @@ pub struct Review {
     pub open_file: Option<OpenFile>,
     pub staging: Arc<Staging>,
     pub part: Part,
+    // the part and the whitespace setting that `files` were read with
+    pub shown: (Part, bool),
     pub diff_refs: Option<DiffRefs>,
     pub mr: Option<Arc<MrInfo>>,
     pub threads: Threads,
@@ -755,6 +757,7 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
         open_file: None,
         staging: Arc::default(),
         part: Part::All,
+        shown: (Part::All, false),
         diff_refs,
         mr,
         threads,
@@ -865,9 +868,11 @@ pub(crate) fn git_done(
                 if review.staging.conflicts {
                     review.part = Part::All;
                 }
+                review.shown = (review.part, state.hide_whitespace);
             }
             Ok(GitOutput::Compared { files, conflicts }) => {
                 review.load = Load::Ready;
+                review.shown = (review.part, state.hide_whitespace);
                 if review.files != files {
                     review.files = files;
                     review.load_id = job_id;
@@ -891,6 +896,8 @@ pub(crate) fn git_done(
             Err(text) if review.loaded && about_host(&text) => {
                 review.load = Load::Ready;
                 review.offline = Some(text.into());
+                // the old diff stays, and so does what it is
+                (review.part, state.hide_whitespace) = review.shown;
                 unreached = true;
             }
             Err(text) => review.load = Load::Failed(text.into()),

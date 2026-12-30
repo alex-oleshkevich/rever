@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU16, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -1457,4 +1457,54 @@ async fn a_version_git_lacks_leaves_the_draft_outdated() {
         |line: &str| line.contains("--name-status") && line.contains(&origin.merged_head);
     assert!(log.lines().any(compared), "no diff in the log");
     assert!(!log.contains("--output=x"), "{log}");
+}
+
+// E19 AC 119: a comment that arrived late is not posted a second time.
+// GIVEN the server stores "Why?" and closes the connection, and its lists don't have it yet
+// WHEN the lists have it and the draft is posted again
+// THEN there is one POST, the comment shows and there is no draft
+#[tokio::test]
+async fn a_late_comment_is_not_posted_again() {
+    let (_dir, origin) = fixture();
+    let answer = origin.answer(TOKEN);
+    let hidden = Arc::new(AtomicBool::new(false));
+    let hides = Arc::clone(&hidden);
+    let server = FakeGitLab::start(move |request| {
+        let mut answered = answer(request);
+        if request.method != "GET" {
+            hides.store(true, Ordering::SeqCst);
+            return reply(0, "");
+        }
+        if hides.load(Ordering::SeqCst) && request.path.starts_with(DISCUSSIONS) {
+            let mut threads: Value = serde_json::from_slice(&answered.body).unwrap();
+            threads
+                .as_array_mut()
+                .unwrap()
+                .retain(|thread| thread["notes"][0]["body"] != "Why?");
+            answered.body = threads.to_string().into_bytes();
+        }
+        answered
+    });
+    let s = Session::start(&origin, server).await;
+    let review_id = s.open_mr(482).await;
+    s.failure(review_id, Anchor::General, "Why?").await;
+    let state = s.core.state().borrow().clone();
+    let draft = current_review(&state).unwrap().drafts[0].clone();
+    hidden.store(false, Ordering::SeqCst);
+
+    let input = DraftInput {
+        draft_id: Some(draft.draft_id),
+        anchor: draft.anchor,
+        quote: draft.quote,
+        body: draft.body,
+        at: None,
+    };
+    s.core.send(UiMsg::PostNow(review_id, input));
+
+    let state = wait_for(&s.core, |state| {
+        state.posts.is_empty() && has_general(state, "Why?")
+    })
+    .await;
+    assert_eq!(s.sent().len(), 1);
+    assert!(draft_bodies(&state).is_empty());
 }

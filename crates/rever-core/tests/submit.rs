@@ -311,8 +311,12 @@ impl Session {
             .expect("an uploads file")
     }
 
+    // without the texts of the uploads, which came with E19 AC 117
     fn file(&self) -> Value {
-        serde_json::from_slice(&fs::read(self.uploads_path()).unwrap()).unwrap()
+        let mut file: Value =
+            serde_json::from_slice(&fs::read(self.uploads_path()).unwrap()).unwrap();
+        file.as_object_mut().unwrap().remove("said");
+        file
     }
 
     fn set_mark(&self, field: &str, value: u64) {
@@ -3472,4 +3476,35 @@ async fn a_submit_without_a_user_writes_nothing() {
     assert!(text.starts_with(start), "{text}");
     assert!(s.writes(since).is_empty());
     assert_eq!(draft_bodies(&state), ["Why?"]);
+}
+
+// E19 AC 117: a draft note that you edited in the browser is yours, and stays.
+// GIVEN the failure of AC 20, and "Why?" then edited to "Mine" on GitLab
+// WHEN checked
+// THEN there is no DELETE and "Mine" is a browser draft
+#[tokio::test]
+async fn an_upload_edited_in_the_browser_stays() {
+    let (_dir, origin) = fixture();
+    let listed = origin.answer(TOKEN);
+    let edited = move |request: &Request| {
+        (call(request) == LIST).then(|| {
+            let mut answer = listed(request);
+            let mut notes: Value = serde_json::from_slice(&answer.body).unwrap();
+            for note in notes.as_array_mut().unwrap() {
+                if note["id"] == 501 {
+                    note["note"] = "Mine".into();
+                }
+            }
+            answer.body = notes.to_string().into_bytes();
+            answer
+        })
+    };
+    let (s, review_id, lifted) = failed_upload(&origin, &three_drafts(), edited).await;
+    lifted.store(true, Ordering::SeqCst);
+    let since = s.mark();
+
+    let state = s.check(review_id).await;
+
+    assert_eq!(s.times(since, DELETE_501), 0);
+    assert_eq!(browser_bodies(&state), ["Mine"]);
 }

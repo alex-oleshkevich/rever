@@ -2370,7 +2370,9 @@ impl Workspace {
             (Some(Load::Failed(reason)), _) | (_, Load::Failed(reason)) => Some(reason),
             _ => None,
         };
-        let ready = submission.load == Some(Load::Ready) && review.threads.load == Load::Ready;
+        let ready = submission.load == Some(Load::Ready)
+            && review.threads.load == Load::Ready
+            && !review.placing();
         let checking = (failed.is_none() && !ready && !submitting).then(|| {
             let text = format!("Checking {host}…");
             div()

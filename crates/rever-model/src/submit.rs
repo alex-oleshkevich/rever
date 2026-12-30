@@ -79,6 +79,27 @@ impl State {
     }
 }
 
+impl Review {
+    // a GitHub review has one commit: until a draft is on its line there, that line is another one
+    pub fn placing(&self) -> bool {
+        self.on_one_commit()
+            && self
+                .drafts
+                .iter()
+                .any(|draft| !draft.outdated && draft.at.is_some() && draft.at != self.diff_refs)
+    }
+
+    fn on_one_commit(&self) -> bool {
+        matches!(
+            self.history,
+            Target::Mr {
+                forge: Forge::GitHub,
+                ..
+            }
+        )
+    }
+}
+
 pub(crate) fn check(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
     let Some(review) = state.reviews.get(&review_id) else {
         return Vec::new();
@@ -119,8 +140,10 @@ pub(crate) fn checked(state: &mut State, result: Result<ForgeReply, String>) -> 
                 .cloned()
                 .collect();
             let mut effects = if kept.len() < review.drafts.len() {
-                // it says that the review may have arrived: it did
-                drop_problem(state);
+                // it says that the review may have arrived: it did, unless a part was left out
+                if kept.iter().all(|draft| draft.sent.is_none()) {
+                    drop_problem(state);
+                }
                 set_drafts(state, review_id, kept)
             } else {
                 Vec::new()
@@ -154,18 +177,13 @@ pub(crate) fn submit(state: &mut State, review_id: ReviewId, input: SubmitInput)
     let ready = review.target == review.history
         && state.submission.load == Some(Load::Ready)
         && review.threads.load == Load::Ready
+        && !review.placing()
         && !state.submitting(review);
     if !ready {
         return Vec::new();
     }
-    // a GitHub review has one commit, so a draft on an older version has no place in it
-    let one_commit = matches!(
-        review.history,
-        Target::Mr {
-            forge: Forge::GitHub,
-            ..
-        }
-    );
+    // a draft on an older version has no place in it
+    let one_commit = review.on_one_commit();
     let named: Vec<Draft> = review
         .drafts
         .iter()

@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs,
     io::{self, ErrorKind, Write},
     path::{Path, PathBuf},
@@ -15,6 +15,8 @@ use serde_json::{Map, Value, json};
 use tempfile::NamedTempFile;
 use tracing::{info, warn};
 
+use crate::submit::trimmed;
+
 const FNV_OFFSET: u64 = 0xcbf29ce484222325;
 const FNV_PRIME: u64 = 0x100000001b3;
 
@@ -23,6 +25,9 @@ const FNV_PRIME: u64 = 0x100000001b3;
 #[serde(default)]
 pub(crate) struct Uploads {
     pub ids: Vec<u64>,
+    // the text of each as it went up; an older file has none
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub said: HashMap<u64, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sending: Option<Sending>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -30,6 +35,27 @@ pub(crate) struct Uploads {
     // GitHub: rever opened the pending review
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub opened: bool,
+}
+
+impl Uploads {
+    pub(crate) fn add(&mut self, id: u64, note: String) {
+        self.ids.push(id);
+        self.said.insert(id, note);
+    }
+
+    // what you edited in the browser since is yours now, and rever doesn't delete it
+    pub(crate) fn let_go<'a>(&mut self, listed: impl Iterator<Item = (u64, &'a str)>) {
+        for (id, text) in listed {
+            if self
+                .said
+                .get(&id)
+                .is_some_and(|said| trimmed(said) != trimmed(text))
+            {
+                self.ids.retain(|&other| other != id);
+                self.said.remove(&id);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

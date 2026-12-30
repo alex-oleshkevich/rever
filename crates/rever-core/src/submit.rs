@@ -190,18 +190,33 @@ pub(crate) async fn before_comment(
     draft: &Draft,
     path: &Path,
 ) -> Result<(), Reply> {
-    if http.forge() == Forge::GitHub {
-        return github_submit::before_comment(http, call, draft, path).await;
-    }
     let mut uploads = store::load_uploads(path);
     if uploads == Uploads::default() {
-        return Ok(());
+        // a mark: an earlier try may have arrived after the list was read
+        return match draft.sent {
+            Some(_) => not_there(http, call, draft).await,
+            None => Ok(()),
+        };
+    }
+    if http.forge() == Forge::GitHub {
+        return github_submit::before_comment(http, call, draft, uploads, path).await;
     }
     match leftovers(http, call, draft, &mut uploads, path).await {
         Ok(None) => Ok(()),
         Ok(Some(end)) => Err(end),
         Err(text) => Err((Outcome::Refused(text), None)),
     }
+}
+
+async fn not_there(http: &Http, call: &PostCall, draft: &Draft) -> Result<(), Reply> {
+    let list = threads::load(http, &call.from.project, call.number, &call.diff_refs)
+        .await
+        .map_err(|text| (Outcome::Refused(text), None))?;
+    let found = arrivals(http.forge(), slice::from_ref(draft), &list, &mut Vec::new());
+    if found.iter().any(Option::is_some) {
+        return Err((Outcome::Done(None), Some(Ok(list))));
+    }
+    Ok(())
 }
 
 // the order of the writes and requests is what keeps a comment from being posted twice or lost
@@ -295,6 +310,9 @@ async fn publish(
     uploads
         .ids
         .retain(|&draft_note_id| holds(&listed, draft_note_id));
+    uploads
+        .said
+        .retain(|&draft_note_id, _| holds(&listed, draft_note_id));
 
     let mut comments = Vec::with_capacity(drafts.len());
     for carried in drafts {
@@ -361,7 +379,9 @@ async fn publish(
                 Sent::Done(None) => return Err(text(not_gitlab(&host(http.url()))).into()),
                 Sent::Unknown(text) | Sent::Failed(text) => return Err(text.into()),
             };
-            uploads.ids.extend(answer.as_ref().ok());
+            if let Ok(draft_note_id) = answer {
+                uploads.add(draft_note_id, said.clone());
+            }
             uploads.sending = None;
             store::save_uploads(path, &uploads)?;
             match answer {
@@ -508,6 +528,9 @@ async fn publish(
     uploads
         .ids
         .retain(|&draft_note_id| holds(&left, draft_note_id));
+    uploads
+        .said
+        .retain(|&draft_note_id, _| holds(&left, draft_note_id));
     for draft_note_id in kept {
         if !uploads.ids.contains(&draft_note_id) {
             uploads.ids.push(draft_note_id);
@@ -761,11 +784,17 @@ async fn remove(
     delete(http, notes, draft_note_id).await?;
     listed.retain(|entry| entry.draft_note_id != draft_note_id);
     uploads.ids.retain(|&other| other != draft_note_id);
+    uploads.said.remove(&draft_note_id);
     store::save_uploads(path, uploads)
 }
 
 // the draft note of an upload whose answer was lost
 fn claim(uploads: &mut Uploads, listed: &[DraftNote], path: &Path) -> Result<Option<u64>, String> {
+    uploads.let_go(
+        listed
+            .iter()
+            .map(|entry| (entry.draft_note_id, &*entry.note)),
+    );
     let Some(sending) = &uploads.sending else {
         return Ok(None);
     };
@@ -778,8 +807,9 @@ fn claim(uploads: &mut Uploads, listed: &[DraftNote], path: &Path) -> Result<Opt
     let Some(draft_note_id) = claimed.map(|entry| entry.draft_note_id) else {
         return Ok(None);
     };
-    uploads.ids.push(draft_note_id);
-    uploads.sending.take();
+    if let Some(sending) = uploads.sending.take() {
+        uploads.add(draft_note_id, sending.note);
+    }
     store::save_uploads(path, uploads)?;
     Ok(Some(draft_note_id))
 }

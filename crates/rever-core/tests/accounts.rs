@@ -2527,3 +2527,40 @@ async fn github_redirects_are_not_followed() {
 
     assert!(second.requests().is_empty());
 }
+
+// E19 AC 116: the variable of one host is never sent to another.
+// GIVEN a child process with REVER_TOKEN_GIT_EXAMPLE_INVALID and REVER_TOKEN_MY__GIT_INVALID
+// WHEN git-example.invalid and my-git.invalid are connected with an empty token
+// THEN the first asks for a token, and the second is tried with its variable
+#[test]
+fn a_variable_belongs_to_one_host() {
+    assert!(run_child(
+        "a_variable_belongs_to_one_host_child",
+        &[
+            ("REVER_TOKEN_GIT_EXAMPLE_INVALID", "env-secret"),
+            ("REVER_TOKEN_MY__GIT_INVALID", "env-secret"),
+        ],
+    ));
+}
+
+// The child of a_variable_belongs_to_one_host: it does nothing on its own.
+#[tokio::test]
+#[ignore = "run by a_variable_belongs_to_one_host"]
+async fn a_variable_belongs_to_one_host_child() {
+    if env::var("REVER_TOKEN_MY__GIT_INVALID").is_err() {
+        return;
+    }
+    let root = TempDir::new().unwrap();
+    let core = start(root.path(), None);
+
+    core.send(connect("https://git-example.invalid", ""));
+    wait_check(&core, refused("Enter a token")).await;
+    core.send(connect("https://my-git.invalid", ""));
+    wait_for(&core, |state| {
+        matches!(&state.account_check, AccountCheck::Failed(None, AccountError::Failed(text))
+            if text.starts_with("Couldn't reach my-git.invalid"))
+    })
+    .await;
+
+    core.shutdown();
+}

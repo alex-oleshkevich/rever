@@ -1907,3 +1907,74 @@ async fn an_old_uploads_file_of_gitlab_is_read() {
     assert!(state.submission.browser.is_empty());
     assert!(s.file()["publishing"].is_null(), "{}", s.file());
 }
+
+// E19 AC 117: a comment that you edited in the browser is yours, and stays.
+// GIVEN the submit of AC 115, and "One" then edited to "Mine" on GitHub
+// WHEN checked
+// THEN nothing is deleted and "Mine" is a browser draft
+#[tokio::test]
+async fn an_upload_edited_in_the_browser_stays() {
+    let (_dir, origin) = fixture();
+    let github = github(&origin);
+    let threads = AtomicUsize::new(0);
+    let edited = Arc::new(AtomicBool::new(false));
+    let serving = Arc::clone(&edited);
+    let server = server(&github, move |request, answer| {
+        match call(request).as_str() {
+            THREAD if threads.fetch_add(1, Ordering::SeqCst) == 1 => reply(200, NULL_THREAD),
+            PENDING if serving.load(Ordering::SeqCst) => altered(answer(request), |pull| {
+                pull["reviews"]["nodes"][0]["comments"]["nodes"][0]["body"] = "Mine".into();
+            }),
+            _ => answer(request),
+        }
+    });
+    let (s, review_id, _) = submit_two(&origin, server).await;
+    edited.store(true, Ordering::SeqCst);
+    let since = s.mark();
+
+    let state = s.check(review_id).await;
+
+    assert!(s.writes(since).is_empty(), "{:?}", s.calls(since));
+    assert_eq!(browser_bodies(&state), ["Mine"]);
+    assert_eq!(draft_bodies(&state), ["One", "Two"]);
+}
+
+// E19 AC 118: quitting while the comments are read after a submit brings no summary back.
+// GIVEN a review submitted with the summary "Sum", and the read of the threads after it hangs
+// WHEN rever quits, starts, opens #482 and the popover is checked
+// THEN rever quit within 10 s and the end is that of AC 122
+#[tokio::test]
+async fn a_quit_after_the_submit_loses_the_summary_draft() {
+    let (_dir, origin) = fixture();
+    let github = github(&origin);
+    let holds = Arc::new(AtomicBool::new(false));
+    let holding = Arc::clone(&holds);
+    let (arrivals, reads) = mpsc::channel();
+    let server = server(&github, move |request, answer| {
+        match call(request).as_str() {
+            SUBMIT => holding.store(true, Ordering::SeqCst),
+            THREADS if holding.load(Ordering::SeqCst) => {
+                arrivals.send(()).ok();
+                hang();
+            }
+            _ => {}
+        }
+        answer(request)
+    });
+    let mut s = Session::start(&origin, server).await;
+    let review_id = s.open_mr(482).await;
+    s.keep(review_id, token(2), "One").await;
+    s.check(review_id).await;
+    s.press(review_id, "Sum", Verdict::Comment);
+    arrived(&reads);
+
+    let started = Instant::now();
+    s.core.shutdown();
+    let waited = started.elapsed();
+
+    assert!(waited < Duration::from_secs(QUIT_SECS), "{waited:?}");
+    holds.store(false, Ordering::SeqCst);
+    s.restart().await;
+    let review_id = s.open_mr(482).await;
+    assert_found(&s, review_id).await;
+}

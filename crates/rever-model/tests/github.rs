@@ -249,7 +249,14 @@ fn submitted() -> (State, JobId) {
     let mut state = loaded();
     let review_id = review(&state).review_id;
     ui(&mut state, UiMsg::SaveDraft(review_id, comment()));
-    let effects = ui(&mut state, UiMsg::CheckSubmit(review_id));
+    let effects = check_and_submit(&mut state);
+    let job_id = post_job(&effects);
+    (state, job_id)
+}
+
+fn check_and_submit(state: &mut State) -> Vec<Effect> {
+    let review_id = review(state).review_id;
+    let effects = ui(state, UiMsg::CheckSubmit(review_id));
     let calls = forge_calls(&effects);
     let draft_notes = calls
         .iter()
@@ -262,7 +269,7 @@ fn submitted() -> (State, JobId) {
         .expect("a Threads call")
         .0;
     update(
-        &mut state,
+        state,
         Msg::Forge(
             draft_notes,
             Ok(ForgeReply::DraftNotes {
@@ -274,16 +281,16 @@ fn submitted() -> (State, JobId) {
         ),
     );
     update(
-        &mut state,
+        state,
         Msg::Forge(threads_id, Ok(ForgeReply::Threads(threads()))),
     );
-    let draft_ids = review(&state)
+    let draft_ids = review(state)
         .drafts
         .iter()
         .map(|draft| draft.draft_id)
         .collect();
-    let effects = ui(
-        &mut state,
+    ui(
+        state,
         UiMsg::Submit(
             review_id,
             SubmitInput {
@@ -293,9 +300,7 @@ fn submitted() -> (State, JobId) {
                 verdict: Verdict::Comment,
             },
         ),
-    );
-    let job_id = post_job(&effects);
-    (state, job_id)
+    )
 }
 
 fn leave(state: &mut State) -> Vec<Effect> {
@@ -1344,4 +1349,63 @@ fn a_submit_that_did_arrive_is_no_problem() {
 
     assert_eq!(state.submission.problem, None);
     assert!(notices(&state).is_empty(), "{:?}", notices(&state));
+}
+
+// E19 AC 115: a review waits until its drafts are on their lines of the shown version.
+// GIVEN #482 with a saved draft on line 1 of an older version, whose new line isn't known yet
+// WHEN it is checked and submitted
+// THEN nothing is posted
+// WHEN the draft is found on line 3
+// THEN a submit posts it there
+#[test]
+fn a_submit_waits_for_the_new_lines() {
+    let older = DiffRefs {
+        head_sha: sha("a"),
+        ..refs()
+    };
+    let on = |line| {
+        let at = LineRef {
+            side: LineSide::New,
+            line,
+        };
+        Anchor::Line {
+            path: "src/log.rs".into(),
+            start: at,
+            end: at,
+        }
+    };
+    let draft = Draft {
+        draft_id: DraftId(1),
+        anchor: on(1),
+        quote: "".into(),
+        body: "Why?".into(),
+        sent: None,
+        at: Some(older),
+        outdated: false,
+    };
+    let mut state = loaded_with(threads(), slice::from_ref(&draft));
+
+    let effects = check_and_submit(&mut state);
+
+    let sent = effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::Post(..)));
+    assert!(!sent, "{effects:?}");
+
+    let waiting = review(&state).drafts[0].clone();
+    let moved = GitOutput::Moved {
+        to: refs(),
+        moves: vec![(waiting, Some(on(3)))],
+    };
+    update(&mut state, Msg::Git(JobId(999), Ok(moved)));
+    let effects = check_and_submit(&mut state);
+
+    let posted = effects.iter().find_map(|effect| match effect {
+        Effect::Post(_, call, _) => Some(call.write.clone()),
+        _ => None,
+    });
+    let Some(ForgeWrite::Submit { drafts, .. }) = posted else {
+        panic!("no submit: {effects:?}");
+    };
+    assert_eq!(drafts[0].draft.anchor, on(3));
 }

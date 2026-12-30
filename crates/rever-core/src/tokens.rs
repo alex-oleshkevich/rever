@@ -53,7 +53,12 @@ impl Tokens {
     }
 
     pub(crate) fn from_env(host: &str) -> Option<(Secret, TokenFrom)> {
+        // two hosts never share a variable: the token of one would go to the other
+        if host.contains('_') {
+            return None;
+        }
         let suffix: String = host
+            .replace('-', "__")
             .chars()
             .map(|letter| {
                 if letter.is_ascii_alphanumeric() {

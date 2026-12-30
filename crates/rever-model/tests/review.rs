@@ -192,6 +192,7 @@ fn ready_project_opens_default_target() {
             stored: Stored::Loading,
             staging: Arc::default(),
             part: Part::All,
+            shown: (Part::All, false),
             diff_refs: None,
             mr: None,
             threads: Default::default(),
