@@ -1368,7 +1368,7 @@ async fn a_draft_on_a_line_that_came_back_is_on_the_new_side() {
     .await;
 
     origin.push();
-    let (_, state) = open_pushed(&s, 482, &origin.next_head).await;
+    let (review_id, state) = open_pushed(&s, 482, &origin.next_head).await;
 
     let to = version(&origin.base, &origin.start, &origin.next_head);
     let back = lines("src/client.rs", new_line(2), new_line(2));
