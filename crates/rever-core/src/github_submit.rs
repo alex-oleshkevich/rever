@@ -2,7 +2,7 @@ use std::{path::Path, slice, sync::Arc, time::Duration};
 
 use rever_model::{
     Anchor, BrowserDraft, Draft, Forge, ForgeProject, ForgeReply, LineRef, LineSide, Outcome,
-    PostCall, ReviewDraft, ThreadList, Verdict, arrivals, name_of, outgoing,
+    PostCall, ReviewDraft, SavedReview, ThreadList, Verdict, arrivals, name_of, outgoing,
 };
 use serde_json::{Value, json};
 use tokio::{sync::oneshot, time::sleep};
@@ -49,16 +49,23 @@ struct Comment {
 pub(crate) async fn elsewhere(
     from: &ForgeProject,
     number: u64,
-    drafts: &[Draft],
+    saved: impl FnOnce() -> SavedReview,
     path: &Path,
     tokens: Tokens,
 ) -> Result<ForgeReply, String> {
     let (_, http) = connect(from, tokens).await?;
     let mut found = pending(&http, &from.project, number).await?;
     let mut uploads = store::load_uploads(path);
-    let posted = match settled(&http, &mut uploads, path).await? {
+    let settled = settled(&http, &mut uploads, path).await?;
+    // now: the comments may have come meanwhile and settled the drafts. And from the file: a save
+    // that failed leaves posted drafts in it, and only the mark tells
+    let saved = saved();
+    if let Some(problem) = saved.problem {
+        return Err(problem);
+    }
+    let posted = match settled {
         // the mark stays: this answer may be dropped, and only the mark can tell it again
-        Some(posted) if drafts.iter().any(|draft| among(&posted, draft)) => posted,
+        Some(posted) if saved.drafts.iter().any(|draft| among(&posted, draft)) => posted,
         Some(_) => {
             forget(&mut uploads, path)?;
             Vec::new()

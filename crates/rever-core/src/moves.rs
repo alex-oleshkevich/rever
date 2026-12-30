@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use rever_model::{Anchor, DiffRefs, Draft, Hunk, LineSide, move_anchor};
+use rever_model::{Anchor, DiffRefs, Draft, Hunk, LineRef, LineSide, counterpart, move_anchor};
 
 use crate::{
     git::Cli,
@@ -71,7 +71,40 @@ async fn moved(
     } else {
         Vec::new()
     };
-    Ok(move_anchor(&draft.anchor, &new_path, &head, &base))
+    let anchor = move_anchor(&draft.anchor, &new_path, &head, &base);
+    match anchor {
+        Some(Anchor::Line { path, start, end }) if old_side => {
+            restored(cli, repo, to, path, [start, end], names)
+                .await
+                .map(Some)
+        }
+        anchor => Ok(anchor),
+    }
+}
+
+// a removed line that the push brought back is an unchanged one, which has its number on the new side
+async fn restored(
+    cli: &Cli,
+    repo: &Path,
+    to: &DiffRefs,
+    path: Arc<str>,
+    ends: [LineRef; 2],
+    names: &mut Names,
+) -> Result<Anchor, String> {
+    let listed = name_status(cli, repo, &to.base_sha, &to.head_sha, names).await?;
+    let old_path = changes(listed)
+        .find(|&(_, _, after)| after == &*path)
+        .map_or(&*path, |(_, before, _)| before)
+        .to_owned();
+    let hunks = hunks(cli, repo, &to.base_sha, &to.head_sha, &old_path, &path).await?;
+    let [start, end] = ends.map(|at| match at.side {
+        LineSide::New => at,
+        LineSide::Old => counterpart(&hunks, at).map_or(at, |line| LineRef {
+            side: LineSide::New,
+            line,
+        }),
+    });
+    Ok(Anchor::Line { path, start, end })
 }
 
 async fn base_hunks(

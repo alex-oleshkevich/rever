@@ -19,6 +19,7 @@ use crate::{
     forge::{Answer, Http, account_url, address, cut, find_token, host, not_gitlab},
     git::{Exit, Git, argv, failure},
     github::{self, Head, single_sign_on},
+    github_submit,
     markdown::shown,
     staging::host_key_failure,
     store, submit, threads,
@@ -95,16 +96,12 @@ pub(crate) async fn run(
             drafts,
         } => {
             let uploads = store::uploads_path(&reviews_dir, &repo, &history);
-            let mut drafts = drafts.to_vec();
             if from.account.forge == Forge::GitHub {
-                // a save that failed leaves posted drafts on disk, and only the mark tells
-                let saved = store::load_review_state(&reviews_dir, &repo, &history);
-                if let Some(problem) = saved.problem {
-                    return Err(problem);
-                }
-                drafts.extend(saved.drafts.iter().cloned());
+                let saved = || store::load_review_state(&reviews_dir, &repo, &history);
+                github_submit::elsewhere(&from, number, saved, &uploads, tokens).await
+            } else {
+                submit::elsewhere(&from, number, &drafts, &uploads, tokens).await
             }
-            submit::elsewhere(&from, number, &drafts, &uploads, tokens).await
         }
     };
 

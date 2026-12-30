@@ -761,6 +761,10 @@ async fn images_and_control_characters() {
             "![x](a`b`*c*[d])",
             r"Remote image not loaded: a\`b\`\*c\*\[d\]",
         ),
+        (
+            "![x](p!)[docs](https://e.example)",
+            r"Remote image not loaded: p\![docs](https://e.example)",
+        ),
         (in_backticks.as_str(), in_backticks.as_str()),
         (fenced.as_str(), fenced.as_str()),
         ("a\u{202e}b\u{7}c\r\nd", "abc\nd"),

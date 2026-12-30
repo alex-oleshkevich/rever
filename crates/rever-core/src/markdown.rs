@@ -95,7 +95,7 @@ pub(crate) fn shown(text: &str, project_url: &str, forge: Forge) -> Arc<str> {
 fn literal(text: &str) -> String {
     let mut literal = String::with_capacity(text.len());
     for c in text.chars() {
-        if r"\`*_[]<>~$&|@".contains(c) {
+        if r"\`*_[]<>~$&|@!".contains(c) {
             literal.push('\\');
         }
         literal.push(if c == '\n' { ' ' } else { c });

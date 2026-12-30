@@ -76,9 +76,6 @@ pub(crate) async fn elsewhere(
     path: &Path,
     tokens: Tokens,
 ) -> Result<ForgeReply, String> {
-    if from.account.forge == Forge::GitHub {
-        return github_submit::elsewhere(from, number, drafts, path, tokens).await;
-    }
     let (_, http) = connect(from, tokens.clone()).await?;
     // without it rever can't tell your comments from others', nor see that one of yours arrived
     let user = http.get("/user").await.map_err(text)?;
