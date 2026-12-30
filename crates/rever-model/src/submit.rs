@@ -132,20 +132,26 @@ pub(crate) fn checked(state: &mut State, result: Result<ForgeReply, String>) -> 
             };
             let review_id = review.review_id;
             // one without a mark was written or edited since, even if it says the same
-            let kept: Vec<Draft> = review
-                .drafts
-                .iter()
-                .filter(|draft| {
-                    draft.sent.is_none()
-                        || !posted
-                            .iter()
-                            .any(|sent| sent.anchor == draft.anchor && sent.body == draft.body)
-                })
-                .cloned()
-                .collect();
+            let mut left: Vec<&Draft> = posted.iter().collect();
+            let mut repeated = false;
+            let mut kept = Vec::with_capacity(review.drafts.len());
+            for draft in review.drafts.iter() {
+                let same = |sent: &Draft| sent.anchor == draft.anchor && sent.body == draft.body;
+                let mut draft = draft.clone();
+                if draft.sent.is_some() && posted.iter().any(same) {
+                    if let Some(index) = left.iter().position(|sent| same(sent)) {
+                        left.remove(index);
+                        continue;
+                    }
+                    // a posted draft takes one: an equal one beside it is new, and still to go
+                    draft.sent = None;
+                    repeated = true;
+                }
+                kept.push(draft);
+            }
             let mut effects = if kept.len() < review.drafts.len() {
                 // it says that the review may have arrived: it did, unless a part was left out
-                if kept.iter().all(|draft| draft.sent.is_none()) {
+                if !repeated && kept.iter().all(|draft| draft.sent.is_none()) {
                     drop_problem(state);
                 }
                 let mut effects = set_drafts(state, review_id, kept);

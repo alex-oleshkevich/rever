@@ -364,9 +364,12 @@ async fn publish(
         let said = comment["note"].as_str().unwrap_or_default().to_owned();
         *held = Some(loop {
             let note = said.clone();
+            let head = comment["position"]["head_sha"].as_str();
+            let outdated = head.is_some_and(|head| *head != *refs.head_sha);
             uploads.sending = Some(Sending {
                 after,
                 note,
+                moved_to: outdated.then(|| refs.head_sha.to_string()),
                 comment: comment.clone(),
             });
             store::save_uploads(path, &uploads)?;
@@ -804,22 +807,21 @@ fn claim(uploads: &mut Uploads, listed: &[DraftNote], path: &Path) -> Result<Opt
             .iter()
             .map(|entry| (entry.draft_note_id, &*entry.note)),
     );
-    let Some(sending) = &uploads.sending else {
+    // looked for once: what comes up later is taken for the browser's, and stays
+    let Some(sending) = uploads.sending.take() else {
         return Ok(None);
     };
     let claimed = listed.iter().find(|entry| {
         entry.draft_note_id > sending.after
             && !uploads.ids.contains(&entry.draft_note_id)
-            && is_upload(entry, &sending.comment)
+            && is_upload(entry, &sending)
     });
-    let Some(draft_note_id) = claimed.map(|entry| entry.draft_note_id) else {
-        return Ok(None);
-    };
-    if let Some(sending) = uploads.sending.take() {
+    let claimed = claimed.map(|entry| entry.draft_note_id);
+    if let Some(draft_note_id) = claimed {
         uploads.add(draft_note_id, sending.note);
     }
     store::save_uploads(path, uploads)?;
-    Ok(Some(draft_note_id))
+    Ok(claimed)
 }
 
 // the mark of the last submit: drops it once GitLab is done, with what that leaves to do
@@ -1028,12 +1030,13 @@ fn is_draft_of(entry: &DraftNote, comment: &Value) -> bool {
         })
 }
 
-// an outdated one can be traced to another line, but not to another thread or file
-fn is_upload(entry: &DraftNote, sent: &Value) -> bool {
-    let place = &sent["position"];
+// GitLab moves an outdated one to another line of the newest version
+fn is_upload(entry: &DraftNote, sending: &Sending) -> bool {
+    let sent = &sending.comment;
+    let moved = sending.moved_to.as_deref();
     is_draft_of(entry, sent)
-        || (entry.position["head_sha"] != place["head_sha"]
-            && entry.position["new_path"] == place["new_path"]
+        || (moved.is_some_and(|head| entry.position["head_sha"] == *head)
+            && entry.position["new_path"] == sent["position"]["new_path"]
             && entry.thread_id.as_deref() == sent["in_reply_to_discussion_id"].as_str()
             && sent["note"].as_str().map(trimmed) == Some(trimmed(&entry.note)))
 }

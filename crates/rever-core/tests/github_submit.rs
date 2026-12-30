@@ -2113,3 +2113,80 @@ async fn an_edit_during_the_uploads_stops_the_submit() {
     assert_eq!(problem(&state), Some(&*s.changed()));
     assert_eq!(draft_bodies(&state), ["One", "Two"]);
 }
+
+// E19 AC 121: a comment on the last line of a range is not the comment on the range.
+// GIVEN the upload of "Two" on old 1 to new 2 is lost before GitHub stores it
+// AND you then write "Two" on new 2 in the browser
+// WHEN checked
+// THEN nothing is deleted, and "Two" is a browser draft
+#[tokio::test]
+async fn an_equal_comment_on_the_last_line_is_not_claimed() {
+    let (_dir, origin) = fixture();
+    let github = github(&origin);
+    let threads = AtomicUsize::new(0);
+    let server = server(&github, move |request, answer| {
+        if call(request) == THREAD && threads.fetch_add(1, Ordering::SeqCst) == 0 {
+            return closed();
+        }
+        answer(request)
+    });
+    let s = Session::start(&origin, server).await;
+    let review_id = s.open_mr(482).await;
+    let range = Anchor::Line {
+        path: "src/token.rs".into(),
+        start: LineRef {
+            side: LineSide::Old,
+            line: 1,
+        },
+        end: new_line(2),
+    };
+    s.keep(review_id, range, "Two").await;
+    s.check(review_id).await;
+    s.submit(review_id, "", Verdict::Comment).await;
+    let comment = json!({ "review": "PRR_1", "body": "Two", "path": "src/token.rs",
+                          "subject": "LINE", "line": 2, "side": "RIGHT" });
+    mutate(&github, THREAD, comment);
+    let since = s.mark();
+
+    let state = s.check(review_id).await;
+
+    assert!(s.writes(since).is_empty(), "{:?}", s.calls(since));
+    assert_eq!(browser_bodies(&state), ["Two"]);
+}
+
+// E19 AC 118: a summary typed again after a failed submit isn't lost with the first one.
+// GIVEN GitHub closes the connection without submitting "LGTM", which you then submit in the browser
+// WHEN "LGTM" is submitted once more
+// THEN the problem says that the last review did arrive, and one "LGTM" stays
+// WHEN submitted again
+// THEN it goes out
+#[tokio::test]
+async fn a_summary_typed_again_stays() {
+    let (_dir, origin) = fixture();
+    let github = github(&origin);
+    let submits = AtomicUsize::new(0);
+    let server = server(&github, move |request, answer| {
+        if call(request) == SUBMIT && submits.fetch_add(1, Ordering::SeqCst) == 0 {
+            return closed();
+        }
+        answer(request)
+    });
+    let s = Session::start(&origin, server).await;
+    let review_id = s.open_mr(482).await;
+    s.check(review_id).await;
+    s.submit(review_id, "LGTM", Verdict::Comment).await;
+    let review = json!({ "event": "COMMENT", "body": "LGTM" });
+    mutate(&github, SUBMIT, review);
+
+    let state = s.submit(review_id, "LGTM", Verdict::Approve).await;
+
+    let text = problem(&state).expect("a problem");
+    assert!(text.starts_with("Your last review did arrive"), "{text}");
+    assert_eq!(draft_bodies(&state), ["LGTM"]);
+
+    let state = s.submit(review_id, "", Verdict::Approve).await;
+
+    assert_eq!(problem(&state), None);
+    assert!(drafts(&state).is_empty(), "{:?}", draft_bodies(&state));
+    assert_eq!(said(&state, "LGTM"), 2);
+}

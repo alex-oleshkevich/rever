@@ -318,6 +318,7 @@ impl Session {
         file.as_object_mut().unwrap().remove("said");
         if let Some(sending) = file.get_mut("sending").and_then(Value::as_object_mut) {
             sending.remove("comment");
+            sending.remove("moved_to");
         }
         file
     }
@@ -3574,6 +3575,47 @@ async fn an_equal_note_elsewhere_is_not_claimed() {
     s.check(review_id).await;
     s.submit(review_id).await;
     origin.draft("Why?");
+    let since = s.mark();
+
+    let state = s.check(review_id).await;
+
+    assert_eq!(s.times(since, DELETE_501), 0);
+    assert_eq!(browser_bodies(&state), ["Why?"]);
+}
+
+// E19 AC 121: nor after a push, which moves no draft that was up to date.
+// GIVEN the upload of "Why?" on new 2 of src/token.rs is lost before GitLab stores it
+// AND the author pushes, and you then write "Why?" on new 1 of that file in the browser
+// WHEN checked
+// THEN there is no DELETE and "Why?" is a browser draft
+#[tokio::test]
+async fn an_equal_note_after_a_push_is_not_claimed() {
+    let (_dir, origin) = fixture();
+    let lost = AtomicBool::new(false);
+    let server = server(&origin, move |request, answer| {
+        if call(request) == UPLOAD && !lost.swap(true, Ordering::SeqCst) {
+            return reply(0, "");
+        }
+        answer(request)
+    });
+    let s = Session::start(&origin, server).await;
+    let review_id = s.open_mr(482).await;
+    s.keep(review_id, token_2(), "Why?").await;
+    s.check(review_id).await;
+    s.submit(review_id).await;
+    origin.push();
+    let note = json!({ "note": "Why?", "position": {
+        "position_type": "text",
+        "base_sha": origin.base,
+        "start_sha": origin.start,
+        "head_sha": origin.head,
+        "old_path": "src/token.rs",
+        "new_path": "src/token.rs",
+        "new_line": 1,
+    } });
+    let path = "/api/v4/projects/acme%2Fapi/merge_requests/482/draft_notes";
+    let stored = browser(&origin, "POST", path, note);
+    assert!(stored.status < 300, "{}", stored.status);
     let since = s.mark();
 
     let state = s.check(review_id).await;

@@ -40,6 +40,7 @@ struct Comment {
     comment_id: u64,
     body: String,
     path: String,
+    start_line: Option<u64>,
     line: Option<u32>,
     reply: bool,
     reply_to: Option<u64>,
@@ -269,7 +270,8 @@ async fn pending(http: &Http, project: &str, number: u64) -> Result<Pending, Str
                   id body
                   comments(first: 100, after: $after) {
                     pageInfo { hasNextPage endCursor }
-                    nodes { id fullDatabaseId body path line replyTo { fullDatabaseId } }
+                    nodes { id fullDatabaseId body path startLine line
+                            replyTo { fullDatabaseId } }
                   }
                 }
               }
@@ -332,6 +334,7 @@ fn read_comment(node: &Value) -> Option<Comment> {
         comment_id: github::database_id(node)?,
         body: node["body"].as_str().unwrap_or_default().to_owned(),
         path: node["path"].as_str()?.to_owned(),
+        start_line: node["startLine"].as_u64(),
         line: node["line"].as_u64().and_then(|line| line.try_into().ok()),
         reply: !node["replyTo"].is_null(),
         reply_to: github::database_id(&node["replyTo"]),
@@ -559,7 +562,9 @@ fn is_upload(comment: &Comment, sending: &Sending) -> bool {
     let there = if comment.reply {
         comment.reply_to.is_some() && comment.reply_to == sent["reply_to"].as_u64()
     } else {
-        sent["path"] == *comment.path && sent["line"].as_u64() == comment.line.map(u64::from)
+        sent["path"] == *comment.path
+            && sent["startLine"].as_u64() == comment.start_line
+            && sent["line"].as_u64() == comment.line.map(u64::from)
     };
     there && trimmed(&comment.body) == trimmed(&sending.note)
 }
@@ -690,6 +695,7 @@ async fn upload(
         after,
         note: note.clone(),
         comment,
+        moved_to: None,
     });
     store::save_uploads(path, uploads)?;
 
