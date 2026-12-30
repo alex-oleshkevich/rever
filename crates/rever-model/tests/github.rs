@@ -1425,3 +1425,37 @@ fn a_submit_waits_for_the_new_lines() {
     };
     assert_eq!(drafts[0].draft.anchor, on(3));
 }
+
+// E19 AC 124: a new comment that says the same as a posted one waits until the file is saved.
+// GIVEN a check on its way, and a draft without a mark
+// WHEN DraftNotes comes with a posted draft that only the file still has
+// THEN the drafts are saved again and submission.load is Failed, so nothing can be submitted
+// WHEN checked again and nothing is posted
+// THEN it is Ready
+#[test]
+fn a_posted_draft_left_in_the_file_holds_the_submit() {
+    let mut state = loaded_with(github_list(), &[stored(on_new("src/token.rs", 2), "Why?")]);
+    let (draft_notes, threads_id) = check_popover(&mut state);
+    update(
+        &mut state,
+        Msg::Forge(threads_id, Ok(ForgeReply::Threads(github_list()))),
+    );
+    let in_the_file = Draft {
+        sent: Some(2106),
+        ..drafts(&state)[0].clone()
+    };
+
+    let effects = read_drafts(&mut state, draft_notes, vec![in_the_file]);
+
+    assert_eq!(bodies(&drafts(&state)), ["Why?"]);
+    assert!(
+        matches!(&*effects, [Effect::SaveDrafts(_, _, saved)] if bodies(saved) == ["Why?"]),
+        "{effects:?}"
+    );
+    assert!(matches!(state.submission.load, Some(Load::Failed(_))));
+
+    let (draft_notes, _) = check_popover(&mut state);
+    read_drafts(&mut state, draft_notes, Vec::new());
+
+    assert_eq!(state.submission.load, Some(Load::Ready));
+}

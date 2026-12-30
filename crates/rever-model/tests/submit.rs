@@ -1475,6 +1475,24 @@ fn arrivals_take_one_note_per_draft() {
     );
     assert_eq!(taken, [2000]);
 
+    // E19 AC 124: a note on the last line of a range isn't the note on the range
+    let range = Anchor::Line {
+        path: "src/log.rs".into(),
+        start: LineRef {
+            side: LineSide::Old,
+            line: 1,
+        },
+        end: LineRef {
+            side: LineSide::New,
+            line: 1,
+        },
+    };
+    let ranged = [stored(range, "nit", Some(1136))];
+    assert_eq!(
+        arrivals(Forge::GitLab, &ranged, &found, &mut Vec::new()),
+        [None]
+    );
+
     let mut taken = vec![2000];
     assert_eq!(
         arrivals(Forge::GitLab, &pair, &found, &mut taken),

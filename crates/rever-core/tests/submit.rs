@@ -318,7 +318,6 @@ impl Session {
         file.as_object_mut().unwrap().remove("said");
         if let Some(sending) = file.get_mut("sending").and_then(Value::as_object_mut) {
             sending.remove("comment");
-            sending.remove("moved_to");
         }
         file
     }
@@ -1426,8 +1425,14 @@ async fn an_upload_whose_answer_is_lost_is_claimed() {
 // WHEN PostNow instead
 // THEN DELETE of 501 comes before the POST of the discussion
 // AND each time the note is there once and no draft note is left
+// Superseded by E19 AC 124: GitLab moved it to another line, where rever can't tell it from one that
+//      you wrote in the browser. So there is no DELETE of 501, and it stays as a browser draft
+// WHEN submitted again on 19.7.0, or PostNow
+// THEN the note is there once
+// WHEN submitted again on 19.6.2, which would publish 501 too, or checked and submitted
+// THEN nothing is published and the popover lists 501
 #[tokio::test]
-async fn a_lost_upload_of_an_outdated_draft_is_replaced() {
+async fn a_lost_upload_of_an_outdated_draft_stays_in_the_browser() {
     for version in ["19.7.0-ee", "19.6.2-ee"] {
         for next in [Next::Submit, Next::Check, Next::Comment] {
             let (_dir, origin) = fixture();
@@ -1444,19 +1449,28 @@ async fn a_lost_upload_of_an_outdated_draft_is_replaced() {
 
             if next == Next::Comment {
                 s.comment_now(review_id, "Log what?").await;
-
-                let calls = s.since(since);
-                assert!(position_of(&calls, DELETE_501) < position_of(&calls, COMMENT));
+            } else if next == Next::Check {
+                assert_eq!(browser_bodies(&s.state()), ["Log what?"]);
+                s.press(review_id, "");
+                wait_for(&s.core, |state| problem(state).is_some()).await;
             } else {
                 s.submit(review_id).await;
-
-                let calls = s.since(since);
-                assert_eq!(s.times(since, DELETE_501), 1, "{version} {next:?}");
-                assert_eq!(s.times(since, UPLOAD), 1);
-                assert!(position_of(&calls, DELETE_501) < position_of(&calls, UPLOAD));
             }
-            assert_eq!(comments(&origin, "Log what?"), 1, "{version} {next:?}");
-            assert!(origin.draft_notes().is_empty(), "{version} {next:?}");
+
+            let goes = next == Next::Comment || (next == Next::Submit && version == "19.7.0-ee");
+            assert_eq!(s.times(since, DELETE_501), 0, "{version} {next:?}");
+            assert_eq!(
+                comments(&origin, "Log what?"),
+                usize::from(goes),
+                "{version} {next:?}"
+            );
+            assert!(
+                origin.draft_notes().contains(&"Log what?".to_owned()),
+                "{version} {next:?}"
+            );
+            if !goes {
+                assert_eq!(browser_bodies(&s.state()), ["Log what?"]);
+            }
         }
     }
 }

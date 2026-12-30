@@ -157,6 +157,11 @@ pub(crate) fn checked(state: &mut State, result: Result<ForgeReply, String>) -> 
                 let mut effects = set_drafts(state, review_id, kept);
                 effects.extend(settle_mark(state, review_id));
                 effects
+            } else if !posted.is_empty() {
+                // only the file still names them: its last save failed, and the mark stays for it
+                let text = "Comments that were posted are still in your saved drafts";
+                state.submission.load = Some(Load::Failed(text.into()));
+                set_drafts(state, review_id, kept)
             } else {
                 Vec::new()
             };

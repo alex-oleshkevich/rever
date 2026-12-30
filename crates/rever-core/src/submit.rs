@@ -364,12 +364,9 @@ async fn publish(
         let said = comment["note"].as_str().unwrap_or_default().to_owned();
         *held = Some(loop {
             let note = said.clone();
-            let head = comment["position"]["head_sha"].as_str();
-            let outdated = head.is_some_and(|head| *head != *refs.head_sha);
             uploads.sending = Some(Sending {
                 after,
                 note,
-                moved_to: outdated.then(|| refs.head_sha.to_string()),
                 comment: comment.clone(),
             });
             store::save_uploads(path, &uploads)?;
@@ -800,7 +797,8 @@ async fn remove(
     store::save_uploads(path, uploads)
 }
 
-// the draft note of an upload whose answer was lost
+// the draft note of an upload whose answer was lost. An outdated one isn't found: GitLab moves it to
+// another line, where an equal one can be yours from the browser
 fn claim(uploads: &mut Uploads, listed: &[DraftNote], path: &Path) -> Result<Option<u64>, String> {
     uploads.let_go(
         listed
@@ -814,7 +812,7 @@ fn claim(uploads: &mut Uploads, listed: &[DraftNote], path: &Path) -> Result<Opt
     let claimed = listed.iter().find(|entry| {
         entry.draft_note_id > sending.after
             && !uploads.ids.contains(&entry.draft_note_id)
-            && is_upload(entry, &sending)
+            && is_draft_of(entry, &sending.comment)
     });
     let claimed = claimed.map(|entry| entry.draft_note_id);
     if let Some(draft_note_id) = claimed {
@@ -1028,17 +1026,6 @@ fn is_draft_of(entry: &DraftNote, comment: &Value) -> bool {
             let start = |position: &Value| position["line_range"]["start"][key].clone();
             start(&entry.position) == start(&comment["position"])
         })
-}
-
-// GitLab moves an outdated one to another line of the newest version
-fn is_upload(entry: &DraftNote, sending: &Sending) -> bool {
-    let sent = &sending.comment;
-    let moved = sending.moved_to.as_deref();
-    is_draft_of(entry, sent)
-        || (moved.is_some_and(|head| entry.position["head_sha"] == *head)
-            && entry.position["new_path"] == sent["position"]["new_path"]
-            && entry.thread_id.as_deref() == sent["in_reply_to_discussion_id"].as_str()
-            && sent["note"].as_str().map(trimmed) == Some(trimmed(&entry.note)))
 }
 
 // the text of this draft as sent, in its thread; GitLab may have traced it to another place

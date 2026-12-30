@@ -756,6 +756,11 @@ async fn images_and_control_characters() {
             "Remote image not loaded: <PROJECT/uploads/ab/p.png>",
         ),
         ("![x](p.png \"t\")", "Remote image not loaded: p.png"),
+        // E19 AC 124
+        (
+            "![x](a`b`*c*[d])",
+            r"Remote image not loaded: a\`b\`\*c\*\[d\]",
+        ),
         (in_backticks.as_str(), in_backticks.as_str()),
         (fenced.as_str(), fenced.as_str()),
         ("a\u{202e}b\u{7}c\r\nd", "abc\nd"),

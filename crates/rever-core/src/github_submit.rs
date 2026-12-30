@@ -695,7 +695,6 @@ async fn upload(
         after,
         note: note.clone(),
         comment,
-        moved_to: None,
     });
     store::save_uploads(path, uploads)?;
 

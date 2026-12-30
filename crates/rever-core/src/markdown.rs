@@ -61,7 +61,7 @@ pub(crate) fn shown(text: &str, project_url: &str, forge: Forge) -> Arc<str> {
         let url = match link_url(project_url, url) {
             Some(url) if *in_link => format!("`{url}`"),
             Some(url) => format!("<{url}>"),
-            None => display_lines(url).replace('\n', " "),
+            None => literal(&display_lines(url)),
         };
 
         let mut end = position.end.offset;
@@ -89,6 +89,18 @@ pub(crate) fn shown(text: &str, project_url: &str, forge: Forge) -> Arc<str> {
     }
 
     rewritten.into()
+}
+
+// on one line, with nothing that Markdown reads
+fn literal(text: &str) -> String {
+    let mut literal = String::with_capacity(text.len());
+    for c in text.chars() {
+        if r"\`*_[]<>~$&|@".contains(c) {
+            literal.push('\\');
+        }
+        literal.push(if c == '\n' { ' ' } else { c });
+    }
+    literal
 }
 
 // the tree with math off, or None for a text the kit can't take

@@ -785,11 +785,7 @@ fn in_place<'a>(thread: &'a Thread, draft: &Draft) -> &'a [Note] {
             &thread.notes
         }
         (Anchor::General, Spot::General) if thread.source != ThreadSource::Summary => first,
-        (Anchor::Line { .. } | Anchor::File { .. }, Spot::Diff(at))
-            if path_and_end(at) == path_and_end(anchor) =>
-        {
-            first
-        }
+        (Anchor::Line { .. } | Anchor::File { .. }, Spot::Diff(at)) if at == anchor => first,
         (Anchor::Line { path, .. } | Anchor::File { path }, Spot::Outdated(at))
             if path_and_end(at).is_some_and(|(other, _)| other == &**path) =>
         {

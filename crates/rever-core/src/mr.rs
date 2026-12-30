@@ -99,6 +99,9 @@ pub(crate) async fn run(
             if from.account.forge == Forge::GitHub {
                 // a save that failed leaves posted drafts on disk, and only the mark tells
                 let saved = store::load_review_state(&reviews_dir, &repo, &history);
+                if let Some(problem) = saved.problem {
+                    return Err(problem);
+                }
                 drafts.extend(saved.drafts.iter().cloned());
             }
             submit::elsewhere(&from, number, &drafts, &uploads, tokens).await

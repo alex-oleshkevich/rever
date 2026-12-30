@@ -65,9 +65,6 @@ pub(crate) struct Sending {
     // what was sent, with its place; an older file has none, and then nothing is claimed
     #[serde(default)]
     pub comment: Value,
-    // GitLab: the version that it moves an outdated draft to
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub moved_to: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

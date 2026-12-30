@@ -755,14 +755,19 @@ async fn a_kept_checkout_as_a_project_keeps_its_neighbours() {
 #[tokio::test]
 async fn the_folders_of_rever_are_private() {
     let mr = Mr::open().await;
+    let mode = |folder: &Path| fs::metadata(folder).unwrap().permissions().mode() & 0o777;
 
     mr.checkout().await;
 
     let there = mr.sandbox.checkouts_dir().join(mr.sandbox.id());
-    for folder in [there, mr.sandbox.root.join("state")] {
-        let mode = fs::metadata(&folder).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o700, "{folder:?}");
-    }
+    assert_eq!(mode(&there), 0o700);
+    assert_eq!(mode(&mr.sandbox.root.join("state")), 0o700);
+
+    // E19 AC 124: and when a file of a checkout that is there already is opened
+    fs::set_permissions(&there, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::remove_file(mr.sandbox.editor_file()).unwrap();
+    mr.checkout().await;
+    assert_eq!(mode(&there), 0o700);
 }
 
 // E19 AC 123: a link of the MR that leads into the checkout of another.

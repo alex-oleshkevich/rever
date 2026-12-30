@@ -94,6 +94,10 @@ impl Checkouts {
     ) -> Result<GitOutput, String> {
         cli.require_attr_env("an MR's checkout")?;
         let _turn = self.turn(cli).await;
+        if let Some(host) = &cli.host {
+            let dir = self.server_dir(host).await?;
+            host.shell(repo, PRIVATE, &[dir.into()], &[], None).await?;
+        }
         let (folder, there) = self.find(cli, repo, number).await?;
         if there {
             if let Some(mark) = read_mark(cli, &folder).await? {
@@ -106,10 +110,6 @@ impl Checkouts {
             self.discard_unmarked(cli, repo, &folder).await;
         }
 
-        if let Some(host) = &cli.host {
-            let dir = self.server_dir(host).await?;
-            host.shell(repo, PRIVATE, &[dir.into()], &[], None).await?;
-        }
         // twice forced: an entry whose folder was deleted would refuse, a foreign folder still does
         let mut args = argv(&["worktree", "add", "-f", "-f", "--quiet", "--detach"]);
         args.extend([server_path(&folder).into(), sha.into()]);
