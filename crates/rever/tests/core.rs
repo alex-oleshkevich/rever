@@ -18,6 +18,10 @@ fn dirs() -> (TempDir, CoreConfig) {
         state_dir: root.path().join("state"),
         search_path: None,
         home_dir: None,
+        visual: None,
+        editor: None,
+        keyring: None,
+        ssh: rever_core::SshConfig::default(),
     };
     (root, config)
 }

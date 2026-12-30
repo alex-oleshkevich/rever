@@ -1,4 +1,9 @@
-use std::{path::PathBuf, time::Duration};
+use std::{
+    fs::{File, create_dir_all},
+    path::PathBuf,
+    thread,
+    time::{Duration, Instant},
+};
 
 use rever_core::{Core, CoreConfig, Settings, StartError};
 use tempfile::TempDir;
@@ -11,6 +16,10 @@ fn dirs() -> (TempDir, CoreConfig) {
         state_dir: root.path().join("state"),
         search_path: None,
         home_dir: None,
+        visual: None,
+        editor: None,
+        keyring: None,
+        ssh: rever_core::SshConfig::default(),
     };
     (root, config)
 }
@@ -21,6 +30,10 @@ fn config_again(config: &CoreConfig) -> CoreConfig {
         state_dir: config.state_dir.clone(),
         search_path: None,
         home_dir: None,
+        visual: None,
+        editor: None,
+        keyring: None,
+        ssh: rever_core::SshConfig::default(),
     }
 }
 
@@ -50,14 +63,17 @@ fn starts_with_defaults_when_no_file() {
 // WHEN the core starts again with the same dirs
 // THEN it is refused naming the lock path
 // AND after shutdown a third start succeeds
+// Added 2026-12-22 (AC 166): the refusal comes no sooner than 900 ms
 #[test]
 fn second_start_is_refused_until_shutdown() {
     let (_root, config) = dirs();
     let lock_path: PathBuf = config.state_dir.join("rever.lock");
     let core = Core::start(config_again(&config)).unwrap();
 
+    let asked = Instant::now();
     let refused = Core::start(config_again(&config)).err().unwrap();
 
+    assert!(asked.elapsed() >= Duration::from_millis(900));
     assert!(matches!(&refused, StartError::AlreadyRunning(path) if *path == lock_path));
     assert_eq!(
         refused.to_string(),
@@ -70,6 +86,27 @@ fn second_start_is_refused_until_shutdown() {
     core.shutdown();
     let third = Core::start(config).unwrap();
     third.shutdown();
+}
+
+// AC 166
+// GIVEN rever.lock held by a rever that is still closing
+// WHEN the core starts and the lock is freed 300 ms later
+// THEN the core starts
+#[test]
+fn a_start_waits_for_a_rever_that_is_closing() {
+    let (_root, config) = dirs();
+    create_dir_all(&config.state_dir).unwrap();
+    let closing = File::create(config.state_dir.join("rever.lock")).unwrap();
+    closing.lock().unwrap();
+    let closer = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        drop(closing);
+    });
+
+    let core = Core::start(config).unwrap();
+
+    closer.join().unwrap();
+    core.shutdown();
 }
 
 // Receivers learn the core is gone.

@@ -2,7 +2,7 @@ import math
 import re
 import sys
 
-CODE = ["text", "kw", "str", "num", "type", "fn", "cmt", "mac", "add", "del"]
+CODE = ["text", "kw", "str", "num", "type", "fn", "cmt", "mac"]
 CHROME_TEXT = ["text", "muted", "faint", "accent", "add", "del", "mod"]
 BORDERS = ["line-strong", "accent"]
 
@@ -51,20 +51,24 @@ def ratio(a, b):
 
 def surfaces(t):
     ed = t["editor"]
-    chrome = {k: t[k] for k in ("bg", "panel", "editor", "hover", "active", "block")}
+    chrome = {k: t[k] for k in ("bg", "panel", "chrome", "editor", "raised", "hover", "active", "block")}
+    chrome["accent-soft"] = over(t["accent"][:3] + (0.16,), ed)
     chrome["sel/panel"] = over(t["sel"], t["panel"])
     chrome["draft-bg/block"] = over(t["draft-bg"], t["block"])
     lines = {k + "/editor": over(t[k], ed) for k in ("add-bg", "del-bg", "draft-bg", "sel", "cur")}
-    for k in ("add-bg", "del-bg"):
-        lines["cur/%s/editor" % k] = over(t["cur"], over(t[k], ed))
-    words = {}
-    for k in ("add-word", "del-word"):
-        words[k + "/editor"] = over(t[k], ed)
-        words["sel/%s/editor" % k] = over(t["sel"], over(t[k], ed))
-    fields = {k: t[k] for k in ("bg", "panel", "editor", "hover", "block")}
+    code = {"sel/sel/editor": over(t["sel"], lines["sel/editor"])}
+    signs = {}
+    for k in ("add", "del"):
+        line = lines[k + "-bg/editor"]
+        cur = lines["cur/%s-bg/editor" % k] = over(t["cur"], line)
+        signs[k + "-sign"] = {k + "-bg": line, "cur/" + k + "-bg": cur, "sel": lines["sel/editor"]}
+        for name, under in ((k + "-bg", line), ("cur/%s-bg" % k, cur)):
+            code["%s-word/%s" % (k, name)] = over(t[k + "-word"], under)
+            code["sel/" + name] = over(t["sel"], under)
+    fields = {k: t[k] for k in ("bg", "panel", "chrome", "editor", "raised", "hover", "block")}
     fields["draft-bg/block"] = chrome["draft-bg/block"]
     return {
-        4.5: [(CODE, {"editor": ed, **lines, **words}), (CHROME_TEXT, {**chrome, **lines})],
+        4.5: [(CODE, {"editor": ed, **lines, **code}), (CHROME_TEXT, {**chrome, **lines}), *(([sign], surf) for sign, surf in signs.items())],
         3.0: [(BORDERS, fields)],
     }
 

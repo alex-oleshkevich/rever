@@ -1,10 +1,10 @@
 use std::rc::Rc;
 
-use gpui_kit::{App, Global, KeyBinding, KeyBindingContextPredicate};
+use gpui_kit::{App, Global, KeyBinding, KeyBindingContextPredicate, base::actions::Confirm};
 use rever_core::Binding;
 use tracing::{info, warn};
 
-const DEFAULT_KEYMAP: [(&str, &str, &str); 10] = [
+const DEFAULT_KEYMAP: [(&str, &str, &str); 36] = [
     ("Workspace", "secondary-b", "rever::ToggleSidebar"),
     ("Workspace", "secondary-r", "rever::ToggleAssistant"),
     ("Workspace", "ctrl-`", "rever::ToggleTerminal"),
@@ -18,7 +18,37 @@ const DEFAULT_KEYMAP: [(&str, &str, &str); 10] = [
     ("Command", "escape", "rever::ClosePalette"),
     ("Workspace", "secondary-,", "rever::OpenSettings"),
     ("Settings", "escape", "rever::CloseSettings"),
-    ("Diff", "u", "rever::ToggleDiffMode"),
+    ("Diff || Tree", "u", "rever::ToggleDiffMode"),
+    ("Workspace", "secondary-p", "rever::GoToFile"),
+    ("Diff || Tree", "v", "rever::MarkViewedAndNext"),
+    ("Workspace", "escape", "rever::CloseFile"),
+    ("Diff || Tree", "j", "rever::NextLine"),
+    ("Diff || Tree", "k", "rever::PreviousLine"),
+    ("Diff || Tree", "n", "rever::NextChange"),
+    ("Diff || Tree", "p", "rever::PreviousChange"),
+    ("Diff || Tree", "]", "rever::NextFile"),
+    ("Diff || Tree", "[", "rever::PreviousFile"),
+    ("Diff || Tree", "secondary-o", "rever::OpenInEditor"),
+    ("Workspace", "secondary-shift-e", "rever::FocusSidebar"),
+    ("Workspace", "secondary-shift-r", "rever::RefreshReview"),
+    ("History", "space", "rever::ToggleCommit"),
+    ("Diff || Tree", "c", "rever::Comment"),
+    ("Diff || Tree", "s", "rever::SuggestChange"),
+    ("Diff || Tree", "shift-n", "rever::NextThread"),
+    ("Diff || Tree", "shift-p", "rever::PreviousThread"),
+    ("Composer", "secondary-enter", "rever::AddComment"),
+    ("Reply", "secondary-enter", "rever::AddComment"),
+    ("Composer", "secondary-shift-enter", "rever::CommentNow"),
+    ("Composer || Reply", "escape", "rever::CancelComment"),
+    ("Diff || Tree", "shift-a", "rever::StageFile"),
+    ("(Diff || Tree) && !Input", "alt-y", "rever::StageHunk"),
+    (
+        "(Diff || Tree) && !Input",
+        "alt-shift-y",
+        "rever::StageHunkAndPrevious",
+    ),
+    ("Workspace", "secondary-k c", "rever::WriteCommit"),
+    ("CommitBox", "secondary-enter", "rever::Commit"),
 ];
 
 struct ComponentBindings(Vec<KeyBinding>);
@@ -27,7 +57,18 @@ impl Global for ComponentBindings {}
 
 pub fn init(cx: &mut App) {
     if !cx.has_global::<ComponentBindings>() {
-        let bindings = cx.key_bindings().borrow().bindings().cloned().collect();
+        let mut bindings = cx
+            .key_bindings()
+            .borrow()
+            .bindings()
+            .cloned()
+            .collect::<Vec<_>>();
+        // the kit's tree handles `Confirm` but binds no key to it
+        bindings.push(KeyBinding::new(
+            "enter",
+            Confirm { secondary: false },
+            Some("Tree"),
+        ));
         cx.set_global(ComponentBindings(bindings));
     }
 }

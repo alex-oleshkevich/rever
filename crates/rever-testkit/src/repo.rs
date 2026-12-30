@@ -13,6 +13,8 @@ const SMALL_LINES: usize = 10;
 const FAR_LINES: usize = 40;
 const HUGE_LINES: usize = 6000;
 const HUGE_CHANGED_LINES: usize = 2600;
+const BIG_FILE_BYTES: usize = 1_048_576;
+const HUNK_BLOCKS: usize = 6;
 
 pub struct FixtureRepo {
     _dir: TempDir,
@@ -25,13 +27,13 @@ impl FixtureRepo {
     }
 }
 
-struct Git<'a> {
-    dir: &'a Path,
-    home: &'a Path,
+pub(crate) struct Git<'a> {
+    pub(crate) dir: &'a Path,
+    pub(crate) home: &'a Path,
 }
 
 impl Git<'_> {
-    fn run(&self, args: &[&str], env: &[(&str, &str)], input: &[u8]) -> String {
+    pub(crate) fn run(&self, args: &[&str], env: &[(&str, &str)], input: &[u8]) -> String {
         let mut command = Command::new("git");
         for (key, _) in env::vars_os() {
             if key.to_string_lossy().starts_with("GIT_") {
@@ -68,11 +70,11 @@ impl Git<'_> {
             .to_owned()
     }
 
-    fn git(&self, args: &[&str]) -> String {
+    pub(crate) fn git(&self, args: &[&str]) -> String {
         self.run(args, &[], &[])
     }
 
-    fn commit(&self, date: &str, message: &str) {
+    pub(crate) fn commit(&self, date: &str, message: &str) {
         self.run(
             &["commit", "-q", "-m", message],
             &[("GIT_AUTHOR_DATE", date), ("GIT_COMMITTER_DATE", date)],
@@ -80,18 +82,18 @@ impl Git<'_> {
         );
     }
 
-    fn hash(&self, contents: &str) -> String {
+    pub(crate) fn hash(&self, contents: &str) -> String {
         self.run(&["hash-object", "-w", "--stdin"], &[], contents.as_bytes())
     }
 
-    fn write(&self, rel: &str, contents: impl AsRef<[u8]>) {
+    pub(crate) fn write(&self, rel: &str, contents: impl AsRef<[u8]>) {
         let file = self.dir.join(rel);
         fs::create_dir_all(file.parent().expect("fixture file has a parent"))
             .expect("create fixture dir");
         fs::write(&file, contents).expect("write fixture file");
     }
 
-    fn append(&self, rel: &str, text: &str) {
+    pub(crate) fn append(&self, rel: &str, text: &str) {
         let mut file = OpenOptions::new()
             .append(true)
             .open(self.dir.join(rel))
@@ -105,7 +107,7 @@ fn null_device() -> &'static str {
     if cfg!(windows) { "NUL" } else { "/dev/null" }
 }
 
-fn init<'a>(dir: &'a Path, home: &'a Path) -> Git<'a> {
+pub(crate) fn init<'a>(dir: &'a Path, home: &'a Path) -> Git<'a> {
     fs::create_dir_all(dir).expect("create fixture dir");
     let g = Git { dir, home };
     g.git(&["init", "-q", "-b", "main"]);
@@ -114,6 +116,9 @@ fn init<'a>(dir: &'a Path, home: &'a Path) -> Git<'a> {
     g.git(&["config", "user.name", "Fixture"]);
     g.git(&["config", "user.email", "fixture@example.com"]);
     g.git(&["config", "core.autocrlf", "false"]);
+    g.git(&["config", "commit.gpgsign", "false"]);
+    g.git(&["config", "tag.gpgsign", "false"]);
+    g.git(&["config", "core.hooksPath", ".git/hooks"]);
     g
 }
 
@@ -277,6 +282,37 @@ fn diff(path: &Path, home: &Path) {
     g.write("gen.js", edited("g", SMALL_LINES, &[(5, "G5"), (6, "G6")]));
 }
 
+fn sidebar(path: &Path, home: &Path) {
+    let g = init(path, home);
+    g.write("README.md", "readme\n");
+    g.write("docs/guide/intro.md", "intro\n");
+    g.write("src/a/x.rs", "x\n");
+    g.write("src/a/y.rs", "y\n");
+    g.write("src/b.rs", "b\n");
+    let mut big = vec![b'a'; BIG_FILE_BYTES];
+    big.push(b'\n');
+    g.write("big.txt", big);
+    g.write("logo.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR");
+    g.git(&["add", "-A"]);
+    g.commit("2026-01-01T00:00:00Z", "Base");
+
+    g.git(&["checkout", "-q", "-b", "feature"]);
+    g.write("src/c.rs", numbered("c", 1..=120));
+    g.git(&["add", "-A"]);
+    g.commit("2026-01-02T00:00:00Z", "Add c");
+
+    g.write("src/b.rs", "b\nb2\n");
+    g.git(&["add", "-A"]);
+    g.commit("2026-01-03T00:00:00Z", "Edit b");
+
+    g.write("src/a/x.rs", "x\nx2\n");
+    g.git(&["add", "-A"]);
+    g.commit("2026-01-04T00:00:00Z", "Edit x");
+
+    g.write("README.md", "readme\nmore\n");
+    g.write("notes/todo.txt", "todo\n");
+}
+
 fn clean(path: &Path, home: &Path) {
     let g = init(path, home);
     g.write("a.txt", "a\n");
@@ -308,6 +344,42 @@ fn stress(path: &Path, home: &Path) {
     g.commit("2026-01-02T00:00:00Z", "Change");
 }
 
+fn block_file(lead: &str, edited: &[usize]) -> String {
+    let blocks: String = (1..=HUNK_BLOCKS)
+        .map(|n| {
+            let x = if edited.contains(&n) { "y" } else { "x" };
+            format!("{{\n  {x}\n}}\n\n")
+        })
+        .collect();
+    format!("{lead}a\nb\nc\nd\n{blocks}")
+}
+
+fn staging(path: &Path, home: &Path) {
+    let g = init(path, home);
+    g.write("back.txt", "back\n");
+    g.write("both.txt", numbered("l", 1..=20));
+    g.write("f.txt", block_file("", &[]));
+    g.write("g.txt", block_file("", &[3]));
+    g.write("gone.txt", "gone\n");
+    g.write("old.txt", numbered("o", 1..=10));
+    g.git(&["add", "-A"]);
+    g.commit("2026-01-01T00:00:00Z", "Base");
+
+    g.write("back.txt", "back\nstaged\n");
+    g.write("both.txt", edited("l", 20, &[(2, "L2")]));
+    g.write("g.txt", block_file(&numbered("n", 1..=4), &[3, 4]));
+    g.write("new.txt", "new\n");
+    g.git(&["mv", "old.txt", "name.txt"]);
+    g.git(&["add", "back.txt", "both.txt", "g.txt", "new.txt"]);
+
+    g.write("back.txt", "back\n");
+    g.write("both.txt", edited("l", 20, &[(2, "L2"), (18, "L18")]));
+    g.write("f.txt", block_file(&numbered("n", 1..=4), &[4]));
+    fs::remove_file(path.join("gone.txt")).expect("remove gone.txt");
+    g.write("note1.txt", "1\n");
+    g.write("note[1].txt", "1\n");
+}
+
 fn temp_repo(setup: fn(&Path, &Path)) -> FixtureRepo {
     let dir = TempDir::new().expect("temp dir");
     let path = dir.path().join("repo");
@@ -333,6 +405,15 @@ pub fn diff_repo() -> FixtureRepo {
     temp_repo(diff)
 }
 
+pub fn build_sidebar_repo(path: &Path) {
+    let home = PathBuf::from(format!("{}.home", path.display()));
+    sidebar(path, &home);
+}
+
+pub fn sidebar_repo() -> FixtureRepo {
+    temp_repo(sidebar)
+}
+
 pub fn build_clean_repo(path: &Path) {
     let home = PathBuf::from(format!("{}.home", path.display()));
     clean(path, &home);
@@ -351,9 +432,39 @@ pub fn empty_repo() -> FixtureRepo {
     temp_repo(empty)
 }
 
+pub fn build_staging_repo(path: &Path) {
+    let home = PathBuf::from(format!("{}.home", path.display()));
+    staging(path, &home);
+}
+
+pub fn staging_repo() -> FixtureRepo {
+    temp_repo(staging)
+}
+
+pub fn remote_pair() -> (FixtureRepo, PathBuf) {
+    let dir = TempDir::new().expect("temp dir");
+    let path = dir.path().join("repo");
+    let home = dir.path().join("home");
+    clean(&path, &home);
+    let origin = dir.path().join("origin.git");
+    let origin_arg = origin.display().to_string();
+    Git {
+        dir: dir.path(),
+        home: &home,
+    }
+    .git(&["init", "-q", "--bare", "-b", "main", &origin_arg]);
+    let g = Git {
+        dir: &path,
+        home: &home,
+    };
+    g.git(&["remote", "add", "origin", &origin_arg]);
+    g.git(&["push", "-q", "origin", "main"]);
+    (FixtureRepo { _dir: dir, path }, origin)
+}
+
 #[cfg(unix)]
-fn script(dir: &Path, body: &str) -> PathBuf {
-    let path = dir.join("git");
+pub(crate) fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let path = dir.join(name);
     let mut child = Command::new("sh")
         .arg("-c")
         .arg(r#"cat > "$1" && chmod 755 "$1""#)
@@ -375,7 +486,36 @@ fn script(dir: &Path, body: &str) -> PathBuf {
 
 #[cfg(unix)]
 pub fn fake_git(dir: &Path, version: &str) -> PathBuf {
-    script(dir, &format!("#!/bin/sh\necho \"git version {version}\"\n"))
+    script(
+        dir,
+        "git",
+        &format!("#!/bin/sh\necho \"git version {version}\"\n"),
+    )
+}
+
+#[cfg(unix)]
+pub fn fake_editor(dir: &Path, name: &str, out: &Path, code: i32) -> PathBuf {
+    let body = format!(
+        "#!/bin/sh\n{{ basename \"$0\"; printf '%s\\n' \"$@\"; }} > '{}'\nexit {code}\n",
+        out.display()
+    );
+    script(dir, name, &body)
+}
+
+#[cfg(unix)]
+fn system_git() -> PathBuf {
+    let path = env::var_os("PATH").expect("PATH is set");
+    env::split_paths(&path)
+        .map(|entry| entry.join("git"))
+        .find(|candidate| candidate.is_file())
+        .expect("git on PATH")
+}
+
+#[cfg(unix)]
+pub fn editor_bin(dir: &Path) -> PathBuf {
+    fs::create_dir_all(dir).expect("create editor bin dir");
+    std::os::unix::fs::symlink(system_git(), dir.join("git")).expect("link git");
+    dir.to_path_buf()
 }
 
 #[cfg(unix)]
@@ -392,5 +532,35 @@ for a in "$@"; do
 done
 exit 2
 "#;
-    script(dir, &body.replace("<PIDS>", &pids.display().to_string()))
+    script(
+        dir,
+        "git",
+        &body.replace("<PIDS>", &pids.display().to_string()),
+    )
+}
+
+#[cfg(unix)]
+pub fn own_git(dir: &Path) -> PathBuf {
+    fs::create_dir_all(dir.join("home")).expect("create git home");
+    let body = r#"#!/bin/sh
+dir='<DIR>'
+unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_AUTHOR_DATE GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_COMMITTER_DATE EMAIL
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 HOME="$dir/home" XDG_CONFIG_HOME="$dir/home"
+printf '%s\n' "$*" >> "$dir/log"
+sub= skip=
+for a in "$@"; do
+  if [ -n "$skip" ]; then skip=; continue; fi
+  case "$a" in -c) skip=1 ;; -*) ;; *) sub=$a; break ;; esac
+done
+if [ -x "$dir/before-$sub" ]; then "$dir/before-$sub" "$@" </dev/null || exit; fi
+'<GIT>' "$@"
+code=$?
+if [ -x "$dir/after-$sub" ]; then "$dir/after-$sub" "$@" </dev/null; fi
+exit $code
+"#;
+    let body = body
+        .replace("<DIR>", &dir.display().to_string())
+        .replace("<GIT>", &system_git().display().to_string());
+    script(dir, "git", &body);
+    dir.to_path_buf()
 }

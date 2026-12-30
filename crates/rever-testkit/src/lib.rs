@@ -1,13 +1,26 @@
 use std::fmt::Write;
 
+mod github;
+mod gitlab;
+mod mr;
 mod repo;
+#[cfg(unix)]
+mod ssh;
 
+#[cfg(unix)]
+pub use github::fake_gh;
+pub use github::good_github;
+pub use gitlab::{Answer, FakeGitLab, Request, good, tls_ca};
+pub use mr::{MrOrigin, Publish, build_mr_origin};
 pub use repo::{
-    FixtureRepo, build_clean_repo, build_diff_repo, build_repo_with_changes, build_stress_repo,
-    clean_repo, diff_repo, empty_repo, repo_with_changes,
+    FixtureRepo, build_clean_repo, build_diff_repo, build_repo_with_changes, build_sidebar_repo,
+    build_staging_repo, build_stress_repo, clean_repo, diff_repo, empty_repo, remote_pair,
+    repo_with_changes, sidebar_repo, staging_repo,
 };
 #[cfg(unix)]
-pub use repo::{fake_git, slow_git};
+pub use repo::{editor_bin, fake_editor, fake_git, own_git, slow_git};
+#[cfg(unix)]
+pub use ssh::{FakeSsh, SshRun, fake_ssh};
 
 pub const FILE_COUNT: usize = 2_000;
 pub const BIG_FILE_INDEX: usize = 0;

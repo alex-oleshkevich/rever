@@ -1,14 +1,17 @@
 use std::ops::Range;
+use std::time::Duration;
 
-use rever_core::{Kind, highlight};
+use rever_core::{Highlights, Kind};
 use rever_testkit::{FixtureFile, multiline_literal_file, stress_fixture};
 
 const CONTEXT: usize = 3;
+// Debug builds are slow: a large fixture file needs this much time.
+const LIMIT: Duration = Duration::from_secs(600);
 
 fn byte_kinds(text: &str) -> Vec<Option<Kind>> {
     let mut kinds = vec![None; text.len()];
-    for (range, kind) in highlight("rust", text) {
-        kinds[range].fill(Some(kind));
+    for (range, kind) in Highlights::new(LIMIT).highlight("rust", text).iter() {
+        kinds[range.start as usize..range.end as usize].fill(Some(*kind));
     }
     kinds
 }

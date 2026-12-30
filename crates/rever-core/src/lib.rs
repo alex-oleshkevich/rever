@@ -1,59 +1,77 @@
+mod checkout;
+mod editor;
+mod forge;
 mod git;
+mod github;
+mod github_submit;
+mod highlight;
 mod keymap;
+mod markdown;
+mod moves;
+mod mr;
+mod post;
 mod runtime;
 mod settings;
 mod spawn;
+mod ssh;
+mod staging;
 mod store;
+mod submit;
+mod threads;
+mod tokens;
 
 use std::{
-    cell::RefCell,
     ffi::OsString,
-    fs::{File, OpenOptions, TryLockError, create_dir_all},
-    ops::Range,
-    path::PathBuf,
-    sync::{Arc, Mutex, OnceLock},
+    fs::{File, OpenOptions, TryLockError},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 
-use crate::{git::Git, runtime::Paths};
+use crate::{git::Git, runtime::Paths, ssh::private_folder, tokens::Tokens};
 use etcetera::{BaseStrategy, HomeDirError, choose_base_strategy};
 use rever_model::{Msg, update};
 use tokio::{
     runtime::Builder,
     sync::{mpsc, oneshot, watch},
 };
-use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
 
+pub use highlight::{Highlights, Kind, Spans};
 pub use rever_model::{
-    Binding, Branch, Commit, Control, DiffView, FileDiff, FileKind, FileStatus, GitCheck, JobId,
-    Layout, Load, Notice, NoticeId, NoticeSource, Page, PanelLayout, Project, ProjectId,
-    ProjectLoad, ProjectSettings, REGISTRY, Repo, Review, ReviewId, Scope, Setting, SettingKey,
-    SettingSpec, Settings, Source, State, Target, Theme, UiMsg, WindowLayout, active_settings,
-    settings_pages, settings_rows, starts_collapsed, target_choices,
+    Account, AccountCheck, AccountError, AccountInput, Anchor, Appearance, Binding, Branch,
+    BrowserDraft, Change, Checked, Commit, Control, DiffRefs, DiffView, Draft, DraftId, DraftInput,
+    Entry, FileDiff, FileKind, FileLoad, FileStatus, FileText, Files, Forge, ForgeWrite, GitAction,
+    GitCheck, GitWrite, HunkAction, JobId, Layout, LineRef, LineSide, Listing, Load, Mr, MrGroups,
+    MrInfo, MrList, MrState, Note, Notice, NoticeId, NoticeSource, OpenFile, Opening, Outcome,
+    Page, PanelLayout, Part, Past, Post, PostCall, PostReply, PostState, Project, ProjectId,
+    ProjectLoad, ProjectSettings, Push, PushTo, Pushes, REGISTRY, Rebase, Refresh, Remote,
+    RemoteCheck, Repo, Review, ReviewDraft, ReviewId, SavedMessage, Scope, Secret, SeenFile,
+    Setting, SettingKey, SettingSpec, Settings, Since, Source, Spot, Staging, State, Stored,
+    Submission, SubmitInput, Target, Theme, Thread, ThreadList, ThreadSource, Threads, TokenFrom,
+    UiMsg, Verdict, WindowLayout, Work, WriteError, about_account, about_host, active_settings,
+    batch_ssh, blocked, commit_span, compare, display_lines, first_new_push, has_hidden_new,
+    is_remote, is_shown, is_viewed, link_url, new_target, outgoing, plain_output, read_remote,
+    read_status, reads_as_mr, settings_pages, settings_rows, settings_search, starts_collapsed,
+    target_choices,
 };
+pub use ssh::SshConfig;
+pub use tokens::OpenKeyring;
 
-const HIGHLIGHT_NAMES: [&str; 10] = [
-    "keyword", "function", "type", "string", "comment", "number", "constant", "property",
-    "operator", "variable",
-];
 const WORKER_THREADS: usize = 2;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Keyword,
-    String,
-    Comment,
-    Type,
-    Function,
-    Number,
-    Other,
-}
+const LOCK_WAIT: Duration = Duration::from_secs(1);
+const LOCK_RETRY: Duration = Duration::from_millis(20);
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
 
 pub struct CoreConfig {
     pub config_dir: PathBuf,
     pub state_dir: PathBuf,
     pub search_path: Option<OsString>,
     pub home_dir: Option<PathBuf>,
+    pub visual: Option<OsString>,
+    pub editor: Option<OsString>,
+    pub keyring: Option<OpenKeyring>,
+    pub ssh: SshConfig,
 }
 
 impl CoreConfig {
@@ -63,12 +81,21 @@ impl CoreConfig {
             .state_dir()
             .unwrap_or_else(|| strategy.data_dir())
             .join("rever");
-        create_dir_all(&state_dir)?;
+        private_folder(&state_dir)?;
         Ok(CoreConfig {
             config_dir: strategy.config_dir().join("rever"),
             state_dir,
             search_path: std::env::var_os("PATH"),
             home_dir: Some(strategy.home_dir().to_path_buf()),
+            visual: std::env::var_os("VISUAL"),
+            editor: std::env::var_os("EDITOR"),
+            keyring: tokens::platform_keyring(),
+            ssh: SshConfig {
+                runtime_dir: std::env::var_os("XDG_RUNTIME_DIR")
+                    .map(PathBuf::from)
+                    .filter(|dir| dir.is_absolute()),
+                ..SshConfig::default()
+            },
         })
     }
 }
@@ -94,32 +121,54 @@ pub struct Core {
     state: watch::Receiver<Arc<State>>,
     stop: Mutex<Option<oneshot::Sender<()>>>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    home_dir: Option<PathBuf>,
 }
 
 impl Core {
     pub fn start(config: CoreConfig) -> Result<Core, StartError> {
-        create_dir_all(&config.state_dir)?;
+        // checkouts of private repositories, drafts and the log
+        private_folder(&config.state_dir)?;
         let lock_path = config.state_dir.join("rever.lock");
         let lock = OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(false)
             .open(&lock_path)?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Err(StartError::AlreadyRunning(lock_path)),
-            Err(TryLockError::Error(error)) => return Err(StartError::Io(error)),
+        let deadline = Instant::now() + LOCK_WAIT;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    thread::sleep(LOCK_RETRY);
+                }
+                Err(TryLockError::WouldBlock) => return Err(StartError::AlreadyRunning(lock_path)),
+                Err(TryLockError::Error(error)) => return Err(StartError::Io(error)),
+            }
         }
 
         let settings_path = config.config_dir.join("settings.toml");
         let layout_path = config.state_dir.join("layout.json");
         let project_settings_path = config.state_dir.join("project-settings.json");
         let keymap_path = config.config_dir.join("keymap.toml");
+        let projects_path = config.state_dir.join("projects.json");
         let mut state = State::default();
         let _ = update(&mut state, Msg::Settings(settings::load(&settings_path)));
         let _ = update(&mut state, Msg::Keymap(keymap::load(&keymap_path)));
         state.layout = store::load_layout(&layout_path);
         state.project_settings = Arc::new(store::load_project_settings(&project_settings_path));
+        let remembered = store::load_projects(&projects_path)
+            .into_iter()
+            .map(|source| {
+                let name = match &source {
+                    Source::Local { path } => {
+                        git::short_name(path, config.home_dir.as_deref()).into()
+                    }
+                    Source::Ssh { host, path } => format!("{host}:{path}").into(),
+                };
+                (source, name)
+            })
+            .collect();
+        let _ = update(&mut state, Msg::Projects(remembered));
 
         let runtime = Builder::new_multi_thread()
             .worker_threads(WORKER_THREADS)
@@ -127,7 +176,12 @@ impl Core {
             .enable_time()
             .build()?;
         let search_path = config.search_path.clone();
-        let git = Git::new(config.search_path, config.home_dir);
+        let git = Git::new(
+            config.search_path,
+            config.home_dir.clone(),
+            &config.state_dir,
+            config.ssh,
+        );
         state.git = thread::scope(|scope| scope.spawn(|| runtime.block_on(git.check())).join())
             .unwrap_or(GitCheck::Missing);
 
@@ -139,19 +193,33 @@ impl Core {
             layout_path,
             keymap_path,
             project_settings_path,
+            projects_path,
+            reviews_dir: config.state_dir.join("reviews"),
+            tokens: Tokens::new(
+                config.state_dir.join("tokens.json"),
+                config.keyring,
+                search_path.clone(),
+            ),
+            state_dir: config.state_dir,
+            home_dir: config.home_dir.clone(),
             search_path,
+            visual: config.visual,
+            editor: config.editor,
         };
         let thread = thread::Builder::new()
             .name("rever-core".into())
             .spawn(move || {
                 let _lock: File = lock;
                 runtime.block_on(runtime::run(state, state_tx, ui_rx, stop_rx, paths, git));
+                // dropping the runtime would wait forever for a keyring prompt nobody answers
+                runtime.shutdown_timeout(SHUTDOWN_WAIT);
             })?;
         Ok(Core {
             ui: ui_tx,
             state: state_rx,
             stop: Mutex::new(Some(stop_tx)),
             thread: Mutex::new(Some(thread)),
+            home_dir: config.home_dir,
         })
     }
 
@@ -161,6 +229,10 @@ impl Core {
 
     pub fn state(&self) -> watch::Receiver<Arc<State>> {
         self.state.clone()
+    }
+
+    pub fn home_dir(&self) -> Option<&Path> {
+        self.home_dir.as_deref()
     }
 
     pub fn shutdown(&self) {
@@ -175,65 +247,4 @@ impl Core {
             thread.join().ok();
         }
     }
-}
-
-fn rust_config() -> Option<&'static HighlightConfiguration> {
-    static CONFIG: OnceLock<Option<HighlightConfiguration>> = OnceLock::new();
-    CONFIG
-        .get_or_init(|| {
-            let mut config = HighlightConfiguration::new(
-                tree_sitter_rust::LANGUAGE.into(),
-                "rust",
-                tree_sitter_rust::HIGHLIGHTS_QUERY,
-                "",
-                "",
-            )
-            .ok()?;
-            config.configure(&HIGHLIGHT_NAMES);
-            Some(config)
-        })
-        .as_ref()
-}
-
-fn kind(class: usize) -> Kind {
-    match HIGHLIGHT_NAMES[class] {
-        "keyword" => Kind::Keyword,
-        "function" => Kind::Function,
-        "type" => Kind::Type,
-        "string" => Kind::String,
-        "comment" => Kind::Comment,
-        "number" => Kind::Number,
-        _ => Kind::Other,
-    }
-}
-
-pub fn highlight(language: &str, text: &str) -> Vec<(Range<usize>, Kind)> {
-    thread_local! {
-        static HIGHLIGHTER: std::cell::RefCell<Highlighter> = RefCell::new(Highlighter::new());
-    }
-    let Some(config) = rust_config().filter(|_| language.eq_ignore_ascii_case("rust")) else {
-        return Vec::new();
-    };
-    HIGHLIGHTER.with_borrow_mut(|highlighter| {
-        let Ok(events) = highlighter.highlight(config, text.as_bytes(), None, None, |_| None)
-        else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        let mut stack = Vec::new();
-        for event in events.flatten() {
-            match event {
-                HighlightEvent::HighlightStart(h) => stack.push(h.0),
-                HighlightEvent::HighlightEnd => {
-                    stack.pop();
-                }
-                HighlightEvent::Source { start, end } => {
-                    if let Some(&class) = stack.last() {
-                        out.push((start..end, kind(class)));
-                    }
-                }
-            }
-        }
-        out
-    })
 }

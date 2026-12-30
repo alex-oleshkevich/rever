@@ -11,13 +11,13 @@ lint:
     cargo clippy --workspace --all-targets -- -D warnings
 
 test:
-    cargo test --workspace
+    env -u GIT_SSH -u GIT_SSH_COMMAND cargo test --workspace
 
 test-one crate test:
-    cargo test -p {{crate}} {{test}}
+    env -u GIT_SSH -u GIT_SSH_COMMAND cargo test -p {{crate}} {{test}}
 
 test-file crate file:
-    cargo test -p {{crate}} --test {{file}}
+    env -u GIT_SSH -u GIT_SSH_COMMAND cargo test -p {{crate}} --test {{file}}
 
 clean-one crate:
     cargo clean -p {{crate}}
@@ -36,6 +36,12 @@ spike:
 
 fixture dir kind="":
     cargo run -p rever-testkit --example fixture -- {{dir}} {{kind}}
+
+fake-gitlab port tls="" dir="":
+    cargo run -p rever-testkit --example fake_gitlab -- {{port}} "{{tls}}" {{dir}}
+
+fake-github port tls="" dir="":
+    cargo run -p rever-testkit --example fake_github -- {{port}} "{{tls}}" {{dir}}
 
 bench:
     scripts/bench.sh

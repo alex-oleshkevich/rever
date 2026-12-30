@@ -3,7 +3,9 @@ mod keys;
 mod menu;
 mod palette;
 mod picker;
+mod rem_scope;
 mod theme;
+mod tree;
 mod workbench;
 
 use gpui_kit::component::TitleBar;
@@ -13,15 +15,24 @@ use gpui_kit::{
 };
 
 pub use chrome::{
-    EMPTY_MAX_WIDTH, empty_state, error_detail, icon_button, notice_button, panel_head,
-    panel_title, picker, status_bar, status_note, tab_button, text_button, title_bar,
-    title_separator, window_controls,
+    EMPTY_MAX_WIDTH, empty_state, failed_state, icon_button, inset_ring, muted_picker,
+    notice_button, outline_button, page_tab, panel_head, panel_title, picker, primary_button,
+    segment_button, segment_group, setting_frame, setting_row, start_row, status_bar, status_note,
+    tab_button, text_button, title_bar, window_controls,
 };
-pub use keys::key_text;
-pub use menu::{menu, menu_entry};
-pub use palette::{disabled_option_row, option_row, palette, palette_layer, shortcut_row};
-pub use picker::{PickerItem, PickerPicked, PickerState, picker_popover};
-pub use theme::{Palette, apply_theme};
+pub use keys::{hint, key_text, keycaps};
+pub use menu::{MENU_ROW_HEIGHT, menu, menu_entry, menu_entry_with_disabled};
+pub use palette::{
+    command_row, disabled_option_row, file_row, option_row, palette, palette_footer, palette_layer,
+    shortcut_row,
+};
+pub use picker::{
+    PickerItem, PickerOpened, PickerPicked, PickerRows, PickerSection, PickerState, picker_popover,
+    popover_frame,
+};
+pub use rem_scope::{KIT_REM_SCALE, kit_rem, rem_scope};
+pub use theme::{Palette, apply_theme, first_installed, set_fonts};
+pub use tree::path_tree;
 pub use workbench::{Panel, Panels, PanelsChanged, Side, WorkbenchState, workbench};
 
 #[derive(Clone, Copy, Debug)]
@@ -39,6 +50,7 @@ impl Global for Metrics {}
 
 pub fn init(metrics: Metrics, cx: &mut App) {
     cx.set_global(metrics);
+    theme::find_system_fonts(cx);
 }
 
 pub fn window_options(app_id: &str, title: &str, cx: &App) -> WindowOptions {

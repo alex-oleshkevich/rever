@@ -2,9 +2,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rever_model::{
-    Branch, Effect, FileDiff, FileKind, FileStatus, GitJob, GitOutput, JobId, Load, Msg, ProjectId,
-    Repo, ReviewId, Setting, Settings, Source, State, Target, UiMsg, active_settings,
-    starts_collapsed, update,
+    Branch, Effect, FileDiff, FileKind, FileStatus, GitJob, GitOutput, JobId, Load, Msg, Part,
+    ProjectId, Repo, ReviewId, SavedReview, Setting, Settings, Source, State, Target, UiMsg,
+    active_settings, starts_collapsed, update,
 };
 
 fn sample_repo(dirty: bool, head: Option<&str>, base: Option<&str>) -> Repo {
@@ -14,6 +14,7 @@ fn sample_repo(dirty: bool, head: Option<&str>, base: Option<&str>) -> Repo {
         head: head.map(Into::into),
         dirty,
         base: base.map(Into::into),
+        remotes: Default::default(),
         branches: [
             Branch {
                 refname: "refs/heads/main".into(),
@@ -41,6 +42,7 @@ fn file(path: &str, added: u32, removed: u32) -> FileDiff {
         patch: "".into(),
         generated: false,
         full_context: true,
+        blob: "".into(),
     }
 }
 
@@ -64,6 +66,7 @@ fn load(
         hide_whitespace,
         collapse_generated,
         expanded: expanded.iter().map(|path| Arc::from(*path)).collect(),
+        part: Part::All,
     }
 }
 
@@ -96,6 +99,7 @@ fn ready() -> State {
             Ok(GitOutput::Review {
                 files: files(),
                 commits: Some(Arc::from([])),
+                staging: None,
             }),
         ),
     );
@@ -173,6 +177,7 @@ fn hide_whitespace_reloads_the_review() {
             Ok(GitOutput::Review {
                 files: other_files(),
                 commits: Some(Arc::from([])),
+                staging: None,
             }),
         ),
     );
@@ -210,6 +215,7 @@ fn hide_whitespace_cancels_a_running_load() {
             Ok(GitOutput::Review {
                 files: files(),
                 commits: Some(Arc::from([])),
+                staging: None,
             }),
         ),
     );
@@ -468,6 +474,7 @@ fn expand_of_an_unknown_review_does_nothing() {
 // THEN the only effect is git job 6 loading that branch with no file expanded
 // AND review 5 is the only review
 // AND review 5 expands no file
+// AND the last effect loads the state file of the branch history
 #[test]
 fn a_new_target_starts_unexpanded() {
     let base = "refs/remotes/origin/main";
@@ -483,6 +490,7 @@ fn a_new_target_starts_unexpanded() {
             Ok(GitOutput::Review {
                 files: other_files(),
                 commits: Some(Arc::from([])),
+                staging: None,
             }),
         ),
     );
@@ -500,18 +508,28 @@ fn a_new_target_starts_unexpanded() {
 
     assert_eq!(
         effects,
-        vec![Effect::Git(
-            JobId(6),
-            load(
+        vec![
+            Effect::Git(
+                JobId(6),
+                load(
+                    Target::Branch {
+                        base: base.into(),
+                        head: "refs/heads/main".into(),
+                    },
+                    false,
+                    true,
+                    &[],
+                )
+            ),
+            Effect::LoadReviewState(
+                ReviewId(5),
+                Path::new("/r").into(),
                 Target::Branch {
                     base: base.into(),
                     head: "refs/heads/main".into(),
                 },
-                false,
-                true,
-                &[],
-            )
-        )]
+            ),
+        ]
     );
     assert_eq!(
         state.reviews.keys().copied().collect::<Vec<_>>(),
@@ -568,6 +586,10 @@ fn active_settings_follow_the_ready_project() {
 #[test]
 fn retry_keeps_hidden_whitespace() {
     let mut state = ready();
+    update(
+        &mut state,
+        Msg::ReviewState(ReviewId(2), SavedReview::default()),
+    );
     update(&mut state, Msg::Ui(UiMsg::HideWhitespace(true)));
     update(&mut state, Msg::Git(JobId(4), Err("git: fatal: x".into())));
     assert_eq!(
@@ -587,4 +609,43 @@ fn retry_keeps_hidden_whitespace() {
             load(Target::WorkingTree, true, true, &[])
         )]
     );
+}
+
+// Opening a line resolves the file under the review's repository.
+// GIVEN ready() with review 2 on the repository /r
+// WHEN the user opens src/a.rs at line 12 in an editor
+// THEN the effects are Effect::OpenInEditor for /r/src/a.rs at line 12
+#[test]
+fn open_in_editor_resolves_the_repository_path() {
+    let mut state = ready();
+
+    let effects = update(
+        &mut state,
+        Msg::Ui(UiMsg::OpenInEditor(ReviewId(2), "src/a.rs".into(), 12)),
+    );
+
+    assert_eq!(
+        effects,
+        vec![Effect::OpenInEditor(
+            Path::new("/r").into(),
+            "src/a.rs".into(),
+            12
+        )]
+    );
+}
+
+// An editor request for an unknown review does nothing.
+// GIVEN ready() with review 2 as the only review
+// WHEN the user opens src/a.rs at line 12 for review 9
+// THEN no effect is returned
+#[test]
+fn open_in_editor_ignores_an_unknown_review() {
+    let mut state = ready();
+
+    let effects = update(
+        &mut state,
+        Msg::Ui(UiMsg::OpenInEditor(ReviewId(9), "src/a.rs".into(), 12)),
+    );
+
+    assert!(effects.is_empty());
 }

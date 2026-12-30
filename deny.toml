@@ -1,5 +1,6 @@
 [graph]
 all-features = false
+targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
 
 [licenses]
 allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0", "CC0-1.0", "Unlicense", "0BSD", "BSL-1.0"]
@@ -20,7 +21,6 @@ allow-wildcard-paths = true
 ignore = [
     { id = "RUSTSEC-2024-0384", reason = "instant, via gpui-base; until gpui-kit moves" },
     { id = "RUSTSEC-2024-0436", reason = "paste, via gpui-component; until gpui-kit moves" },
-    { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile, via gpui-pre-reqwest; until gpui-kit moves" },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser, via cosmic-text in gpui-pre-wgpu; until gpui-kit moves" },
     { id = "RUSTSEC-2026-0370", reason = "zvariant, via accesskit_unix in gpui; until gpui-kit moves" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names, via accesskit_unix in gpui; until gpui-kit moves" },

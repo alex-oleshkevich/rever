@@ -26,9 +26,10 @@ approval, checked in both themes. `PLAN.md`, `FEATURES.md` and the mockup never 
 and checking the mockup: [references/mockup.md](references/mockup.md).
 
 **Components before our own (user, 2026-12-08).** When gpui-kit, gpui-component or gpui-base
-has a component for a surface (palette, settings, menus, dialogs, lists), use it, even where it
-looks different from the mockup; that difference is accepted, not a defect. Build our own only
-where no component exists. The mockup still sets layout, tokens, labels and states.
+has a component for a surface (palette, menus, dialogs, lists), use it, even where it looks
+different from the mockup; that difference is accepted, not a defect. Build our own only where no
+component exists. The mockup still sets layout, tokens, labels and states. Exception (E28): the
+settings window is ours, from kit controls, to look like rest-client's.
 
 ## Quiet by placement
 
@@ -38,7 +39,7 @@ Removing a label never removes a feature; the feature moves to its desktop place
 |---|---|
 | Actions on a line, file, commit or push | right-click menu (the lists are in `PLAN.md` §3) |
 | Every other command | the command palette; icon buttons name themselves in a tooltip |
-| Something that happened, a lasting filter (whitespace hidden, viewed hidden) | status-bar text, clickable to undo, gone when the state ends |
+| Something that happened, a lasting filter (whitespace, viewed files or commits hidden) | status-bar text, clickable to undo, gone when the state ends |
 | A choice tied to a button (Submit, pickers) | a popover anchored to it, no backdrop |
 | Configuration | the separate, non-modal settings window |
 
@@ -56,8 +57,9 @@ python3 -I .claude/skills/rever-ui/scripts/contrast.py mockups/index.html
 ```
 
 - Dim with a token, never with `opacity`: expanded context rows at `opacity: .7` fell to 3.1:1.
-- Tints stack. A comment token on an added word under the selection was 3.7:1 while each layer
-  alone passed; the script composites selection over word diff and cursor over line tints.
+- Tints stack: the line tint, the cursor over it, the word tint on top. A selection replaces the
+  word tint and lies over the line. The script composites what the kit paints: the sign color at
+  12 % for a line and 30 % for a word, so a stronger sign makes a stronger tint under the code.
 - Field borders use `--line-strong`; `--line` (about 1.4:1) is for hairline separators only.
   Placeholders use `--faint`.
 - The gpui `Theme` takes the mockup's oklch values converted to `Hsla`; a color change starts in the
@@ -65,9 +67,16 @@ python3 -I .claude/skills/rever-ui/scripts/contrast.py mockups/index.html
 
 ## Measures
 
-Sizes come from the mockup's CSS, on the 4 px scale. Decided with the user: UI text 14 px, code
-13 px on 22 px rows; the "more air" pass raised chrome rows one step (tree 26, menus, palette and
-history 30); settings rows stay 44 px although a reviewer asked for 32.
+Sizes come from the mockup's CSS. The user took rest-client's Zed density (2026-12-22), which
+replaced the earlier "more air" pass: title bar 34 px, panel heads 32, status bar 30, buttons 28,
+tree rows 26, menu rows 24, palette rows 33 with a footer naming the Enter action. UI text is
+14 px, code 13 px on 22 px rows, commit rows 30. A color or size change goes to both rever and
+rest-client. Where a gpui-kit component fixes a size, the kit's size wins (the palette input).
+
+No text under 12 px at the default UI font; names and labels at 14. The kit sizes its text in rems
+and our rem is the UI font, so its `text_xs` is 10.5 px and `text_sm` 12.25: draw such a part in
+`rem_scope(kit_rem(cx), ..)`. A tooltip names its key with `hint(label, action, cx)`, and text that
+can be cut has a tooltip with the whole text (`text_tooltip`).
 
 ## Behavior decided so far
 

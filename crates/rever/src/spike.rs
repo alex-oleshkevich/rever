@@ -7,10 +7,9 @@ use std::{
 };
 
 use gpui_kit::{
-    App, Context, Entity, FocusHandle, Focusable, HighlightStyle, IntoElement, KeyBinding,
-    ParentElement, Render, SharedString, Styled, Subscription, Window, actions,
+    App, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, ParentElement, Render,
+    SharedString, Styled, Subscription, Window, actions,
     component::{
-        ActiveTheme,
         diff::{
             Diff, DiffAnnotation, DiffFile, DiffInlineUnit, DiffLinePosition, DiffMode,
             DiffParseOptions, DiffSide, DiffState,
@@ -20,7 +19,9 @@ use gpui_kit::{
     div,
     prelude::*,
 };
-use rever_core::{Kind, highlight};
+use rever_ui::Palette;
+
+use crate::syntax::highlighter;
 
 pub const COMPOSER_FILE_INDEX: usize = 3;
 pub const COMPOSER_LINE: usize = 4;
@@ -56,24 +57,13 @@ impl SpikeView {
         cx: &mut Context<Self>,
     ) -> Self {
         let highlight_calls = Arc::new(AtomicUsize::new(0));
-        let styles = highlights.then(|| {
-            let theme = &cx.theme().highlight_theme;
-            let style = |name| theme.style(name);
-            [
-                style("keyword"),
-                style("string"),
-                style("comment"),
-                style("type"),
-                style("function"),
-                style("number"),
-            ]
-        });
+        let highlight = highlights.then(|| highlighter(Arc::default(), Palette::dark()));
         let calls = highlight_calls.clone();
         let diff = cx.new(|cx| {
             let state = DiffState::new([], cx)
                 .with_context_lines(Some(CONTEXT_LINES))
                 .with_inline_unit(word_diff.then_some(DiffInlineUnit::Word));
-            let Some(styles) = styles else {
+            let Some(highlight) = highlight else {
                 return state;
             };
             state.with_syntax_highlighter(move |language, text| {
@@ -82,9 +72,6 @@ impl SpikeView {
                     timing(&format!("highlight calls {n}"), launched);
                 }
                 highlight(language, text)
-                    .into_iter()
-                    .filter_map(|(range, kind)| Some((range, style_of(&styles, kind)?)))
-                    .collect()
             })
         });
         let composer = cx.new(|cx| {
@@ -181,18 +168,6 @@ impl Render for SpikeView {
                     })
                     .size_full(),
             )
-    }
-}
-
-fn style_of(styles: &[Option<HighlightStyle>; 6], kind: Kind) -> Option<HighlightStyle> {
-    match kind {
-        Kind::Keyword => styles[0],
-        Kind::String => styles[1],
-        Kind::Comment => styles[2],
-        Kind::Type => styles[3],
-        Kind::Function => styles[4],
-        Kind::Number => styles[5],
-        Kind::Other => None,
     }
 }
 

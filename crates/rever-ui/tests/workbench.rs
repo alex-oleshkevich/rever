@@ -26,6 +26,13 @@ const TOLERANCE: f32 = 1.;
 const UI_FONT_SIZE: f32 = 14.;
 const CODE_FONT_SIZE: f32 = 13.;
 const FRAMES: usize = 3;
+const BOTTOM_OPEN_SIZE: f32 = 700.;
+const SHORT_BOTTOM_LIMIT: f32 = 552.;
+const TALL_HEIGHT: f32 = 1000.;
+const TALL_BOTTOM_LIMIT: f32 = 702.;
+const SHRINK_DRAG: f32 = 100.;
+const BOTTOM_AFTER_SHRINK: f32 = 600.;
+const DRAWN_TOLERANCE: f32 = 5.;
 
 thread_local! {
     static RIGHT_EDGES: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
@@ -525,6 +532,178 @@ fn drag_stops_at_bottom_max(cx: &mut TestAppContext) {
 
     let dragged = events.take().last().expect("a PanelsChanged").0;
     assert_near(dragged.bottom.size, CAPPED_BOTTOM_MAX);
+}
+
+fn open_with_open_bottom(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<WorkbenchState>,
+    WindowHandle<Host>,
+    Rc<RefCell<Vec<PanelsChanged>>>,
+) {
+    init_dark_theme(cx);
+    let initial = Panels {
+        bottom: Panel {
+            open: true,
+            size: px(BOTTOM_OPEN_SIZE),
+        },
+        ..panels(false, false)
+    };
+    let state = cx.new(|cx| WorkbenchState::new(initial, cx));
+    let events = record(&state, cx);
+    let window = cx.open_window(size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)), {
+        let state = state.clone();
+        move |_, _| Host {
+            state,
+            bottom_max: px(SHORT_BOTTOM_LIMIT),
+        }
+    });
+
+    (state, window, events)
+}
+
+fn set_bottom_max(window: WindowHandle<Host>, cx: &mut TestAppContext, bottom_max: f32) {
+    window
+        .update(cx, |host, _, cx| {
+            host.bottom_max = px(bottom_max);
+            cx.notify();
+        })
+        .unwrap();
+}
+
+fn grow_to_tall_window(window: WindowHandle<Host>, cx: &mut TestAppContext) {
+    cx.simulate_window_resize(window.into(), size(px(WINDOW_WIDTH), px(TALL_HEIGHT)));
+    set_bottom_max(window, cx, TALL_BOTTOM_LIMIT);
+    render_frames(window, cx);
+}
+
+fn bottom_height(window: WindowHandle<Host>, window_height: f32, cx: &mut TestAppContext) -> f32 {
+    cx.update_window(window.into(), |_, window, _| {
+        let handle = window
+            .within("workbench-rows")
+            .find(("resizable-handle", 0usize))
+            .bounds();
+        window_height - f32::from(handle.top())
+    })
+    .unwrap()
+}
+
+fn assert_bottom_size(state: &Entity<WorkbenchState>, expected: f32, cx: &mut TestAppContext) {
+    state.read_with(cx, |state, _| {
+        assert_near(state.panels().bottom.size, expected)
+    });
+}
+
+// AC 127
+// GIVEN the dark theme is applied
+// AND a 1280x800 window showing the workbench with the bottom panel open at 700 px, its limit 552 px
+// WHEN three frames are rendered
+// AND the window is resized to 1280x1000 with the limit set to 702 px
+// AND three frames are rendered
+// THEN at 800 px the bottom panel is drawn at 552 px, within 5 px
+// AND at 1000 px it is drawn 700 px high, within 5 px
+// AND panels().bottom.size is 700 px at both
+// AND no PanelsChanged is emitted
+#[gpui_kit::test]
+fn bottom_panel_keeps_its_size_when_the_window_grows(cx: &mut TestAppContext) {
+    let (state, window, events) = open_with_open_bottom(cx);
+    render_frames(window, cx);
+
+    let short = bottom_height(window, WINDOW_HEIGHT, cx);
+    assert!(
+        (short - SHORT_BOTTOM_LIMIT).abs() <= DRAWN_TOLERANCE,
+        "{short} px"
+    );
+    assert_bottom_size(&state, BOTTOM_OPEN_SIZE, cx);
+
+    grow_to_tall_window(window, cx);
+
+    let tall = bottom_height(window, TALL_HEIGHT, cx);
+    assert!(
+        (tall - BOTTOM_OPEN_SIZE).abs() <= DRAWN_TOLERANCE,
+        "{tall} px"
+    );
+    assert_bottom_size(&state, BOTTOM_OPEN_SIZE, cx);
+    assert!(events.borrow().is_empty());
+}
+
+// AC 128
+// GIVEN the dark theme is applied
+// AND a 1280x1000 window showing the workbench with the bottom panel open at 700 px, its limit 702 px
+// WHEN the row handle between the center and the bottom panel is dragged 100 px down
+// THEN the last PanelsChanged has bottom.size 600 px, within 1 px
+// AND panels().bottom.size is 600 px, within 1 px
+#[gpui_kit::test]
+fn dragging_the_bottom_edge_down_shrinks_the_panel(cx: &mut TestAppContext) {
+    let (state, window, events) = open_with_open_bottom(cx);
+    render_frames(window, cx);
+    grow_to_tall_window(window, cx);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let handle = window
+            .within("workbench-rows")
+            .find(("resizable-handle", 0usize))
+            .bounds()
+            .center();
+        window.drag(handle, handle + point(px(0.), px(SHRINK_DRAG)), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let dragged = events.take().last().expect("a PanelsChanged").0;
+    assert_near(dragged.bottom.size, BOTTOM_AFTER_SHRINK);
+    assert_bottom_size(&state, BOTTOM_AFTER_SHRINK, cx);
+}
+
+// AC 142
+// GIVEN the dark theme is applied
+// AND AC 127 at 800 px: the bottom panel open at 700 px, drawn at its 552 px limit, with the right panel open
+// WHEN zen is on, the window grows to 1280x1000 with the limit 702 px, zen goes off
+// AND the right panel's edge is dragged 60 px
+// THEN panels().bottom.size == px(700.), also in the last PanelsChanged
+// AND the bottom panel is drawn 700 px high, within 5 px
+#[gpui_kit::test]
+fn bottom_panel_keeps_its_size_when_the_window_grows_in_zen(cx: &mut TestAppContext) {
+    let (state, window, events) = open_with_open_bottom(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        state.update(cx, |state, cx| state.toggle(Side::Right, window, cx))
+    })
+    .unwrap();
+    render_frames(window, cx);
+    let toggle_zen = |cx: &mut TestAppContext| {
+        state.update(cx, |state, cx| state.toggle_zen(cx));
+        render_frames(window, cx);
+    };
+
+    toggle_zen(cx);
+    grow_to_tall_window(window, cx);
+    toggle_zen(cx);
+    events.borrow_mut().clear();
+    cx.update_window(window.into(), |_, window, cx| {
+        let handle = window
+            .within("workbench-columns")
+            .find(("resizable-handle", 1usize))
+            .bounds()
+            .center();
+        window.drag(handle, handle - point(px(DRAG), px(0.)), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    render_frames(window, cx);
+
+    let dragged = events.take().last().expect("a PanelsChanged").0;
+    assert_eq!(dragged.bottom.size, px(BOTTOM_OPEN_SIZE));
+    state.read_with(cx, |state, _| {
+        assert_eq!(state.panels().bottom.size, px(BOTTOM_OPEN_SIZE))
+    });
+    let tall = bottom_height(window, TALL_HEIGHT, cx);
+    assert!(
+        (tall - BOTTOM_OPEN_SIZE).abs() <= DRAWN_TOLERANCE,
+        "{tall} px"
+    );
 }
 
 // GIVEN the dark theme is applied

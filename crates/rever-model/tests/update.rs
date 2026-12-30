@@ -1,20 +1,21 @@
 use std::sync::Arc;
 
 use rever_model::{
-    Binding, Effect, Layout, Msg, Notice, NoticeId, NoticeSource, PanelLayout, Setting, Settings,
-    State, Theme, UiMsg, WindowLayout, update,
+    Appearance, Binding, Effect, Layout, Msg, Notice, NoticeId, NoticeSource, PanelLayout, Setting,
+    Settings, State, Theme, UiMsg, WindowLayout, update,
 };
 
 // GIVEN Settings::default()
 // THEN the theme is dark
 // AND the UI font size is 14
 // AND the code font size is 13
+// Superseded 2026-12-23 (E27, Changed): the theme is system
 #[test]
-fn default_settings_are_dark_14_13() {
+fn default_settings_are_system_14_13() {
     assert_eq!(
         Settings::default(),
         Settings {
-            theme: Theme::Dark,
+            theme: Theme::System,
             ui_font_size: 14,
             code_font_size: 13,
             single_key_shortcuts: true,
@@ -28,6 +29,7 @@ fn default_settings_are_dark_14_13() {
 // THEN the UI font size is 16
 // AND the theme is still dark
 // AND one write effect for that setting is returned
+// Superseded 2026-12-23 (E27, Changed): the theme is still system
 #[test]
 fn set_setting_changes_and_writes() {
     let mut state = State::default();
@@ -38,7 +40,7 @@ fn set_setting_changes_and_writes() {
     );
 
     assert_eq!(state.settings.ui_font_size, 16);
-    assert_eq!(state.settings.theme, Theme::Dark);
+    assert_eq!(state.settings.theme, Theme::System);
     assert_eq!(effects, vec![Effect::WriteSetting(Setting::UiFontSize(16))]);
 }
 
@@ -46,6 +48,7 @@ fn set_setting_changes_and_writes() {
 // WHEN the user sets the theme to dark
 // THEN no effect is returned
 // AND the settings Arc is the same pointer
+// Superseded 2026-12-23 (E27, Changed): WHEN the user sets the theme to system
 #[test]
 fn set_same_value_does_nothing() {
     let mut state = State::default();
@@ -53,7 +56,7 @@ fn set_same_value_does_nothing() {
 
     let effects = update(
         &mut state,
-        Msg::Ui(UiMsg::SetSetting(Setting::Theme(Theme::Dark))),
+        Msg::Ui(UiMsg::SetSetting(Setting::Theme(Theme::System))),
     );
 
     assert!(effects.is_empty());
@@ -263,6 +266,7 @@ fn loaded_equal_settings_clear_the_notice() {
 // THEN the sidebar is open at 270 px
 // AND the terminal is closed at 240 px
 // AND the assistant is closed at 360 px
+// Superseded 2026-12-23 (E27, Changed): the sidebar is open at 264 px and the terminal is closed at 210 px, with no appearance stored
 #[test]
 fn default_layout() {
     let state = State::default();
@@ -272,19 +276,59 @@ fn default_layout() {
         Layout {
             sidebar: PanelLayout {
                 open: true,
-                size: 270,
+                size: 264,
             },
             terminal: PanelLayout {
                 open: false,
-                size: 240,
+                size: 210,
             },
             assistant: PanelLayout {
                 open: false,
                 size: 360,
             },
             window: None,
+            appearance: None,
         }
     );
+}
+
+// AC 2
+// GIVEN a fresh state
+// WHEN the user sets the UI font to "Inter"
+// AND sets it to "Inter" again
+// THEN the UI font is "Inter"
+// AND one write effect for that setting is returned
+// AND the second set returns no effect
+#[test]
+fn set_ui_font_writes_once() {
+    let mut state = State::default();
+    let setting = Setting::UiFont("Inter".to_string());
+
+    let effects = update(&mut state, Msg::Ui(UiMsg::SetSetting(setting.clone())));
+    assert_eq!(state.settings.ui_font, "Inter");
+    assert_eq!(effects, vec![Effect::WriteSetting(setting.clone())]);
+
+    let effects = update(&mut state, Msg::Ui(UiMsg::SetSetting(setting)));
+    assert!(effects.is_empty());
+}
+
+// AC 5
+// GIVEN a fresh state
+// WHEN the system appearance is reported as dark
+// AND it is reported as dark again
+// THEN the stored appearance is dark
+// AND one save effect for the layout is returned
+// AND the second report returns no effect
+#[test]
+fn set_appearance_saves_once() {
+    let mut state = State::default();
+
+    let effects = update(&mut state, Msg::Ui(UiMsg::SetAppearance(Appearance::Dark)));
+    assert_eq!(state.layout.appearance, Some(Appearance::Dark));
+    assert_eq!(effects, vec![Effect::SaveLayout(state.layout)]);
+
+    let effects = update(&mut state, Msg::Ui(UiMsg::SetAppearance(Appearance::Dark)));
+    assert!(effects.is_empty());
 }
 
 // GIVEN a fresh state

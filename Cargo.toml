@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/rever-core", "crates/rever", "crates/rever-model", "crates/rever-testkit", "crates/rever-ui"]
+exclude = ["vendor"]
 resolver = "3"
 
 [workspace.package]
@@ -9,26 +10,62 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1.0.105"
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
 etcetera = "0.11.0"
 gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "component", "assets", "web-threads"] }
+keyring-core = "1.1.0"
+markdown = "1.0.0"
 mimalloc = "0.1.52"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2", "socks", "system-proxy"] }
+rustls = { version = "0.23.48", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
 tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "sync", "macros", "process", "time", "io-util"] }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = "1.0.157"
+shlex = "2.0.1"
 tempfile = "3.27.0"
 which = "8.0.7"
+windows-native-keyring-store = { version = "1.1.0", default-features = false }
+zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-tokio-crypto-rust"] }
 thiserror = "2.0.21"
 toml_edit = { version = "0.25.21", features = ["serde"] }
 tracing = "0.1.44"
 tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
 tree-sitter = "0.27.2"
-tree-sitter-highlight = "0.27.2"
+tree-sitter-bash = "0.25.1"
+tree-sitter-c = "0.24.2"
+tree-sitter-c-sharp = "0.24.0"
+tree-sitter-cpp = "0.23.4"
+tree-sitter-css = "0.25.0"
+tree-sitter-diff = "0.1.0"
+tree-sitter-go = "0.25.0"
+tree-sitter-html = "0.23.2"
+tree-sitter-java = "0.23.5"
+tree-sitter-javascript = "0.25.0"
+tree-sitter-json = "0.24.8"
+tree-sitter-kotlin-sg = "0.4.1"
+tree-sitter-lua = "0.5.0"
+tree-sitter-md = "0.5.4"
+tree-sitter-php = "0.25.2"
+tree-sitter-python = "0.25.0"
+tree-sitter-ruby = "0.23.1"
 tree-sitter-rust = "0.24.2"
+tree-sitter-sequel = "0.3.13"
+tree-sitter-swift = "0.7.4"
+tree-sitter-toml-ng = "0.7.0"
+tree-sitter-typescript = "0.23.2"
+tree-sitter-yaml = "0.7.2"
 rever-core = { path = "crates/rever-core" }
 rever-model = { path = "crates/rever-model" }
 rever-testkit = { path = "crates/rever-testkit" }
 rever-ui = { path = "crates/rever-ui" }
+
+# 0.27.2 with one changed line in src/stack.c: finished parses count against the limit, or crafted text takes gigabytes
+[patch.crates-io]
+tree-sitter = { path = "vendor/tree-sitter" }
+
+[profile.dev]
+debug = "line-tables-only"
 
 [profile.release]
 debug = "line-tables-only"
