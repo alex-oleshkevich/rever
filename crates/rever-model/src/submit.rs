@@ -1,3 +1,4 @@
+use std::mem;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -28,6 +29,8 @@ pub struct Submission {
     pub problem: Option<Arc<str>>,
     // the submit that started last: the form empties its summary for it, and closes when it ends
     pub job_id: Option<JobId>,
+    // posted drafts were only in the file, and were saved away once more
+    pub(crate) resaved: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -127,6 +130,7 @@ pub(crate) fn checked(state: &mut State, result: Result<ForgeReply, String>) -> 
             state.submission.browser = browser;
             state.submission.verdicts = verdicts;
             state.submission.load = Some(Load::Ready);
+            let resaved = mem::take(&mut state.submission.resaved);
             let Some(review) = state.reviews.values().next() else {
                 return Vec::new();
             };
@@ -158,10 +162,17 @@ pub(crate) fn checked(state: &mut State, result: Result<ForgeReply, String>) -> 
                 effects.extend(settle_mark(state, review_id));
                 effects
             } else if !posted.is_empty() {
-                // only the file still names them: its last save failed, and the mark stays for it
-                let text = "Comments that were posted are still in your saved drafts";
-                state.submission.load = Some(Load::Failed(text.into()));
-                set_drafts(state, review_id, kept)
+                // only the file still names them: its save failed or was still running, and the
+                // mark stays for it
+                let mut effects = set_drafts(state, review_id, kept);
+                if resaved {
+                    let text = "Comments that were posted are still in your saved drafts";
+                    state.submission.load = Some(Load::Failed(text.into()));
+                } else {
+                    state.submission.resaved = true;
+                    effects.extend(settle_mark(state, review_id));
+                }
+                effects
             } else {
                 Vec::new()
             };

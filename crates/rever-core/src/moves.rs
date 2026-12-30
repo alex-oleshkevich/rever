@@ -74,15 +74,14 @@ async fn moved(
     let anchor = move_anchor(&draft.anchor, &new_path, &head, &base);
     match anchor {
         Some(Anchor::Line { path, start, end }) if old_side => {
-            restored(cli, repo, to, path, [start, end], names)
-                .await
-                .map(Some)
+            restored(cli, repo, to, path, [start, end], names).await
         }
         anchor => Ok(anchor),
     }
 }
 
-// a removed line that the push brought back is an unchanged one, which has its number on the new side
+// a removed line that the push brought back is an unchanged one, which has its number on the new
+// side. None: it came back into a range, maybe at another place, so the range has changed
 async fn restored(
     cli: &Cli,
     repo: &Path,
@@ -90,21 +89,23 @@ async fn restored(
     path: Arc<str>,
     ends: [LineRef; 2],
     names: &mut Names,
-) -> Result<Anchor, String> {
+) -> Result<Option<Anchor>, String> {
     let listed = name_status(cli, repo, &to.base_sha, &to.head_sha, names).await?;
     let old_path = changes(listed)
         .find(|&(_, _, after)| after == &*path)
         .map_or(&*path, |(_, before, _)| before)
         .to_owned();
     let hunks = hunks(cli, repo, &to.base_sha, &to.head_sha, &old_path, &path).await?;
-    let [start, end] = ends.map(|at| match at.side {
+    let moved = ends.map(|at| match at.side {
         LineSide::New => at,
         LineSide::Old => counterpart(&hunks, at).map_or(at, |line| LineRef {
             side: LineSide::New,
             line,
         }),
     });
-    Ok(Anchor::Line { path, start, end })
+    let [start, end] = moved;
+    let changed = moved != ends && ends[0] != ends[1];
+    Ok((!changed).then_some(Anchor::Line { path, start, end }))
 }
 
 async fn base_hunks(

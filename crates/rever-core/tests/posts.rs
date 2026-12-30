@@ -1337,10 +1337,11 @@ async fn drafts_follow_a_rename_and_a_rebase() {
 }
 
 // E19 AC 125: a removed line that a push brings back is a line of the new side, as GitLab has it.
-// GIVEN !482 with a draft on src/http.rs old 2 to new 2, at the version of !490, which renames
-//       src/client.rs and drops its line 2
+// GIVEN !482 with a draft on src/http.rs old 2 and one on old 2 to new 2, at the version of !490,
+//       which renames src/client.rs and drops its line 2
 // WHEN the author pushes and !482, whose src/client.rs is the one of the base, is opened again
-// THEN the draft is on src/client.rs new 2 to new 3
+// THEN the first is on src/client.rs new 2
+// AND the second is outdated: a line of its range has changed
 #[tokio::test]
 async fn a_draft_on_a_line_that_came_back_is_on_the_new_side() {
     let (_dir, origin) = fixture();
@@ -1349,14 +1350,28 @@ async fn a_draft_on_a_line_that_came_back_is_on_the_new_side() {
     let review_id = s.open_mr(482).await;
     let dropped = version(&origin.base, &origin.start, &origin.renamed_head);
     let range = lines("src/http.rs", old_line(2), new_line(2));
-    keep(&s, review_id, range, "-// 2\n // 3", "Why?", dropped).await;
+    let one = lines("src/http.rs", old_line(2), old_line(2));
+    keep(&s, review_id, one, "-// 2", "Why?", dropped.clone()).await;
+    let quote = "-// 2\n // 3";
+    keep(
+        &s,
+        review_id,
+        range.clone(),
+        quote,
+        "Both?",
+        dropped.clone(),
+    )
+    .await;
 
     origin.push();
     let (_, state) = open_pushed(&s, 482, &origin.next_head).await;
 
     let to = version(&origin.base, &origin.start, &origin.next_head);
-    let back = lines("src/client.rs", new_line(2), new_line(3));
-    assert_eq!(places(&state), [(back, Some(to), false)]);
+    let back = lines("src/client.rs", new_line(2), new_line(2));
+    assert_eq!(
+        places(&state),
+        [(back, Some(to), false), (range, Some(dropped), true)]
+    );
 }
 
 // AC 14
