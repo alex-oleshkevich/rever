@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 
 use crate::repo::{own_git, script};
 
-const SERVER_TOOLS: [&str; 25] = [
-    "awk", "basename", "cat", "cp", "cut", "date", "dirname", "env", "find", "grep", "head",
-    "kill", "ls", "mkdir", "od", "printf", "readlink", "rm", "sed", "sh", "sleep", "tail", "tr",
-    "touch", "xargs",
+const SERVER_TOOLS: [&str; 26] = [
+    "awk", "basename", "cat", "chmod", "cp", "cut", "date", "dirname", "env", "find", "grep",
+    "head", "kill", "ls", "mkdir", "od", "printf", "readlink", "rm", "sed", "sh", "sleep", "tail",
+    "tr", "touch", "xargs",
 ];
 
 // ssh as rever runs it: `-G` and `-O` answer from the switches, anything else runs `sh -s` here,
