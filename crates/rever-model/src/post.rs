@@ -14,7 +14,7 @@ use crate::review::{
 use crate::staging::file_name;
 use crate::submit::{
     BrowserDraft, ReviewDraft, Verdict, ask, keep_lost, missing_text, not_submitted, pair,
-    take_lost, unseen,
+    settle_mark, take_lost, unseen,
 };
 use crate::thread::{Note, Spot, Thread, ThreadList, ThreadSource, display_lines, load_threads};
 use crate::{Anchor, Effect, Forge, NoticeSource, State, retain_notices, show_notice};
@@ -363,6 +363,7 @@ pub(crate) fn posted(state: &mut State, job_id: JobId, reply: PostReply) -> Vec<
         return Vec::new();
     };
     let submitted = matches!(post.write, ForgeWrite::Submit { .. });
+    let posted = matches!(reply.outcome, Outcome::Done(_));
     let review_id = state
         .reviews
         .values()
@@ -517,12 +518,13 @@ pub(crate) fn posted(state: &mut State, job_id: JobId, reply: PostReply) -> Vec<
         // only a submit ends so
         Outcome::Moved | Outcome::Changed => {}
     }
-    // opened again while the submit ran, its popover could not check
-    if submitted
-        && state.submission.load.is_none()
-        && let Some(review_id) = review_id
-    {
-        effects.extend(ask(state, review_id));
+    if submitted && let Some(review_id) = review_id {
+        if state.submission.load.is_none() {
+            // opened again while the submit ran, its popover could not check
+            effects.extend(ask(state, review_id));
+        } else if posted {
+            effects.extend(settle_mark(state, review_id));
+        }
     }
     effects
 }
@@ -797,7 +799,7 @@ fn in_place<'a>(thread: &'a Thread, draft: &Draft) -> &'a [Note] {
     }
 }
 
-fn first_note_id(review: &Review, anchor: &Anchor) -> Option<u64> {
+pub(crate) fn first_note_id(review: &Review, anchor: &Anchor) -> Option<u64> {
     let Anchor::Reply { thread_id } = anchor else {
         return None;
     };

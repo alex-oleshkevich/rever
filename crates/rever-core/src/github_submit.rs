@@ -42,6 +42,7 @@ struct Comment {
     path: String,
     line: Option<u32>,
     reply: bool,
+    reply_to: Option<u64>,
 }
 
 pub(crate) async fn elsewhere(
@@ -114,7 +115,7 @@ pub(crate) async fn publish(
     {
         return Ok(end);
     }
-    if !holds_only(&found.comments, browser, &[], &[]) {
+    if !holds_only(&found.comments, browser, &[], &Uploads::default()) {
         return Ok((Outcome::Changed, None));
     }
     if verdict == Verdict::RequestChanges && drafts.is_empty() && browser.is_empty() {
@@ -152,7 +153,7 @@ pub(crate) async fn publish(
         .map(|&(comment_id, _)| comment_id)
         .filter(|&comment_id| comment_id != 0)
         .collect();
-    if !holds_only(&latest.comments, browser, &added, &uploads.ids) {
+    if !holds_only(&latest.comments, browser, &added, &uploads) {
         return Ok((Outcome::Changed, None));
     }
 
@@ -333,6 +334,7 @@ fn read_comment(node: &Value) -> Option<Comment> {
         path: node["path"].as_str()?.to_owned(),
         line: node["line"].as_u64().and_then(|line| line.try_into().ok()),
         reply: !node["replyTo"].is_null(),
+        reply_to: github::database_id(&node["replyTo"]),
     })
 }
 
@@ -509,11 +511,10 @@ async fn clear(
     );
     // the comment of an upload whose answer was lost
     if let Some(sending) = uploads.sending.take() {
-        let said = trimmed(&sending.note);
         let claimed = found.comments.iter().find(|comment| {
             comment.comment_id > sending.after
                 && !uploads.ids.contains(&comment.comment_id)
-                && trimmed(&comment.body) == said
+                && is_upload(comment, &sending)
         });
         if let Some(comment) = claimed {
             uploads.add(comment.comment_id, sending.note);
@@ -551,6 +552,16 @@ async fn clear(
         _ => {}
     }
     Ok(())
+}
+
+fn is_upload(comment: &Comment, sending: &Sending) -> bool {
+    let sent = &sending.comment;
+    let there = if comment.reply {
+        comment.reply_to.is_some() && comment.reply_to == sent["reply_to"].as_u64()
+    } else {
+        sent["path"] == *comment.path && sent["line"].as_u64() == comment.line.map(u64::from)
+    };
+    there && trimmed(&comment.body) == trimmed(&sending.note)
 }
 
 async fn mutate(http: &Http, query: &str, variables: Value) -> Result<Value, String> {
@@ -601,7 +612,7 @@ async fn fill(
                     .chain(uploads.ids.iter().copied())
                     .max()
                     .unwrap_or(0);
-                upload(http, &carried.draft, query, variables, after, uploads, path).await?
+                upload(http, carried, query, variables, after, uploads, path).await?
             }
         };
         sent.push((comment_id, carried.clone()));
@@ -659,7 +670,7 @@ fn mutation_of(review_id: &str, draft: &Draft) -> Option<(&'static str, Value)> 
 
 async fn upload(
     http: &Http,
-    draft: &Draft,
+    carried: &ReviewDraft,
     query: &str,
     variables: Value,
     after: u64,
@@ -667,14 +678,18 @@ async fn upload(
     path: &Path,
 ) -> Result<u64, Stop> {
     let server = host(http.url());
+    let draft = &carried.draft;
     let named = |text: String| Stop {
         text,
         name: Some(cut(&name_of(draft))),
     };
     let note = outgoing(Forge::GitHub, draft);
+    let mut comment = variables.clone();
+    comment["reply_to"] = carried.reply_to.into();
     uploads.sending = Some(Sending {
         after,
         note: note.clone(),
+        comment,
     });
     store::save_uploads(path, uploads)?;
 
@@ -715,22 +730,26 @@ async fn upload(
 }
 
 // GitHub submits a review whole: it must hold what you saw, what rever added, and nothing else.
-// `deleted` can still be listed for some seconds
+// what it deleted can still be listed for some seconds
 fn holds_only(
     comments: &[Comment],
     browser: &[BrowserDraft],
     added: &[u64],
-    deleted: &[u64],
+    uploads: &Uploads,
 ) -> bool {
+    let as_sent = |comment: &Comment| {
+        let said = uploads.said.get(&comment.comment_id);
+        said.is_some_and(|said| trimmed(said) == trimmed(&comment.body))
+    };
     let listed: Vec<&Comment> = comments
         .iter()
         .filter(|comment| {
-            added.contains(&comment.comment_id) || !deleted.contains(&comment.comment_id)
+            added.contains(&comment.comment_id) || !uploads.ids.contains(&comment.comment_id)
         })
         .collect();
     listed.len() == browser.len() + added.len()
         && listed.iter().all(|comment| {
-            added.contains(&comment.comment_id)
+            (added.contains(&comment.comment_id) && as_sent(comment))
                 || browser.iter().any(|draft| {
                     draft.draft_note_id == comment.comment_id && *draft.body == *comment.body
                 })

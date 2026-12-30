@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use crate::draft::{Anchor, Draft, DraftId, Stored, move_drafts, set_drafts};
 use crate::forge::{DiffRefs, ForgeCall, ForgeReply, account_project, host_of, no_account};
 use crate::post::{
-    ForgeWrite, Outcome, comparable, highest, name_of, old_path, on_its_way, outgoing, route, start,
+    ForgeWrite, Outcome, comparable, first_note_id, highest, name_of, old_path, on_its_way,
+    outgoing, route, start,
 };
 use crate::refresh::refresh;
 use crate::review::{
@@ -70,6 +71,9 @@ pub struct ReviewDraft {
     pub draft: Draft,
     pub old_path: Option<Arc<str>>,
     pub resolved: bool,
+    // the thread's first note
+    #[serde(default)]
+    pub reply_to: Option<u64>,
 }
 
 impl State {
@@ -144,7 +148,9 @@ pub(crate) fn checked(state: &mut State, result: Result<ForgeReply, String>) -> 
                 if kept.iter().all(|draft| draft.sent.is_none()) {
                     drop_problem(state);
                 }
-                set_drafts(state, review_id, kept)
+                let mut effects = set_drafts(state, review_id, kept);
+                effects.extend(settle_mark(state, review_id));
+                effects
             } else {
                 Vec::new()
             };
@@ -445,6 +451,15 @@ pub(crate) fn ask(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
     effects
 }
 
+// once the posted drafts are off the disk, a check drops the mark of their GitHub review: until
+// then nothing can be submitted, or a new draft that says the same would pass for a posted one
+pub(crate) fn settle_mark(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
+    match state.reviews.get(&review_id) {
+        Some(review) if review.on_one_commit() => ask_drafts(state, review_id),
+        _ => Vec::new(),
+    }
+}
+
 fn ask_drafts(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
     let Some(review) = state.reviews.get(&review_id) else {
         return Vec::new();
@@ -499,10 +514,12 @@ fn review_draft(review: &Review, draft: Draft) -> ReviewDraft {
             .any(|thread| thread.thread_id == *thread_id && thread.resolved == Some(true)),
         Anchor::Line { .. } | Anchor::File { .. } | Anchor::Edit { .. } | Anchor::General => false,
     };
+    let reply_to = first_note_id(review, &draft.anchor);
     ReviewDraft {
         draft,
         old_path,
         resolved,
+        reply_to,
     }
 }
 

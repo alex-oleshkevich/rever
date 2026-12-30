@@ -62,6 +62,9 @@ impl Uploads {
 pub(crate) struct Sending {
     pub after: u64,
     pub note: String,
+    // what was sent, with its place; an older file has none, and then nothing is claimed
+    #[serde(default)]
+    pub comment: Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

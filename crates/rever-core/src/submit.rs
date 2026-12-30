@@ -364,7 +364,11 @@ async fn publish(
         let said = comment["note"].as_str().unwrap_or_default().to_owned();
         *held = Some(loop {
             let note = said.clone();
-            uploads.sending = Some(Sending { after, note });
+            uploads.sending = Some(Sending {
+                after,
+                note,
+                comment: comment.clone(),
+            });
             store::save_uploads(path, &uploads)?;
             let sent = http
                 .send(
@@ -803,11 +807,10 @@ fn claim(uploads: &mut Uploads, listed: &[DraftNote], path: &Path) -> Result<Opt
     let Some(sending) = &uploads.sending else {
         return Ok(None);
     };
-    let said = trimmed(&sending.note);
     let claimed = listed.iter().find(|entry| {
         entry.draft_note_id > sending.after
             && !uploads.ids.contains(&entry.draft_note_id)
-            && trimmed(&entry.note) == said
+            && is_upload(entry, &sending.comment)
     });
     let Some(draft_note_id) = claimed.map(|entry| entry.draft_note_id) else {
         return Ok(None);
@@ -1022,6 +1025,16 @@ fn is_draft_of(entry: &DraftNote, comment: &Value) -> bool {
             let start = |position: &Value| position["line_range"]["start"][key].clone();
             start(&entry.position) == start(&comment["position"])
         })
+}
+
+// an outdated one can be traced to another line, but not to another thread or file
+fn is_upload(entry: &DraftNote, sent: &Value) -> bool {
+    let place = &sent["position"];
+    is_draft_of(entry, sent)
+        || (entry.position["head_sha"] != place["head_sha"]
+            && entry.position["new_path"] == place["new_path"]
+            && entry.thread_id.as_deref() == sent["in_reply_to_discussion_id"].as_str()
+            && sent["note"].as_str().map(trimmed) == Some(trimmed(&entry.note)))
 }
 
 // the text of this draft as sent, in its thread; GitLab may have traced it to another place

@@ -1277,6 +1277,7 @@ fn a_github_submit_leaves_outdated_drafts_out() {
 // WHEN DraftNotes comes with all in posted, as they were, but the third, which has the first's line
 // THEN the first is gone and saved so, the second stays with its new text, and so do the others
 // AND there is no notice and submission.load is Ready
+// Superseded by E19 AC 118: the saved drafts are followed by one more check, and that ends Ready
 #[test]
 fn posted_drafts_go_with_the_check() {
     let sent = |anchor, body| Draft {
@@ -1315,6 +1316,16 @@ fn posted_drafts_go_with_the_check() {
         .expect("the drafts are saved");
     assert_eq!(written, ["Once?", "And how?", "Done"]);
     assert!(notices(&state).is_empty(), "{:?}", notices(&state));
+    let Some(Load::Loading { job_id }) = state.submission.load else {
+        panic!("no second check: {:?}", state.submission.load);
+    };
+    let asked = forge_calls(&effects);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].0, job_id);
+    assert!(matches!(asked[0].1, ForgeCall::DraftNotes { .. }));
+
+    assert!(read_drafts(&mut state, job_id, Vec::new()).is_empty());
+
     assert_eq!(state.submission.load, Some(Load::Ready));
 }
 

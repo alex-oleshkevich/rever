@@ -311,11 +311,14 @@ impl Session {
             .expect("an uploads file")
     }
 
-    // without the texts of the uploads, which came with E19 AC 117
+    // without the texts and places of the uploads, which came with E19 AC 117 and 121
     fn file(&self) -> Value {
         let mut file: Value =
             serde_json::from_slice(&fs::read(self.uploads_path()).unwrap()).unwrap();
         file.as_object_mut().unwrap().remove("said");
+        if let Some(sending) = file.get_mut("sending").and_then(Value::as_object_mut) {
+            sending.remove("comment");
+        }
         file
     }
 
@@ -3548,4 +3551,33 @@ async fn an_edit_after_a_stopped_publish_stays() {
 
     assert_eq!(s.times(since, DELETE_501), 0);
     assert_eq!(browser_bodies(&state), ["Mine"]);
+}
+
+// E19 AC 121: a draft note is rever's lost upload only where that one was to go.
+// GIVEN the upload of "Why?" on a line is lost before GitLab stores it
+// AND you then write "Why?" on the merge request in the browser
+// WHEN checked
+// THEN there is no DELETE and "Why?" is a browser draft
+#[tokio::test]
+async fn an_equal_note_elsewhere_is_not_claimed() {
+    let (_dir, origin) = fixture();
+    let lost = AtomicBool::new(false);
+    let server = server(&origin, move |request, answer| {
+        if call(request) == UPLOAD && !lost.swap(true, Ordering::SeqCst) {
+            return reply(0, "");
+        }
+        answer(request)
+    });
+    let s = Session::start(&origin, server).await;
+    let review_id = s.open_mr(482).await;
+    s.keep(review_id, token_2(), "Why?").await;
+    s.check(review_id).await;
+    s.submit(review_id).await;
+    origin.draft("Why?");
+    let since = s.mark();
+
+    let state = s.check(review_id).await;
+
+    assert_eq!(s.times(since, DELETE_501), 0);
+    assert_eq!(browser_bodies(&state), ["Why?"]);
 }

@@ -37,6 +37,8 @@ use crate::{
 };
 
 const CHECK_TIMEOUT_SECS: u64 = 5;
+// longer than ssh may take to start, which has a text of its own
+const TEST_TIMEOUT_SECS: u64 = 90;
 const CONTEXT_LINES: u32 = 3;
 const FULL_CONTEXT_LINES: u32 = 1_000_000_000;
 const UNTRACKED_PARALLEL: usize = 8;
@@ -190,7 +192,14 @@ impl Git {
                     }
                     Ok(opened)
                 }
-                GitJob::TestRepo { path } => cli.open_repo(&path, home_dir.as_deref()).await,
+                GitJob::TestRepo { path } => {
+                    let test = cli.open_repo(&path, home_dir.as_deref());
+                    timeout(Duration::from_secs(TEST_TIMEOUT_SECS), test)
+                        .await
+                        .unwrap_or_else(|_| {
+                            Err(format!("git didn't answer in {TEST_TIMEOUT_SECS} s"))
+                        })
+                }
                 GitJob::LoadReview {
                     repo,
                     target,

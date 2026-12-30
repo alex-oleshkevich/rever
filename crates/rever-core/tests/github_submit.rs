@@ -674,19 +674,13 @@ async fn lost_and_unread(
     (s, review_id, down, state)
 }
 
-// the end of AC 121: the check that finds the review keeps the mark, and the one after it empties
-// the file
+// the end of AC 121: the check finds the review, and with its drafts gone the mark goes too
 async fn assert_found(s: &Session, review_id: ReviewId) {
     let since = s.mark();
     let state = s.check(review_id).await;
 
     assert_eq!(state.submission.load, Some(Load::Ready));
     assert!(drafts(&state).is_empty(), "{:?}", draft_bodies(&state));
-    // the answer of this check may be dropped, and only the mark can tell it again
-    assert!(s.file()["publishing"].is_object(), "{}", s.file());
-
-    s.check(review_id).await;
-
     assert!(s.writes(since).is_empty(), "{:?}", s.calls(since));
     assert_eq!(s.file(), json!({ "ids": [] }));
 }
@@ -736,7 +730,6 @@ async fn the_check_offers_the_verdicts_github_takes() {
 // THEN a review is opened on the head, each comment is added and the review is submitted
 // AND its text is "Sum", a blank line and "Five"
 // AND there is no draft, problem or notice, the comments show and the uploads file is empty
-// Superseded by E19 AC 118: the file keeps the mark until the next check
 #[tokio::test]
 async fn a_review_goes_out_as_one() {
     let (_dir, origin) = fixture();
@@ -781,10 +774,6 @@ async fn a_review_goes_out_as_one() {
     for body in ["One", "Two", "Three", "Four", "Sum\n\nFive"] {
         assert_eq!(said(&state, body), 1, "{body}");
     }
-    assert!(s.file()["publishing"].is_object(), "{}", s.file());
-
-    s.check(review_id).await;
-
     assert_eq!(s.file(), json!({ "ids": [] }));
 }
 
@@ -1181,6 +1170,7 @@ async fn a_rate_limit_stops_the_review() {
 // WHEN submitted
 // THEN after 2 s there is no draft and no problem
 // AND the review was submitted once, and the state of PRR_1 was asked once
+// Superseded by E19 AC 118: and once more by the check that drops the mark
 #[tokio::test]
 async fn a_lost_submit_is_looked_up() {
     let (_dir, origin) = fixture();
@@ -1214,7 +1204,10 @@ async fn a_lost_submit_is_looked_up() {
     assert_eq!(s.times(0, SUBMIT), 1);
     assert_eq!(
         s.sent_to(0, REVIEW_STATE),
-        [json!({ "id": "PRR_1", "after": null })]
+        [
+            json!({ "id": "PRR_1", "after": null }),
+            json!({ "id": "PRR_1", "after": null })
+        ]
     );
     let times = times.lock().unwrap();
     let waited = times[1] - times[0];
@@ -2041,4 +2034,82 @@ async fn a_summary_changed_in_the_browser_stays() {
     let state = s.check(review_id).await;
 
     assert_eq!(draft_bodies(&state), ["Sum"]);
+}
+
+// E19 AC 118: a new summary that repeats a posted one goes out.
+// GIVEN AC 121, and a check that finds the review with "Five"
+// WHEN "Five" is submitted as the summary with Approve
+// THEN there is one more submit, no problem and no draft, and "Five" is there twice
+#[tokio::test]
+async fn a_summary_can_be_said_again() {
+    let (_dir, origin) = fixture();
+    let github = github(&origin);
+    let (s, review_id, down, _) = lost_and_unread(&origin, &github).await;
+    down.store(false, Ordering::SeqCst);
+    s.check(review_id).await;
+    let since = s.mark();
+
+    let state = s.submit(review_id, "Five", Verdict::Approve).await;
+
+    assert_eq!(s.times(since, SUBMIT), 1);
+    assert_eq!(problem(&state), None);
+    assert!(drafts(&state).is_empty(), "{:?}", draft_bodies(&state));
+    assert_eq!(said(&state, "Five"), 2);
+}
+
+// E19 AC 121: a comment is rever's lost upload only where that one was to go.
+// GIVEN the upload of "Two" on src/token.rs is lost before GitHub stores it
+// AND you then write "Two" on src/log.rs in the browser
+// WHEN checked
+// THEN only "One" is deleted, and "Two" is a browser draft
+#[tokio::test]
+async fn an_equal_comment_elsewhere_is_not_claimed() {
+    let (_dir, origin) = fixture();
+    let github = github(&origin);
+    let threads = AtomicUsize::new(0);
+    let server = server(&github, move |request, answer| {
+        if call(request) == THREAD && threads.fetch_add(1, Ordering::SeqCst) == 1 {
+            return closed();
+        }
+        answer(request)
+    });
+    let (s, review_id, _) = submit_two(&origin, server).await;
+    let comment = json!({ "review": "PRR_1", "body": "Two", "path": "src/log.rs",
+                          "subject": "LINE", "line": 1, "side": "RIGHT" });
+    mutate(&github, THREAD, comment);
+    let since = s.mark();
+
+    let state = s.check(review_id).await;
+
+    assert_eq!(s.writes(since), [DELETE_COMMENT]);
+    assert_eq!(browser_bodies(&state), ["Two"]);
+}
+
+// E19 AC 122: what you edit in the browser while the comments go up isn't sent unseen.
+// GIVEN "One" is edited to "Mine" on GitHub once "Two" is up
+// WHEN submitted
+// THEN the review isn't submitted, the drafts stay and the problem says that they have changed
+#[tokio::test]
+async fn an_edit_during_the_uploads_stops_the_submit() {
+    let (_dir, origin) = fixture();
+    let github = github(&origin);
+    let threads = AtomicUsize::new(0);
+    let server = server(&github, move |request, answer| {
+        match call(request).as_str() {
+            THREAD => {
+                threads.fetch_add(1, Ordering::SeqCst);
+                answer(request)
+            }
+            PENDING if threads.load(Ordering::SeqCst) == 2 => altered(answer(request), |pull| {
+                pull["reviews"]["nodes"][0]["comments"]["nodes"][0]["body"] = "Mine".into();
+            }),
+            _ => answer(request),
+        }
+    });
+
+    let (s, _, state) = submit_two(&origin, server).await;
+
+    assert_eq!(s.times(0, SUBMIT), 0);
+    assert_eq!(problem(&state), Some(&*s.changed()));
+    assert_eq!(draft_bodies(&state), ["One", "Two"]);
 }
