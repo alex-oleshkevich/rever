@@ -35,7 +35,7 @@ The Elm-style core with nothing but settings in it. Needs: nothing.
 - ✅ Status-bar notices as state: dismissed, or cleared when their cause is fixed. Timed notices land with their first user
 - ✅ The E0 diff spike moves to `just spike`; the app opens an empty window
 - ✅ Logs: daily files, seven kept; panics logged with their backtrace
-- ✅ Gates in `just verify`: no gpui in `rever-core`, clippy bans, `cargo deny` with the allow-list and its build-time exceptions. CI on three OSes waits for a remote
+- ✅ Gates in `just verify`: no gpui in `rever-core`, clippy bans, `cargo deny` with the allow-list and its build-time exceptions. CI runs it on Linux for every pull request
 
 ## E2. App shell (S)
 
