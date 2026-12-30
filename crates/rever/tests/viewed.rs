@@ -839,6 +839,7 @@ fn pane_review(files: Vec<FileDiff>, viewed: &Arc<BTreeMap<Arc<str>, Arc<str>>>)
         stored: Stored::Loaded,
         staging: Arc::default(),
         part: Default::default(),
+        shown: Default::default(),
         diff_refs: None,
         mr: None,
         threads: Default::default(),

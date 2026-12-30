@@ -671,6 +671,7 @@ fn review(staging: Staging, message: &str) -> Review {
         open_file: None,
         staging: Arc::new(staging),
         part: Part::All,
+        shown: Default::default(),
         diff_refs: None,
         mr: None,
         threads: Default::default(),

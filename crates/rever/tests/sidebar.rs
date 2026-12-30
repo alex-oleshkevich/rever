@@ -630,6 +630,7 @@ fn empty_review(listing: Listing, open_file: Option<OpenFile>) -> Review {
         stored: Stored::Loaded,
         staging: Arc::default(),
         part: Default::default(),
+        shown: Default::default(),
         diff_refs: None,
         mr: None,
         threads: Default::default(),

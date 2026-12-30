@@ -524,6 +524,7 @@ fn review(id: u64, files: Vec<FileDiff>) -> Review {
         stored: Stored::Loaded,
         staging: Arc::default(),
         part: Default::default(),
+        shown: Default::default(),
         diff_refs: None,
         mr: None,
         threads: Default::default(),

@@ -643,6 +643,7 @@ fn review_of(target: Target, files: Vec<Arc<FileDiff>>, threads: Vec<Arc<Thread>
         stored: Stored::Loaded,
         staging: Arc::default(),
         part: Default::default(),
+        shown: Default::default(),
         diff_refs: Some(DiffRefs {
             base_sha: "1".repeat(40).into(),
             start_sha: "2".repeat(40).into(),
