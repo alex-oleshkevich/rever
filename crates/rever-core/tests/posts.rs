@@ -1490,6 +1490,9 @@ async fn a_late_comment_is_not_posted_again() {
     s.failure(review_id, Anchor::General, "Why?").await;
     let state = s.core.state().borrow().clone();
     let draft = current_review(&state).unwrap().drafts[0].clone();
+    for job_id in state.posts.keys() {
+        s.core.send(UiMsg::DismissPost(*job_id));
+    }
     hidden.store(false, Ordering::SeqCst);
 
     let input = DraftInput {
