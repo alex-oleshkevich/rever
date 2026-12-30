@@ -24,8 +24,8 @@ use rever::submit::{done_text, listed};
 use rever::targets::active_review;
 use rever::workspace::{Workspace, apply_settings, bind_keys};
 use rever_core::{
-    Anchor, Core, CoreConfig, DiffRefs, DraftInput, JobId, LineRef, LineSide, Load, ProjectLoad,
-    Review, Settings, Source, State, Target, UiMsg, Verdict,
+    Anchor, Core, CoreConfig, DiffRefs, DraftInput, Forge, JobId, LineRef, LineSide, Load,
+    ProjectLoad, Review, Settings, Source, State, Target, UiMsg, Verdict,
 };
 use rever_testkit::{Answer, FakeGitLab, MrOrigin, Request, build_mr_origin, own_git};
 use rever_ui::Metrics;
@@ -34,6 +34,7 @@ use tempfile::TempDir;
 const TIMEOUT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(10);
 const TOKEN: &str = "glpat-e17-secret";
+const GITHUB_TOKEN: &str = "ghp_e29secret";
 const NEWEST_NOTE: u64 = 1136;
 const TOLERANCE: Pixels = px(1.);
 const POPOVER_PADDING: Pixels = px(16.);
@@ -170,6 +171,23 @@ async fn launch(
 }
 
 async fn start(cx: &mut TestAppContext, serve: impl FnOnce(&MrOrigin) -> FakeGitLab) -> Env {
+    start_account(cx, ("", TOKEN), serve).await
+}
+
+fn github_server(origin: &MrOrigin) -> FakeGitLab {
+    FakeGitLab::start(origin.github_answer(GITHUB_TOKEN))
+}
+
+async fn start_github(cx: &mut TestAppContext, serve: impl FnOnce(&MrOrigin) -> FakeGitLab) -> Env {
+    start_account(cx, ("forge = \"github\"\n", GITHUB_TOKEN), serve).await
+}
+
+// the account's extra settings line and its stored token
+async fn start_account(
+    cx: &mut TestAppContext,
+    (forge, token): (&str, &str),
+    serve: impl FnOnce(&MrOrigin) -> FakeGitLab,
+) -> Env {
     init_app(cx);
     let dir = TempDir::new().unwrap();
     let origin = build_mr_origin(dir.path());
@@ -182,13 +200,13 @@ async fn start(cx: &mut TestAppContext, serve: impl FnOnce(&MrOrigin) -> FakeGit
     fs::create_dir_all(dir.path().join("config")).unwrap();
     fs::write(
         dir.path().join("config/settings.toml"),
-        format!("[[accounts]]\nurl = \"{url}\"\n"),
+        format!("[[accounts]]\nurl = \"{url}\"\n{forge}"),
     )
     .unwrap();
     fs::create_dir_all(dir.path().join("state")).unwrap();
     fs::write(
         dir.path().join("state/tokens.json"),
-        format!(r#"{{"{url}":"{TOKEN}"}}"#),
+        format!(r#"{{"{url}":"{token}"}}"#),
     )
     .unwrap();
 
@@ -458,8 +476,12 @@ fn wait_ready(cx: &mut TestAppContext, env: &Env) {
 }
 
 fn open_loaded(cx: &mut TestAppContext, env: &Env) {
-    open_mr(cx, env.window, "!482");
-    wait_state(cx, env, "!482 with its comments", threads_loaded);
+    open_as(cx, env, "!482");
+}
+
+fn open_as(cx: &mut TestAppContext, env: &Env, query: &str) {
+    open_mr(cx, env.window, query);
+    wait_state(cx, env, "the MR with its comments", threads_loaded);
     wait_ready(cx, env);
 }
 
@@ -1880,7 +1902,35 @@ fn the_success_texts_name_the_verdict() {
         (3, Verdict::Comment, "Commented on !482, 3 comments posted"),
     ];
     for (comments, verdict, text) in cases {
-        assert_eq!(done_text(482, comments, verdict), text);
+        assert_eq!(done_text(Forge::GitLab, 482, comments, verdict), text);
+    }
+}
+
+// E29 AC 65 and 66
+// GIVEN a comment review with 2 comments and an approval with none
+// WHEN the success texts are made for GitHub and for GitLab
+// THEN they are "Commented on #482, 2 comments posted" and "Approved #482"
+// AND "Commented on !482, 2 comments posted" and "Approved !482" as today
+#[test]
+fn the_success_texts_name_the_pull_request() {
+    let cases = [
+        (
+            Forge::GitHub,
+            2,
+            Verdict::Comment,
+            "Commented on #482, 2 comments posted",
+        ),
+        (Forge::GitHub, 0, Verdict::Approve, "Approved #482"),
+        (
+            Forge::GitLab,
+            2,
+            Verdict::Comment,
+            "Commented on !482, 2 comments posted",
+        ),
+        (Forge::GitLab, 0, Verdict::Approve, "Approved !482"),
+    ];
+    for (forge, comments, verdict, text) in cases {
+        assert_eq!(done_text(forge, 482, comments, verdict), text);
     }
 }
 
@@ -1948,4 +1998,73 @@ async fn tab_reaches_every_row_of_a_long_list(cx: &mut TestAppContext) {
         settle(cx, env.window);
         assert_eq!(focused(cx), Some(number));
     }
+}
+
+// E29 AC 135: the popover submits a GitHub review.
+// GIVEN #482 with a draft on new 2
+// WHEN it is submitted in the popover with "Approve"
+// THEN the status bar says "Approved #482, 1 comment posted" and the popover closes
+#[gpui_kit::test]
+async fn a_github_review_is_submitted(cx: &mut TestAppContext) {
+    let env = start_github(cx, github_server).await;
+    open_as(cx, &env, "#482");
+    save_on_token(cx, &env, "Why?");
+    open_checked(cx, &env);
+    wait_selected(cx, &env, "Comment");
+
+    choose(cx, env.window, "Approve");
+    click_send(cx, env.window);
+
+    wait_status(cx, env.window, "Approved #482, 1 comment posted");
+    assert!(!popover_open(cx, env.window));
+}
+
+// E29 AC 136: an outdated draft can't be part of a GitHub review.
+// GIVEN #482 with an outdated draft and nothing else
+// WHEN the popover opens
+// THEN its row says "Outdated, not sent"
+// AND "Submit review" is disabled with "Nothing to submit yet"
+#[gpui_kit::test]
+async fn an_outdated_draft_is_left_out_of_a_github_review(cx: &mut TestAppContext) {
+    let env = start_github(cx, github_server).await;
+    open_as(cx, &env, "#482");
+    save_outdated(cx, &env, "Old");
+
+    open_checked(cx, &env);
+
+    assert_eq!(in_popover(cx, env.window, "Old"), 1);
+    let why = "Outdated, not sent";
+    assert_eq!(in_popover(cx, env.window, why), 1);
+    assert!(send_disabled(cx, env.window));
+    assert_eq!(
+        send_tooltip(cx, env.window).as_deref(),
+        Some("Nothing to submit yet")
+    );
+}
+
+// E29 AC 137: a review started in the browser shows in the popover.
+// GIVEN #482 with the browser's pending comment 2301
+// WHEN the popover opens
+// THEN it says "Your drafts on HOST are posted too" and lists "From the browser"
+#[gpui_kit::test]
+async fn a_pending_github_review_is_listed(cx: &mut TestAppContext) {
+    let env = start_github(cx, |origin: &MrOrigin| {
+        let answer = origin.github_answer(GITHUB_TOKEN);
+        answer(&Request {
+            method: "POST".into(),
+            path: "/pending".into(),
+            authorization: None,
+            headers: Vec::new(),
+            body: Vec::new(),
+        });
+        FakeGitLab::start(answer)
+    })
+    .await;
+    open_as(cx, &env, "#482");
+
+    open_checked(cx, &env);
+
+    let heading = format!("Your drafts on {} are posted too", env.host);
+    assert_eq!(in_popover(cx, env.window, &heading), 1);
+    assert_eq!(in_popover(cx, env.window, "From the browser"), 1);
 }

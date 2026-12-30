@@ -1182,6 +1182,9 @@ fn read_ahead_scanners_stop_at_the_limit() {
         ("kotlin", format!("\"{}", "^".repeat(SCANNER_CHARS))),
     ];
     for (language, text) in &cases {
+        // loading a grammar has no limit, and swift's takes seconds in a debug build
+        highlights.highlight(language, "x");
+
         let started = Instant::now();
         let spans = highlights.highlight(language, text);
         let took = started.elapsed();

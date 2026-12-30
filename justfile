@@ -40,6 +40,9 @@ fixture dir kind="":
 fake-gitlab port tls="" dir="":
     cargo run -p rever-testkit --example fake_gitlab -- {{port}} "{{tls}}" {{dir}}
 
+fake-github port tls="" dir="":
+    cargo run -p rever-testkit --example fake_github -- {{port}} "{{tls}}" {{dir}}
+
 bench:
     scripts/bench.sh
 

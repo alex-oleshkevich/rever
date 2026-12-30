@@ -218,7 +218,10 @@ pub(crate) fn stop(state: &mut State) -> Vec<Effect> {
 
 // None: not an MR with its refs, or its account is gone
 fn call(state: &State, review: &Review, fetch: bool) -> Option<ForgeCall> {
-    let Target::Mr { project, number } = &review.history else {
+    let Target::Mr {
+        project, number, ..
+    } = &review.history
+    else {
         return None;
     };
     let repo = ready_repo(state, review.project_id)?;

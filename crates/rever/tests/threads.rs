@@ -27,9 +27,10 @@ use rever::review_pane::{Cursor, ReviewPane};
 use rever::targets::active_review;
 use rever::workspace::{Workspace, apply_settings, bind_keys};
 use rever_core::{
-    Anchor, Core, CoreConfig, DiffRefs, DraftInput, FileDiff, FileKind, FileStatus, JobId, LineRef,
-    LineSide, Listing, Load, MrInfo, MrState, Note, ProjectId, ProjectLoad, Review, ReviewId,
-    Settings, Source, Spot, State, Stored, Target, Thread, ThreadList, Threads, UiMsg,
+    Anchor, Core, CoreConfig, DiffRefs, DraftInput, FileDiff, FileKind, FileStatus, Forge, JobId,
+    LineRef, LineSide, Listing, Load, MrInfo, MrState, Note, ProjectId, ProjectLoad, Review,
+    ReviewId, Settings, Source, Spot, State, Stored, Target, Thread, ThreadList, ThreadSource,
+    Threads, UiMsg,
 };
 use rever_testkit::{Answer, FakeGitLab, MrOrigin, build_mr_origin, own_git};
 use rever_ui::Metrics;
@@ -37,6 +38,10 @@ use tempfile::TempDir;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 const TOKEN: &str = "glpat-e14-secret";
+const GITHUB_TOKEN: &str = "ghp_e29secret";
+const PENDING_REVIEW: &str = r#"{"message":"Validation Failed","errors":[{"resource":"PullRequestReview","code":"custom","field":"user_id","message":"user_id can only have one pending review per pull request"}]}"#;
+const NOTE_PADDING: Pixels = px(6.);
+const GITHUB_NOTES: [u64; 9] = [2101, 2102, 2103, 2104, 2105, 2106, 3101, 3102, 4101];
 const RESOLVED_ROW: Pixels = px(28.);
 const COMMENT_WIDTH: Pixels = px(760.);
 const LOW_WINDOW: Size<Pixels> = size(px(1280.), px(500.));
@@ -121,6 +126,25 @@ async fn start<R>(
     serve: impl FnOnce(&MrOrigin) -> FakeGitLab,
     receiver: fn(&Core) -> R,
 ) -> Env<R> {
+    start_account(cx, "", TOKEN, serve, receiver).await
+}
+
+async fn start_github<R>(
+    cx: &mut TestAppContext,
+    serve: impl FnOnce(&MrOrigin) -> FakeGitLab,
+    receiver: fn(&Core) -> R,
+) -> Env<R> {
+    start_account(cx, "forge = \"github\"\n", GITHUB_TOKEN, serve, receiver).await
+}
+
+// the account's extra settings line and its stored token
+async fn start_account<R>(
+    cx: &mut TestAppContext,
+    forge: &str,
+    token: &str,
+    serve: impl FnOnce(&MrOrigin) -> FakeGitLab,
+    receiver: fn(&Core) -> R,
+) -> Env<R> {
     init_app(cx);
     let dir = TempDir::new().unwrap();
     let origin = build_mr_origin(dir.path());
@@ -140,13 +164,13 @@ async fn start<R>(
     fs::create_dir_all(&config.config_dir).unwrap();
     fs::write(
         config.config_dir.join("settings.toml"),
-        format!("[[accounts]]\nurl = \"{url}\"\n"),
+        format!("[[accounts]]\nurl = \"{url}\"\n{forge}"),
     )
     .unwrap();
     fs::create_dir_all(&config.state_dir).unwrap();
     fs::write(
         config.state_dir.join("tokens.json"),
-        format!(r#"{{"{url}":"{TOKEN}"}}"#),
+        format!(r#"{{"{url}":"{token}"}}"#),
     )
     .unwrap();
 
@@ -589,6 +613,7 @@ async fn a_merged_mr_says_so(cx: &mut TestAppContext) {
 
 fn mr_target() -> Target {
     Target::Mr {
+        forge: Forge::GitLab,
         project: "gitlab.test/acme/api".into(),
         number: 482,
     }
@@ -643,8 +668,10 @@ fn review_of(target: Target, files: Vec<Arc<FileDiff>>, threads: Vec<Arc<Thread>
 fn thread_of(thread_id: &str, spot: Spot, shown: &str) -> Arc<Thread> {
     Arc::new(Thread {
         thread_id: thread_id.into(),
+        source: ThreadSource::Discussion,
         spot,
         resolved: Some(false),
+        can_resolve: true,
         notes: vec![Note {
             note_id: 1,
             author_id: 9,
@@ -3478,4 +3505,242 @@ async fn a_reload_keeps_the_rows_that_are_not_in_the_diff(cx: &mut TestAppContex
     let items = overview_items(&loading, &place_threads(&loading));
     assert!(!items.contains(&draft), "{items:?}");
     assert!(!items.contains(&thread), "{items:?}");
+}
+
+fn github_server(origin: &MrOrigin) -> FakeGitLab {
+    FakeGitLab::start(origin.github_answer(GITHUB_TOKEN))
+}
+
+// the fixture, with `from` rewritten in its GraphQL answers
+fn rewritten(from: &'static str, to: &'static str) -> impl FnOnce(&MrOrigin) -> FakeGitLab {
+    move |origin: &MrOrigin| {
+        let answer = origin.github_answer(GITHUB_TOKEN);
+        FakeGitLab::start(move |request| {
+            let mut response = answer(request);
+            if request.path == "/api/graphql" {
+                let body = String::from_utf8_lossy(&response.body).replace(from, to);
+                response.body = body.into_bytes();
+            }
+            response
+        })
+    }
+}
+
+fn refuses_line_comments(origin: &MrOrigin) -> FakeGitLab {
+    let answer = origin.github_answer(GITHUB_TOKEN);
+    FakeGitLab::start(move |request| {
+        if request.method == "POST" && request.path == "/api/v3/repos/acme/api/pulls/482/comments" {
+            return Answer {
+                status: 422,
+                headers: Vec::new(),
+                body: PENDING_REVIEW.into(),
+            };
+        }
+        answer(request)
+    })
+}
+
+fn github_notes_with(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    button: &'static str,
+) -> Vec<u64> {
+    GITHUB_NOTES
+        .into_iter()
+        .filter(|note_id| has_element(cx, window, (button, *note_id)))
+        .collect()
+}
+
+fn block_of(cx: &mut TestAppContext, window: AnyWindowHandle, note_id: u64) -> Bounds<Pixels> {
+    cx.update_window(window, |_, window, _| {
+        window.find(("thread-block", note_id)).bounds()
+    })
+    .unwrap()
+}
+
+// E29 AC 101: the Overview of a pull request.
+// GIVEN the fixture
+// WHEN the Overview of #482 is shown
+// THEN the two comments and the summary stand in the order of their time
+// AND "Edit" and "Delete" are on the notes 3102 and 2104 only
+// AND the only "Reply" and "Resolve" stand at the outdated thread
+// AND the block of 3102 is as high as its note, without an empty row
+#[gpui_kit::test]
+async fn a_pull_request_shows_its_conversation(cx: &mut TestAppContext) {
+    let mut env = start_github(cx, github_server, Core::state).await;
+    open_loaded!(cx, env, "#482");
+    cx.simulate_window_resize(env.window, TALL_WINDOW);
+    settle(cx, env.window);
+    let answer = "Yes. The new test reproduces it.";
+    wait_for_text(cx, env.window, answer).await;
+
+    let asked = top_of(
+        cx,
+        env.window,
+        "Does this also fix the 401 spikes we saw on Monday?",
+    );
+    let summary = top_of(cx, env.window, "Two questions below.");
+    let answered = top_of(cx, env.window, answer);
+    assert!(asked < summary && summary < answered);
+
+    assert_eq!(github_notes_with(cx, env.window, "edit-note"), [2104, 3102]);
+    assert_eq!(
+        github_notes_with(cx, env.window, "delete-note"),
+        [2104, 3102]
+    );
+    assert_eq!(buttons(cx, env.window, "Edit").len(), 2);
+    assert_eq!(buttons(cx, env.window, "Delete").len(), 2);
+
+    let outdated = top_of(cx, env.window, "Outdated threads");
+    for label in ["Reply", "Resolve"] {
+        let stands = buttons(cx, env.window, label);
+        assert_eq!(stands.len(), 1, "{label}");
+        assert!(stands[0].top() > outdated, "{label}");
+    }
+    assert!(has_element(cx, env.window, ("reply", 2104_u64)));
+    assert!(has_element(cx, env.window, ("resolve", 2104_u64)));
+
+    let block = block_of(cx, env.window, 3102);
+    let text = found(cx, env.window, answer)[0];
+    assert!(
+        block.bottom() - text.bottom() <= NOTE_PADDING + TOLERANCE,
+        "{block:?} {text:?}"
+    );
+}
+
+// E29 AC 102: the review threads in the diff.
+// GIVEN the fixture
+// WHEN the diff of #482 is shown
+// THEN PRRT_1 has "Reply" and "Resolve"
+// AND the file thread PRRT_4 has "Reply" and no "Resolve"
+// AND PRRT_2 is one row that reads "Resolved"
+// WHEN that row is opened
+// THEN it has "Unresolve"
+#[gpui_kit::test]
+async fn review_threads_have_their_buttons(cx: &mut TestAppContext) {
+    let mut env = start_github(cx, github_server, Core::state).await;
+    open_loaded!(cx, env, "#482");
+    cx.simulate_window_resize(env.window, TALL_WINDOW);
+    settle(cx, env.window);
+    press(cx, env.window, "]");
+    wait_for_text(cx, env.window, "New module.").await;
+
+    assert!(has_element(cx, env.window, ("reply", 2101_u64)));
+    assert!(has_element(cx, env.window, ("resolve", 2101_u64)));
+    assert!(has_element(cx, env.window, ("reply", 2106_u64)));
+    assert!(!has_element(cx, env.window, ("resolve", 2106_u64)));
+    let row = label_bounds(cx, env.window, "Resolved thread by priya");
+    assert_eq!(row.size.height, RESOLVED_ROW);
+    let reads_resolved = found(cx, env.window, "Resolved")
+        .iter()
+        .any(|bounds| row.contains(&bounds.center()));
+    assert!(reads_resolved);
+    assert!(!has_element(cx, env.window, ("reply", 2103_u64)));
+    assert!(buttons(cx, env.window, "Unresolve").is_empty());
+
+    click_point(cx, env.window, row.center());
+
+    assert_eq!(buttons(cx, env.window, "Unresolve").len(), 1);
+    assert!(has_element(cx, env.window, ("resolve", 2103_u64)));
+}
+
+// E29 AC 103: a resolved thread that you may not unresolve.
+// GIVEN PRRT_2 with viewerCanResolve and viewerCanUnresolve false
+// WHEN the diff of #482 is shown
+// THEN PRRT_2 is one row that reads "Resolved"
+// WHEN the row is opened
+// THEN it has "Reply" and no "Unresolve"
+#[gpui_kit::test]
+async fn a_thread_you_may_not_unresolve_has_no_button(cx: &mut TestAppContext) {
+    let serve = rewritten(
+        r#""viewerCanUnresolve":true"#,
+        r#""viewerCanUnresolve":false"#,
+    );
+    let mut env = start_github(cx, serve, Core::state).await;
+    open_loaded!(cx, env, "#482");
+    cx.simulate_window_resize(env.window, TALL_WINDOW);
+    settle(cx, env.window);
+    press(cx, env.window, "]");
+    wait_for_text(cx, env.window, "New module.").await;
+    let row = label_bounds(cx, env.window, "Resolved thread by priya");
+    assert_eq!(row.size.height, RESOLVED_ROW);
+    let reads_resolved = found(cx, env.window, "Resolved")
+        .iter()
+        .any(|bounds| row.contains(&bounds.center()));
+    assert!(reads_resolved);
+
+    click_point(cx, env.window, row.center());
+
+    assert!(has_element(cx, env.window, ("reply", 2103_u64)));
+    assert!(!has_element(cx, env.window, ("resolve", 2103_u64)));
+    assert!(buttons(cx, env.window, "Unresolve").is_empty());
+}
+
+// E29 AC 104: rever can't change the summary of your review.
+// GIVEN a summary by dan
+// WHEN the Overview of #482 is shown
+// THEN its author is "You"
+// AND it has no "Edit" and no "Delete"
+#[gpui_kit::test]
+async fn your_summary_has_no_buttons(cx: &mut TestAppContext) {
+    let serve = rewritten(r#""databaseId":11"#, r#""databaseId":7"#);
+    let mut env = start_github(cx, serve, Core::state).await;
+    open_loaded!(cx, env, "#482");
+    cx.simulate_window_resize(env.window, TALL_WINDOW);
+    settle(cx, env.window);
+    wait_for_text(cx, env.window, "Two questions below.").await;
+
+    let block = block_of(cx, env.window, 4101);
+    let yours = found(cx, env.window, "You")
+        .iter()
+        .any(|bounds| block.contains(&bounds.center()));
+    assert!(yours);
+    assert!(!has_element(cx, env.window, ("edit-note", 4101_u64)));
+    assert!(!has_element(cx, env.window, ("delete-note", 4101_u64)));
+}
+
+// E29 AC 105: a comment from the Overview, and one that GitHub refuses.
+// GIVEN the fixture
+// WHEN "Why?" is typed in "Comment on the pull request" and Enter is pressed
+// THEN it stands last in the conversation
+// WHEN GitHub answers a comment on a line with 422 for a pending review
+// THEN the composer is back with its text
+// AND the notice is shown
+#[gpui_kit::test]
+async fn a_pull_request_takes_comments(cx: &mut TestAppContext) {
+    let mut env = start_github(cx, refuses_line_comments, Core::state).await;
+    open_loaded!(cx, env, "#482");
+    cx.simulate_window_resize(env.window, TALL_WINDOW);
+    settle(cx, env.window);
+    let field = "Comment on the pull request";
+    wait_for_label(cx, env.window, field).await;
+
+    let at = label_bounds(cx, env.window, field).center();
+    click_point(cx, env.window, at);
+    input(cx, env.window, "Why?");
+    keystrokes(cx, env.window, "enter");
+    wait_state!(cx, env, |s| general_says(s, "Why?")
+        && s.posts.is_empty()
+        && !has_draft(s));
+    wait_for_text(cx, env.window, "Why?").await;
+
+    // a row that is new in the list is drawn twice in its first frame, in the same place
+    let mut shown = found(cx, env.window, "Why?");
+    shown.dedup();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    let new = top_of(cx, env.window, "Why?");
+    assert!(new > top_of(cx, env.window, "Yes. The new test reproduces it."));
+    assert!(new < label_bounds(cx, env.window, field).top());
+
+    onto_line_two(cx, &env);
+    press(cx, env.window, "c");
+    input(cx, env.window, "Twice?");
+    keystrokes(cx, env.window, "secondary-shift-enter");
+
+    let notice = format!(
+        "{} has a pending review of yours: submit it there, or send this with your review",
+        env.host
+    );
+    wait_for_label(cx, env.window, &notice).await;
+    wait_for_composer(cx, &env, "Twice?").await;
 }

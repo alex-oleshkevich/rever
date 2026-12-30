@@ -16,14 +16,16 @@ mod submit;
 mod thread;
 
 pub use account::{
-    Account, AccountCall, AccountCheck, AccountError, AccountInput, AccountReply, LACKS_PERMISSION,
-    NO_ACCOUNT, NO_TOKEN, REJECTED_TOKEN, Secret, about_account,
+    Account, AccountCall, AccountCheck, AccountError, AccountInput, AccountReply, Checked, Forge,
+    LACKS_PERMISSION, NO_ACCOUNT, NO_TOKEN, REJECTED_TOKEN, Secret, TokenFrom, about_account,
 };
 pub use draft::{
     Anchor, Draft, DraftId, DraftInput, Hunk, LineRef, LineSide, SavedReview, Stored, counterpart,
     move_anchor,
 };
-pub use forge::{DiffRefs, ForgeCall, ForgeProject, ForgeReply, Mr, MrGroups, MrList, reads_as_mr};
+pub use forge::{
+    DiffRefs, ForgeCall, ForgeProject, ForgeReply, Mr, MrGroups, MrList, project_path, reads_as_mr,
+};
 pub use post::{
     ForgeWrite, Outcome, Post, PostCall, PostReply, PostState, arrivals, comparable, highest,
     name_of, outgoing,
@@ -46,7 +48,7 @@ pub use staging::{
 };
 pub use submit::{BrowserDraft, ReviewDraft, Submission, SubmitInput, Verdict};
 pub use thread::{
-    MrInfo, MrState, Note, Spot, Thread, ThreadList, Threads, display_lines, link_url,
+    MrInfo, MrState, Note, Spot, Thread, ThreadList, ThreadSource, Threads, display_lines, link_url,
 };
 
 const DEFAULT_UI_FONT_SIZE: u16 = 14;
@@ -607,7 +609,7 @@ pub enum Effect {
     SaveAccount(Account),
     RemoveAccount(String),
     // removes the checkout of an MR, unless somebody worked in it
-    LeaveMr(Arc<Path>, u64),
+    LeaveMr(Arc<Path>, Forge, u64),
 }
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {

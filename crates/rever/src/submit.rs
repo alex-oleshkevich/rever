@@ -6,7 +6,8 @@ use gpui_kit::{
     component::input::{InputEvent, TextareaState},
 };
 use rever_core::{
-    Anchor, Draft, DraftId, JobId, Load, Review, ReviewId, State, SubmitInput, UiMsg, Verdict,
+    Anchor, Draft, DraftId, Forge, JobId, Load, Review, ReviewId, State, SubmitInput, Target,
+    UiMsg, Verdict,
 };
 
 use crate::drafts::{Place, PlacedDraft};
@@ -39,13 +40,24 @@ pub fn listed<'a>(
     drafts: &'a [PlacedDraft],
     posting: impl Fn(&Draft) -> bool,
 ) -> Listed<'a> {
+    // a GitHub review has one commit, so a draft on an older version has no place in it
+    let one_commit = matches!(
+        review.history,
+        Target::Mr {
+            forge: Forge::GitHub,
+            ..
+        }
+    );
     let (gone, mut sent): (Vec<_>, Vec<_>) = drafts
         .iter()
         .filter(|placed| {
             !matches!(placed.draft.anchor, Anchor::Edit { .. }) && !posting(&placed.draft)
         })
-        // until the files are there every draft looks gone
-        .partition(|placed| review.load == Load::Ready && cannot_be_sent(placed));
+        .partition(|placed| {
+            // until the files are there every draft looks gone
+            (one_commit && placed.draft.outdated)
+                || (review.load == Load::Ready && cannot_be_sent(placed))
+        });
     // after a failure the summary is one of them, and has to be seen at once
     sent.sort_by_key(|placed| placed.draft.anchor != Anchor::General);
     Listed { sent, gone }
@@ -61,17 +73,18 @@ fn cannot_be_sent(placed: &PlacedDraft) -> bool {
     placed.draft.at.is_none() && off_its_line
 }
 
-pub fn done_text(number: u64, comments: usize, verdict: Verdict) -> String {
+pub fn done_text(forge: Forge, number: u64, comments: usize, verdict: Verdict) -> String {
     let done = match verdict {
         Verdict::Comment => "Commented on",
         Verdict::Approve => "Approved",
         Verdict::RequestChanges => "Requested changes on",
     };
+    let name = forge.mr_name(number);
     if comments == 0 {
-        return format!("{done} !{number}");
+        return format!("{done} {name}");
     }
     let noun = if comments == 1 { "comment" } else { "comments" };
-    format!("{done} !{number}, {comments} {noun} posted")
+    format!("{done} {name}, {comments} {noun} posted")
 }
 
 impl EventEmitter<UiMsg> for SubmitForm {}

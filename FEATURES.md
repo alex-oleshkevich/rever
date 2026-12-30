@@ -278,9 +278,12 @@ An MR's files on disk, for the editor and the agent. Needs: E18.
 
 The steps of E13 to E18 and E30 for GitHub (D32). Needs: E30.
 
-- 📋 Accounts with a kind; `gh`, `glab` and `REVER_TOKEN_<HOST>` as token sources; GraphQL `errors`
-- 📋 The GitHub lines of E14 to E17, moved here when each of them is planned
-- 📋 Submit: GraphQL pending review, resumed after a failure; an existing pending review offered for inclusion
+- ✅ Accounts with a kind: github.com, `*.ghe.com` and GitHub Enterprise Server; the token from `REVER_TOKEN_<HOST>`, the keyring or `gh`
+- ✅ The list of pull requests, and opening one with its diff, checkout and "new since your review"
+- ✅ Comments, replies, edits and resolving, in the diff and in the conversation
+- ✅ Submit through one pending review, started over after a failure; your pending review from the browser goes along
+- ✅ History lists the pushes, from the activity of the branch
+- 📋 A run on real GitHub: needs a token and a test repository
 
 ## E19. Remote over ssh (L)
 

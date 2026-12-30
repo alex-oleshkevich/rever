@@ -12,7 +12,7 @@ use crate::review::{
 };
 use crate::submit::{BrowserDraft, Verdict};
 use crate::thread::{MrInfo, ThreadList, load_threads};
-use crate::{Account, Effect, NoticeSource, State, retain_notices, show_notice};
+use crate::{Account, Effect, Forge, NoticeSource, State, retain_notices, show_notice};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiffRefs {
@@ -46,6 +46,7 @@ pub struct MrGroups {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MrList {
+    pub forge: Forge,
     pub project: Arc<str>,
     pub load: Load,
     pub groups: Option<Arc<MrGroups>>,
@@ -101,6 +102,8 @@ pub enum ForgeReply {
         browser: Arc<[BrowserDraft]>,
         lost: Arc<[BrowserDraft]>,
         verdicts: Arc<[Verdict]>,
+        // drafts that the last submit did post
+        posted: Arc<[Draft]>,
     },
 }
 
@@ -128,9 +131,11 @@ fn read_mr(text: &str) -> Option<(Option<&str>, u64)> {
             if !matches!(scheme, "http" | "https") {
                 return None;
             }
+            // a repository can be named `pull`, so the last `/pull/` counts
             let (project, tail) = rest
                 .split_once("/-/merge_requests/")
-                .or_else(|| rest.split_once("/merge_requests/"))?;
+                .or_else(|| rest.split_once("/merge_requests/"))
+                .or_else(|| rest.rsplit_once("/pull/"))?;
             (Some(project), tail.split(['/', '?', '#']).next()?)
         }
     };
@@ -192,7 +197,7 @@ fn remote_url(url: &str) -> Option<RemoteUrl<'_>> {
 }
 
 // the project goes into an API path and a fetch URL, so nothing else gets through
-fn project_path(path: &str) -> Option<&str> {
+pub fn project_path(path: &str) -> Option<&str> {
     let path = path.strip_suffix('/').unwrap_or(path);
     let path = path.strip_suffix(".git").unwrap_or(path);
     let is_name = |part: &str| {
@@ -270,14 +275,16 @@ fn no_match(repo: &Repo) -> String {
     }
 }
 
-fn mr_project(repo: &Repo, accounts: &[Account], typed: Option<&str>) -> Result<String, String> {
-    let mut found = forge_projects(repo, accounts)
-        .into_iter()
-        .map(|from| from.web_address());
+fn mr_project(
+    repo: &Repo,
+    accounts: &[Account],
+    typed: Option<&str>,
+) -> Result<ForgeProject, String> {
+    let mut found = forge_projects(repo, accounts).into_iter();
     match typed {
         None => found.next().ok_or_else(|| no_match(repo)),
         Some(typed) => found
-            .find(|project| project.eq_ignore_ascii_case(typed))
+            .find(|from| from.web_address().eq_ignore_ascii_case(typed))
             .ok_or_else(|| {
                 if accounts
                     .iter()
@@ -324,9 +331,10 @@ pub(crate) fn open_mr(state: &mut State, project_id: ProjectId, text: &str) -> V
     };
 
     match mr_project(repo, &state.settings.accounts, typed) {
-        Ok(project) => {
+        Ok(from) => {
             let target = Target::Mr {
-                project: project.into(),
+                forge: from.account.forge,
+                project: from.web_address().into(),
                 number,
             };
             // typed means ask again, so no refs are carried over from a narrowed review
@@ -367,6 +375,7 @@ pub(crate) fn list_mrs(state: &mut State, project_id: ProjectId) -> Vec<Effect> 
 
     let job_id = JobId(take_id(state));
     let list = MrList {
+        forge: from.account.forge,
         project: project.into(),
         load: Load::Loading { job_id },
         groups,

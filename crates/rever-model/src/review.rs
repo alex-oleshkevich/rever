@@ -10,7 +10,7 @@ use crate::refresh::{Refresh, show_next, stop};
 use crate::staging::{Part, SavedMessage, Staging, Work, drop_landed};
 use crate::submit::Submission;
 use crate::thread::{MrInfo, Threads, load_threads};
-use crate::{Effect, NoticeSource, Settings, State, show_notice};
+use crate::{Effect, Forge, NoticeSource, Settings, State, show_notice};
 
 const MIN_GIT: (u32, u32) = (2, 41);
 const HUGE_CHANGED_LINES: u32 = 5_000;
@@ -48,6 +48,7 @@ pub enum Target {
     },
     // project is the web address, such as gitlab.com/acme/api
     Mr {
+        forge: Forge,
         project: Arc<str>,
         number: u64,
     },
@@ -289,6 +290,7 @@ pub enum GitJob {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Opening {
     pub job_id: JobId,
+    pub forge: Forge,
     pub number: u64,
     pub path: Arc<str>,
     pub line: u32,
@@ -536,7 +538,7 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
                 old.drafts.clone(),
                 old.stored,
                 old.message.clone(),
-                // only opening the whole MR again asks GitLab for its version
+                // only opening the whole MR again asks the forge for its version
                 (old.target != target || target != old.history)
                     .then(|| old.diff_refs.clone())
                     .flatten(),
@@ -578,7 +580,9 @@ pub(crate) fn open_review(state: &mut State, project_id: ProjectId, target: Targ
     });
 
     let call = match &target {
-        Target::Mr { project, number } if diff_refs.is_none() => {
+        Target::Mr {
+            project, number, ..
+        } if diff_refs.is_none() => {
             let accounts = &state.settings.accounts;
             let Some(call) = forge::open_call(&repo, accounts, project, *number) else {
                 let text = forge::no_account(forge::host_of(project), false);
@@ -874,13 +878,12 @@ fn checked_out(
     opening: &Opening,
     result: Result<GitOutput, String>,
 ) -> Vec<Effect> {
-    let number = opening.number;
+    let name = opening.forge.mr_name(opening.number);
     let error = match result {
         Ok(GitOutput::CheckedOut { folder, stays_at }) => {
             if let Some(sha) = stays_at {
                 let sha: String = sha.chars().take(SHORT_SHA).collect();
-                let text =
-                    format!("The checkout of !{number} has your changes, so it stays at {sha}");
+                let text = format!("The checkout of {name} has your changes, so it stays at {sha}");
                 show_notice(state, NoticeSource::Action, text);
             }
             return vec![Effect::OpenInEditor(
@@ -899,7 +902,7 @@ fn checked_out(
         ) => "git: unexpected output".into(),
         Err(error) => error,
     };
-    let text = format!("Couldn't check out !{number}: {error}");
+    let text = format!("Couldn't check out {name}: {error}");
     show_notice(state, NoticeSource::Action, text);
     Vec::new()
 }
@@ -1215,11 +1218,11 @@ pub(crate) fn close_file(state: &mut State, review_id: ReviewId) -> Vec<Effect> 
 pub fn leave_mr(state: &mut State) -> Option<Effect> {
     state.opening = None;
     let review = state.reviews.values().next()?;
-    let Target::Mr { number, .. } = review.history else {
+    let Target::Mr { forge, number, .. } = review.history else {
         return None;
     };
     let repo = repo_path(state, review.project_id)?;
-    Some(Effect::LeaveMr(repo, number))
+    Some(Effect::LeaveMr(repo, forge, number))
 }
 
 pub(crate) fn open_in_editor(
@@ -1234,7 +1237,7 @@ pub(crate) fn open_in_editor(
     let Some(repo) = repo_path(state, review.project_id) else {
         return Vec::new();
     };
-    let Target::Mr { number, .. } = review.history else {
+    let Target::Mr { forge, number, .. } = review.history else {
         return vec![Effect::OpenInEditor(repo.join(&*path), line)];
     };
     let Some(diff_refs) = &review.diff_refs else {
@@ -1249,6 +1252,7 @@ pub(crate) fn open_in_editor(
     let job_id = JobId(take_id(state));
     state.opening = Some(Opening {
         job_id,
+        forge,
         number,
         path,
         line,

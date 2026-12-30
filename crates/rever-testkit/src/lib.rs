@@ -1,9 +1,13 @@
 use std::fmt::Write;
 
+mod github;
 mod gitlab;
 mod mr;
 mod repo;
 
+#[cfg(unix)]
+pub use github::fake_gh;
+pub use github::good_github;
 pub use gitlab::{Answer, FakeGitLab, Request, good, tls_ca};
 pub use mr::{MrOrigin, Publish, build_mr_origin};
 pub use repo::{

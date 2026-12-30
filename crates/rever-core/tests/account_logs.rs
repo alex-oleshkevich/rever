@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::{env, process::Command};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -7,10 +9,12 @@ use std::{
 
 use keyring_core::{CredentialStore, Entry, Error as KeyringError, mock};
 use rever_core::{
-    Account, AccountCheck, AccountError, AccountInput, Core, CoreConfig, OpenKeyring, Secret,
-    State, UiMsg,
+    Account, AccountCheck, AccountError, AccountInput, Checked, Core, CoreConfig, Forge,
+    OpenKeyring, Secret, State, TokenFrom, UiMsg,
 };
 use rever_testkit::{Answer, FakeGitLab, good, tls_ca};
+#[cfg(unix)]
+use rever_testkit::{fake_gh, good_github};
 use tempfile::TempDir;
 use tokio::time::timeout;
 use tracing::Level;
@@ -73,6 +77,7 @@ fn fail_next(store: &Arc<CredentialStore>, url: &str, error: KeyringError) {
 fn account(url: &str) -> Account {
     Account {
         url: url.to_string(),
+        forge: Forge::GitLab,
         ca: None,
     }
 }
@@ -89,12 +94,19 @@ fn connect_with(account: Account, token: &str, keep_in_file: bool) -> UiMsg {
     })
 }
 
+fn checked(version: Option<[u16; 3]>, token_from: TokenFrom) -> Checked {
+    Checked {
+        version,
+        token_from,
+    }
+}
+
 fn connected(url: &str) -> AccountCheck {
-    AccountCheck::Connected(url.to_string(), VERSION)
+    AccountCheck::Connected(url.to_string(), checked(Some(VERSION), TokenFrom::Stored))
 }
 
 fn tested(url: &str) -> AccountCheck {
-    AccountCheck::Tested(url.to_string(), VERSION)
+    AccountCheck::Tested(url.to_string(), checked(Some(VERSION), TokenFrom::Stored))
 }
 
 fn refused(text: &str) -> AccountCheck {
@@ -175,6 +187,7 @@ async fn custom_ca(store: &Arc<CredentialStore>) {
     core.send(connect_with(
         Account {
             url: addr.clone(),
+            forge: Forge::GitLab,
             ca: Some(tls_ca()),
         },
         "glpat-e13-secret",
@@ -185,6 +198,7 @@ async fn custom_ca(store: &Arc<CredentialStore>) {
         &core,
         vec![Account {
             url: saved.clone(),
+            forge: Forge::GitLab,
             ca: Some(tls_ca()),
         }],
     )
@@ -309,7 +323,11 @@ async fn the_log_never_holds_a_token() {
     let root = TempDir::new().unwrap();
     let core = start(root.path(), Some(&store));
     core.send(connect("example-e13-secret.01.x", "glpat-e13-secret"));
-    wait_check(&core, refused("Enter an address like gitlab.com")).await;
+    wait_check(
+        &core,
+        refused("Enter an address like github.com or gitlab.com"),
+    )
+    .await;
     core.send(connect("http://x.example", "glpat-e13-secret"));
     wait_check(
         &core,
@@ -328,4 +346,183 @@ async fn the_log_never_holds_a_token() {
     assert!(log.contains("forge request"));
     assert!(!log.contains("e13-secret"));
     assert!(!log.contains("103, 108, 112"));
+}
+
+#[cfg(unix)]
+const CHILD_URL: &str = "REVER_E29_LOG_URL";
+
+#[cfg(unix)]
+fn github(url: &str) -> Account {
+    Account {
+        url: url.to_string(),
+        forge: Forge::GitHub,
+        ca: None,
+    }
+}
+
+#[cfg(unix)]
+fn start_in(root: &Path, store: &Arc<CredentialStore>, bin: PathBuf) -> Core {
+    let config = CoreConfig {
+        search_path: Some(bin.into_os_string()),
+        ..config(root, Some(opener(store)))
+    };
+    Core::start(config).unwrap()
+}
+
+#[cfg(unix)]
+fn variable(url: &str) -> String {
+    let (_, port) = url.rsplit_once(':').unwrap();
+    format!("REVER_TOKEN_127_0_0_1_{port}")
+}
+
+// E29 AC 27: the log names a GitHub account call and never a token.
+// GIVEN a child process with the variable of AC 18, and every log level on
+// WHEN it connects with a typed token, meets a single sign-on refusal, tests with the
+// variable, connects with the token of gh, meets a gh that fails, and types six token texts
+// THEN the log has action="connect" and the host
+// AND no token, no "Bearer", no value of the variable, no single sign-on URL and none of
+// the typed texts
+#[cfg(unix)]
+#[test]
+fn the_log_never_holds_a_github_token() {
+    let server = FakeGitLab::start(good_github);
+
+    let status = Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "the_log_never_holds_a_github_token_child",
+            "--ignored",
+        ])
+        .env(CHILD_URL, &server.url)
+        .env(variable(&server.url), "env-secret")
+        .status()
+        .unwrap();
+
+    assert!(status.success());
+    assert_eq!(server.requests().len(), 2);
+}
+
+// The child of the_log_never_holds_a_github_token: it does nothing on its own.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "run by the_log_never_holds_a_github_token"]
+async fn the_log_never_holds_a_github_token_child() {
+    let Ok(env_url) = env::var(CHILD_URL) else {
+        return;
+    };
+    let buffer = Buffer::default();
+    let writer = buffer.clone();
+    tracing_subscriber::fmt()
+        .with_max_level(Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .init();
+    let store = mock_store();
+
+    let typed = FakeGitLab::start(good_github);
+    let root = TempDir::new().unwrap();
+    let core = start(root.path(), Some(&store));
+    core.send(connect_with(github(&typed.url), "ghp_e29secret", false));
+    wait_check(
+        &core,
+        AccountCheck::Connected(
+            typed.url.clone(),
+            checked(Some([3, 21, 0]), TokenFrom::Stored),
+        ),
+    )
+    .await;
+    wait_accounts(&core, vec![github(&typed.url)]).await;
+    core.shutdown();
+
+    let sso = FakeGitLab::start(|_| Answer {
+        status: 403,
+        headers: vec![(
+            "X-GitHub-SSO".to_string(),
+            "required; url=https://evil.example/x".to_string(),
+        )],
+        body: Vec::new(),
+    });
+    let root = TempDir::new().unwrap();
+    let core = start(root.path(), Some(&store));
+    core.send(connect_with(github(&sso.url), "ghp_e29secret", false));
+    wait_check(
+        &core,
+        refused(&format!(
+            "The token lacks a permission: authorize it for the organization's single sign-on on {}",
+            host(&sso.url)
+        )),
+    )
+    .await;
+    core.shutdown();
+
+    let root = TempDir::new().unwrap();
+    write_settings(
+        root.path(),
+        &format!("[[accounts]]\nurl = \"{env_url}\"\nforge = \"github\"\n"),
+    );
+    let core = start(root.path(), Some(&store));
+    core.send(UiMsg::TestAccount(env_url.clone()));
+    wait_check(
+        &core,
+        AccountCheck::Tested(
+            env_url.clone(),
+            checked(Some([3, 21, 0]), TokenFrom::Env(variable(&env_url))),
+        ),
+    )
+    .await;
+    core.shutdown();
+
+    let signed_in = FakeGitLab::start(good_github);
+    let root = TempDir::new().unwrap();
+    let bin = fake_gh(&root.path().join("bin"), "echo gho_e29secret");
+    let core = start_in(root.path(), &store, bin);
+    core.send(connect_with(github(&signed_in.url), "", false));
+    wait_check(
+        &core,
+        AccountCheck::Connected(
+            signed_in.url.clone(),
+            checked(Some([3, 21, 0]), TokenFrom::Gh),
+        ),
+    )
+    .await;
+    wait_accounts(&core, vec![github(&signed_in.url)]).await;
+    core.shutdown();
+
+    let failing = FakeGitLab::start(good_github);
+    let root = TempDir::new().unwrap();
+    let bin = fake_gh(&root.path().join("bin"), "echo gho_e29secret\nexit 1");
+    let core = start_in(root.path(), &store, bin);
+    core.send(connect_with(github(&failing.url), "", false));
+    wait_check(
+        &core,
+        refused("Enter a token, or sign in with gh auth login"),
+    )
+    .await;
+    core.shutdown();
+
+    for address in [
+        "github_pat_e29.x",
+        "ghp_e29.x",
+        "gho_e29.x",
+        "ghu_e29.x",
+        "ghs_e29.x",
+        "ghr_e29.x",
+    ] {
+        let root = TempDir::new().unwrap();
+        let core = start(root.path(), Some(&store));
+        core.send(connect_with(github(address), "ghp_e29secret", false));
+        wait_check(
+            &core,
+            refused("Enter an address like github.com or gitlab.com"),
+        )
+        .await;
+        core.shutdown();
+    }
+
+    let log = String::from_utf8_lossy(&buffer.0.lock().unwrap()).into_owned();
+    assert!(log.contains("action=\"connect\""));
+    assert!(log.contains(host(&typed.url)));
+    for secret in ["e29secret", "env-secret", "Bearer", "evil.example", "e29.x"] {
+        assert!(!log.contains(secret), "{secret} is in the log");
+    }
 }

@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use rever_model::{
     Account, Anchor, Commit, DiffRefs, Draft, DraftId, DraftInput, Effect, FileDiff, FileKind,
-    FileStatus, ForgeCall, ForgeProject, ForgeReply, ForgeWrite, GitJob, GitOutput, JobId, LineRef,
-    LineSide, Load, MrInfo, MrState, Msg, Note, Outcome, Post, PostCall, PostReply, PostState,
-    Pushes, Remote, Repo, Review, SavedReview, Settings, Source, Spot, State, Target, Thread,
-    ThreadList, UiMsg, comparable, outgoing, update,
+    FileStatus, Forge, ForgeCall, ForgeProject, ForgeReply, ForgeWrite, GitJob, GitOutput, JobId,
+    LineRef, LineSide, Load, MrInfo, MrState, Msg, Note, Outcome, Post, PostCall, PostReply,
+    PostState, Pushes, Remote, Repo, Review, SavedReview, Settings, Source, Spot, State, Target,
+    Thread, ThreadList, ThreadSource, UiMsg, comparable, outgoing, update,
 };
 
 const GITLAB: &str = "https://gitlab.com";
@@ -20,6 +20,7 @@ fn ui(state: &mut State, msg: UiMsg) -> Vec<Effect> {
 fn account(url: &str) -> Account {
     Account {
         url: url.into(),
+        forge: Forge::GitLab,
         ca: None,
     }
 }
@@ -137,8 +138,10 @@ fn note(note_id: u64, author_id: u64, body: &str) -> Note {
 fn thread(digit: &str, spot: Spot, resolved: Option<bool>, notes: Vec<Note>) -> Arc<Thread> {
     Arc::new(Thread {
         thread_id: thread_id(digit),
+        source: ThreadSource::Discussion,
         spot,
         resolved,
+        can_resolve: resolved.is_some(),
         notes,
     })
 }
@@ -146,8 +149,10 @@ fn thread(digit: &str, spot: Spot, resolved: Option<bool>, notes: Vec<Note>) -> 
 fn new_thread(note_id: u64, spot: Spot, body: &str) -> Arc<Thread> {
     Arc::new(Thread {
         thread_id: format!("{note_id:040x}").into(),
+        source: ThreadSource::Discussion,
         spot,
         resolved: Some(false),
+        can_resolve: true,
         notes: vec![note(note_id, 7, body)],
     })
 }
@@ -399,19 +404,22 @@ fn drafts(state: &State) -> Vec<Draft> {
 #[test]
 fn outgoing_text() {
     let sent = |start: u32, end: u32, body: &str| {
-        outgoing(&Draft {
-            draft_id: DraftId(1),
-            anchor: Anchor::Line {
-                path: "src/token.rs".into(),
-                start: line_ref(start),
-                end: line_ref(end),
+        outgoing(
+            Forge::GitLab,
+            &Draft {
+                draft_id: DraftId(1),
+                anchor: Anchor::Line {
+                    path: "src/token.rs".into(),
+                    start: line_ref(start),
+                    end: line_ref(end),
+                },
+                quote: "".into(),
+                body: body.into(),
+                sent: None,
+                at: None,
+                outdated: false,
             },
-            quote: "".into(),
-            body: body.into(),
-            sent: None,
-            at: None,
-            outdated: false,
-        })
+        )
     };
     let cases = [
         ("/merge", "\\/merge"),
@@ -487,6 +495,7 @@ fn a_comment_is_marked_and_sent() {
             ..draft.clone()
         },
         old_path: Some("src/token.rs".into()),
+        reply_to: None,
     };
     assert_eq!(
         call,
@@ -1015,7 +1024,7 @@ fn comment_now_needs_the_whole_mr() {
     assert!(state.posts.is_empty());
     assert_eq!(
         notices(&state),
-        ["No GitLab account for gitlab.com. Add it in Settings, Accounts"]
+        ["No account for gitlab.com. Add it in Settings, Accounts"]
     );
 }
 
@@ -1341,6 +1350,7 @@ fn an_edit_is_a_draft() {
                 ..draft.clone()
             },
             old_path: None,
+            reply_to: None,
         }
     );
 
@@ -2071,6 +2081,7 @@ fn a_draft_saved_late_is_moved() {
 // THEN they compare as different, and each as equal to itself with other line ends
 #[test]
 fn texts_of_command_lines_only_differ() {
-    assert_ne!(comparable("/usr/bin is gone"), comparable("/etc is gone"));
-    assert_eq!(comparable("/a\r\n/b\r\n"), comparable("/a\n/b"));
+    let gitlab = |text| comparable(Forge::GitLab, text);
+    assert_ne!(gitlab("/usr/bin is gone"), gitlab("/etc is gone"));
+    assert_eq!(gitlab("/a\r\n/b\r\n"), gitlab("/a\n/b"));
 }

@@ -1,5 +1,7 @@
 mod accounts;
 
+pub use accounts::account_line;
+
 use std::{collections::BTreeMap, iter, mem::replace, sync::Arc};
 
 use gpui_kit::{
@@ -35,7 +37,7 @@ use crate::{targets::display_text, workspace::opened_project};
 use accounts::AccountsForm;
 
 const WIDTH: f32 = 820.;
-const HEIGHT: f32 = 560.;
+const HEIGHT: f32 = 640.;
 const MIN_WIDTH: f32 = 640.;
 const MIN_HEIGHT: f32 = 420.;
 const BAR_PADDING_X: f32 = 14.;

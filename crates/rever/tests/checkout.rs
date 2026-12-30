@@ -77,6 +77,16 @@ async fn start(
     setup: Setup,
     serve: impl FnOnce(&MrOrigin) -> Serve,
 ) -> Env {
+    start_forge(cx, setup, "", serve).await
+}
+
+// `forge` is the account's extra settings line
+async fn start_forge(
+    cx: &mut TestAppContext,
+    setup: Setup,
+    forge: &str,
+    serve: impl FnOnce(&MrOrigin) -> Serve,
+) -> Env {
     cx.executor().allow_parking();
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -108,7 +118,7 @@ async fn start(
     if setup.account {
         fs::write(
             config.config_dir.join("settings.toml"),
-            format!("[[accounts]]\nurl = \"{url}\"\n"),
+            format!("[[accounts]]\nurl = \"{url}\"\n{forge}"),
         )
         .unwrap();
         fs::create_dir_all(&config.state_dir).unwrap();
@@ -442,10 +452,7 @@ async fn only_an_account_notice_opens_accounts(cx: &mut TestAppContext) {
     assert!(settings_windows(cx, &env).is_empty());
 
     open_mr(cx, env.window);
-    let text = format!(
-        "No GitLab account for {}. Add it in Settings, Accounts",
-        env.host
-    );
+    let text = format!("No account for {}. Add it in Settings, Accounts", env.host);
     let notice = notice_id(cx, &env, &text);
     wait_tooltip(
         cx,
@@ -563,4 +570,48 @@ async fn settings_still_open_on_appearance(cx: &mut TestAppContext) {
     cx.dispatch_action(env.window, OpenSettings);
 
     wait_page(cx, &env, "Appearance");
+}
+
+// E29 AC 64
+// GIVEN a GitHub pull request open, and a checkout that waits
+// WHEN 150 ms have passed
+// THEN the status bar shows "Checking out #482…"
+// WHEN it ends
+// THEN not
+#[gpui_kit::test]
+async fn a_slow_checkout_of_a_pull_request_is_said(cx: &mut TestAppContext) {
+    let setup = Setup {
+        account: true,
+        editor: true,
+    };
+    let serve = |origin: &MrOrigin| -> Serve { Box::new(origin.github_answer(TOKEN)) };
+    let env = start_forge(cx, setup, "forge = \"github\"\n", serve).await;
+    open_loaded(cx, &env);
+    let waiting: PathBuf = env.dir.path().join("waiting");
+    let gate = env.dir.path().join("gate");
+    script(
+        &env.dir.path().join("bin/before-worktree"),
+        &format!(
+            "case \"$*\" in *'worktree add'*) ;; *) exit 0 ;; esac\n\
+             : > '{}'\n\
+             i=0\n\
+             while [ ! -e '{}' ] && [ $i -lt 1000 ]; do sleep 0.01; i=$((i+1)); done",
+            waiting.display(),
+            gate.display()
+        ),
+    );
+
+    send(
+        cx,
+        &env,
+        UiMsg::OpenInEditor(review_id(&env), "src/log.rs".into(), 1),
+    );
+    wait_until(cx, env.window, "git worktree add", |_, _| waiting.exists());
+    cx.executor().advance_clock(LOADING_DELAY);
+    wait_text(cx, env.window, "Checking out #482…");
+
+    fs::write(&gate, "").unwrap();
+    wait_until(cx, env.window, "the note to go", |window, _| {
+        !shows_text(window, "Checking out #482…")
+    });
 }

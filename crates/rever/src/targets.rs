@@ -83,15 +83,15 @@ pub fn target_label(target: &Target) -> String {
         .to_string(),
         Target::Commit { sha } => short(sha),
         Target::Range { from, to } => format!("{}..{}", short(from), short(to)),
-        Target::Mr { number, .. } => format!("!{number}"),
+        Target::Mr { forge, number, .. } => forge.mr_name(*number),
         Target::Pushes { from, to, .. } => format!("push {} to push {}", from.number, to.number),
     }
 }
 
 pub fn review_label(review: &Review) -> String {
     match (&review.mr, title_target(review)) {
-        (Some(mr), Target::Mr { number, .. }) if !mr.title.is_empty() => {
-            display_text(&format!("!{number} {}", mr.title)).to_string()
+        (Some(mr), Target::Mr { forge, number, .. }) if !mr.title.is_empty() => {
+            display_text(&format!("{} {}", forge.mr_name(*number), mr.title)).to_string()
         }
         _ => target_label(title_target(review)),
     }
@@ -163,10 +163,11 @@ pub fn mr_sections(list: Option<&MrList>, current: &Target) -> [PickerSection; 3
         let items = mrs
             .iter()
             .map(|mr| PickerItem {
-                label: display_text(&format!("!{} {}", mr.number, mr.title)),
+                label: display_text(&format!("{} {}", list.forge.mr_name(mr.number), mr.title)),
                 detail: authored.then(|| display_text(&mr.author)),
                 current: *current
                     == Target::Mr {
+                        forge: list.forge,
                         project: list.project.clone(),
                         number: mr.number,
                     },
@@ -188,21 +189,22 @@ pub fn mr_sections(list: Option<&MrList>, current: &Target) -> [PickerSection; 3
 
 pub fn mr_note(list: Option<&MrList>) -> Option<SharedString> {
     let list = list?;
-    let text: &str = match (&list.load, &list.groups) {
-        (Load::Failed(error), _) => error,
-        (_, None) => "Loading merge requests…",
+    let noun = list.forge.mr_noun();
+    let text = match (&list.load, &list.groups) {
+        (Load::Failed(error), _) => error.to_string(),
+        (_, None) => format!("Loading {noun}s…"),
         (_, Some(groups))
             if groups.review_requested.is_empty()
                 && groups.mine.is_empty()
                 && groups.open.is_empty() =>
         {
-            "No open merge requests"
+            format!("No open {noun}s")
         }
-        (_, Some(groups)) if groups.more => "Only the latest 100 are listed",
+        (_, Some(groups)) if groups.more => "Only the latest 100 are listed".into(),
         _ => return None,
     };
 
-    Some(display_text(text))
+    Some(display_text(&text))
 }
 
 // `group` is the index in `mr_sections`

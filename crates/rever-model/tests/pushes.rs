@@ -4,10 +4,11 @@ use std::sync::Arc;
 
 use rever_model::{
     Account, Anchor, Commit, DiffRefs, Draft, DraftId, DraftInput, Effect, FileDiff, FileKind,
-    FileStatus, ForgeCall, ForgeReply, GitJob, GitOutput, JobId, LineRef, LineSide, Load, MrInfo,
-    MrState, Msg, Note, Outcome, Past, PostReply, Push, Pushes, Rebase, Remote, Repo, Review,
-    ReviewId, SavedReview, Settings, Since, Source, Spot, State, SubmitInput, Target, Thread,
-    ThreadList, UiMsg, Verdict, commit_span, compare, first_new_push, new_target, update,
+    FileStatus, Forge, ForgeCall, ForgeReply, GitJob, GitOutput, JobId, LineRef, LineSide, Load,
+    MrInfo, MrState, Msg, Note, Outcome, Past, PostReply, Push, Pushes, Rebase, Remote, Repo,
+    Review, ReviewId, SavedReview, Settings, Since, Source, Spot, State, SubmitInput, Target,
+    Thread, ThreadList, ThreadSource, UiMsg, Verdict, commit_span, compare, first_new_push,
+    new_target, update,
 };
 
 const GITLAB: &str = "https://gitlab.com";
@@ -52,6 +53,7 @@ fn list() -> ThreadList {
         me: Some(7),
         threads: vec![Arc::new(Thread {
             thread_id: sha("3"),
+            source: ThreadSource::Discussion,
             spot: Spot::Diff(Anchor::Line {
                 path: "src/token.rs".into(),
                 start: LineRef {
@@ -64,6 +66,7 @@ fn list() -> ThreadList {
                 },
             }),
             resolved: Some(false),
+            can_resolve: true,
             notes: vec![Note {
                 note_id: 1130,
                 author_id: 7,
@@ -178,6 +181,7 @@ fn asking() -> (State, JobId) {
         Msg::Settings(Ok(Settings {
             accounts: vec![Account {
                 url: GITLAB.into(),
+                forge: Forge::GitLab,
                 ca: None,
             }],
             ..Settings::default()
@@ -273,6 +277,7 @@ fn check(state: &mut State) {
                 browser: Arc::from([]),
                 lost: Arc::from([]),
                 verdicts: Arc::from([Verdict::Comment, Verdict::Approve]),
+                posted: Arc::from([]),
             },
             ForgeCall::Threads { .. } => ForgeReply::Threads(list()),
             call => panic!("unexpected call: {call:?}"),
@@ -995,6 +1000,19 @@ fn a_failed_fetch_can_be_left_or_retried() {
     the_fetch(&open_target(&mut state, one_and_three(Rebase::Hidden)));
     assert_eq!(review(&state).diff_refs, Some(refs()));
     refresh(&mut state);
+}
+
+// E29 AC 149: an empty list doesn't take away the pushes
+// GIVEN 3, 2 and 1 listed
+// WHEN a refresh brings an empty list
+// THEN the list is still there
+#[test]
+fn an_empty_list_keeps_the_pushes() {
+    let mut state = with_pushes(&[]);
+
+    refreshed(&mut state, refs(), listed(&[]));
+
+    assert_eq!(review(&state).past.pushes, listed(&[3, 2, 1]));
 }
 
 // AC 28: a refresh brings the new list of pushes

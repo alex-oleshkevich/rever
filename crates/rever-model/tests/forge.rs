@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rever_model::{
-    Account, Anchor, Commit, DiffRefs, Draft, DraftInput, Effect, ForgeCall, ForgeProject,
+    Account, Anchor, Commit, DiffRefs, Draft, DraftInput, Effect, Forge, ForgeCall, ForgeProject,
     ForgeReply, GitJob, GitOutput, JobId, LineRef, LineSide, Listing, Load, Mr, MrGroups, MrInfo,
     MrState, Msg, NoticeSource, Part, ProjectId, Pushes, Remote, Repo, Review, SavedReview,
     Settings, Source, State, Target, ThreadList, UiMsg, reads_as_mr, update,
@@ -20,6 +20,7 @@ fn ui(state: &mut State, msg: UiMsg) -> Vec<Effect> {
 fn account(url: &str) -> Account {
     Account {
         url: url.into(),
+        forge: Forge::GitLab,
         ca: None,
     }
 }
@@ -120,6 +121,7 @@ fn call(account_url: &str, project: &str, ssh: Option<&str>, number: u64) -> For
 
 fn mr() -> Target {
     Target::Mr {
+        forge: Forge::GitLab,
         project: "gitlab.com/acme/api".into(),
         number: 482,
     }
@@ -328,19 +330,19 @@ fn a_number_without_an_account_says_why() {
     let cases: [(Remotes, &str); 7] = [
         (
             &[("origin", "https://gitlab.com.evil.example/acme/api")],
-            "No GitLab account for gitlab.com.evil.example. Add it in Settings, Accounts",
+            "No account for gitlab.com.evil.example. Add it in Settings, Accounts",
         ),
         (
             &[("origin", "https://github.com/acme/api")],
-            "No GitLab account for github.com. Add it in Settings, Accounts",
+            "No account for github.com. Add it in Settings, Accounts",
         ),
         (
             &[("origin", "https://h.example:8443/acme/api")],
-            "No GitLab account for h.example:8443. Add it in Settings, Accounts",
+            "No account for h.example:8443. Add it in Settings, Accounts",
         ),
         (
             &[("origin", "git@gitlab-work:acme/api.git")],
-            "No GitLab account for gitlab-work. Add it in Settings, Accounts. \
+            "No account for gitlab-work. Add it in Settings, Accounts. \
              For an ssh alias, add an https remote with the server's real name, then reopen the project",
         ),
         (&[("origin", "/srv/api.git")], no_remote),
@@ -540,7 +542,7 @@ fn a_failure_is_shown_and_retried() {
         notices(&state),
         [(
             NoticeSource::Action,
-            "No GitLab account for gitlab.com. Add it in Settings, Accounts".to_string()
+            "No account for gitlab.com. Add it in Settings, Accounts".to_string()
         )]
     );
 }
@@ -565,7 +567,7 @@ fn a_url_that_cannot_open_says_why() {
         ),
         (
             "https://git.example/a/b/-/merge_requests/1",
-            "No GitLab account for git.example. Add it in Settings, Accounts",
+            "No account for git.example. Add it in Settings, Accounts",
         ),
     ];
 

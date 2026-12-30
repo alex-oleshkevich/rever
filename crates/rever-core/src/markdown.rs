@@ -6,7 +6,7 @@ use std::{
 };
 
 use markdown::{ParseOptions, mdast::Node};
-use rever_model::{display_lines, link_url};
+use rever_model::{Forge, display_lines, link_url};
 
 const TEXT_LIMIT: usize = 64 * 1024;
 const MAX_NESTING: usize = 32;
@@ -25,7 +25,7 @@ struct Tree {
     link_identifiers: Vec<String>,
 }
 
-pub(crate) fn shown(text: &str, project_url: &str) -> Arc<str> {
+pub(crate) fn shown(text: &str, project_url: &str, forge: Forge) -> Arc<str> {
     let too_long = text.len() > TEXT_LIMIT;
     let mut text = display_lines(&text[..text.floor_char_boundary(TEXT_LIMIT)]);
     // the LF that ends the last line kept, when more follows: the parser's time grows with the
@@ -37,7 +37,8 @@ pub(crate) fn shown(text: &str, project_url: &str) -> Arc<str> {
         .filter(|at| at + 1 < text.len());
     if too_long || lines_end.is_some() {
         text.truncate(lines_end.unwrap_or(text.len()));
-        text.push_str("\n\nCut here: the rest is on GitLab");
+        text.push_str("\n\nCut here: the rest is on ");
+        text.push_str(forge.name());
     }
 
     let Some(tree) = measured(&text) else {

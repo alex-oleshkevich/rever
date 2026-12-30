@@ -17,7 +17,7 @@ use tracing::{info, warn};
 const FNV_OFFSET: u64 = 0xcbf29ce484222325;
 const FNV_PRIME: u64 = 0x100000001b3;
 
-// what a submit has on GitLab; in a file of its own, the review's is rewritten meanwhile
+// what a submit has on the forge; in a file of its own, the review's is rewritten meanwhile
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Uploads {
@@ -26,6 +26,9 @@ pub(crate) struct Uploads {
     pub sending: Option<Sending>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub publishing: Option<Publishing>,
+    // GitHub: rever opened the pending review
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub opened: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +44,9 @@ pub(crate) struct Publishing {
     pub newest: u64,
     pub since: u64,
     pub arrived: u64,
+    // GitHub: the node id of the review that is being submitted
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
 }
 
 pub fn replace(target: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -392,7 +398,9 @@ fn target_key(target: &Target) -> String {
         Target::Branch { base, head } => format!("branch {base}...{head}"),
         Target::Commit { sha } => format!("commit {sha}"),
         Target::Range { from, to } => format!("range {from}..{to}"),
-        Target::Mr { project, number } => format!("mr {project}!{number}"),
+        Target::Mr {
+            project, number, ..
+        } => format!("mr {project}!{number}"),
         // never a history, so nothing is saved under it
         Target::Pushes { from, to, .. } => format!(
             "pushes {}..{}",

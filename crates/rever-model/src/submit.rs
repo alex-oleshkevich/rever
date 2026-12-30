@@ -14,7 +14,7 @@ use crate::review::{
 };
 use crate::staging::SavedMessage;
 use crate::thread::load_threads;
-use crate::{Effect, NoticeSource, State, show_notice};
+use crate::{Effect, Forge, NoticeSource, State, retain_notices, show_notice};
 
 // the Submit popover of the open review
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -87,7 +87,7 @@ pub(crate) fn check(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
     if state.submitting(review) {
         return Vec::new();
     }
-    state.submission.problem = None;
+    drop_problem(state);
     ask(state, review_id)
 }
 
@@ -97,19 +97,40 @@ pub(crate) fn checked(state: &mut State, result: Result<ForgeReply, String>) -> 
             browser,
             lost,
             verdicts,
+            posted,
         }) => {
             state.submission.browser = browser;
             state.submission.verdicts = verdicts;
             state.submission.load = Some(Load::Ready);
-            let Some(&review_id) = state.reviews.keys().next() else {
+            let Some(review) = state.reviews.values().next() else {
                 return Vec::new();
             };
-            if lost.is_empty() {
-                return Vec::new();
+            let review_id = review.review_id;
+            // one without a mark was written or edited since, even if it says the same
+            let kept: Vec<Draft> = review
+                .drafts
+                .iter()
+                .filter(|draft| {
+                    draft.sent.is_none()
+                        || !posted
+                            .iter()
+                            .any(|sent| sent.anchor == draft.anchor && sent.body == draft.body)
+                })
+                .cloned()
+                .collect();
+            let mut effects = if kept.len() < review.drafts.len() {
+                // it says that the review may have arrived: it did
+                drop_problem(state);
+                set_drafts(state, review_id, kept)
+            } else {
+                Vec::new()
+            };
+            if !lost.is_empty() {
+                let (taken, text) = take_lost(state, review_id, lost.len(), &lost);
+                show_problem(state, text);
+                effects.extend(taken);
+                effects.extend(move_drafts(state));
             }
-            let (mut effects, text) = take_lost(state, review_id, lost.len(), &lost);
-            show_problem(state, text);
-            effects.extend(move_drafts(state));
             effects
         }
         Ok(
@@ -137,10 +158,19 @@ pub(crate) fn submit(state: &mut State, review_id: ReviewId, input: SubmitInput)
     if !ready {
         return Vec::new();
     }
+    // a GitHub review has one commit, so a draft on an older version has no place in it
+    let one_commit = matches!(
+        review.history,
+        Target::Mr {
+            forge: Forge::GitHub,
+            ..
+        }
+    );
     let named: Vec<Draft> = review
         .drafts
         .iter()
         .filter(|draft| input.draft_ids.contains(&draft.draft_id))
+        .filter(|draft| !(one_commit && draft.outdated))
         .filter(|draft| !matches!(draft.anchor, Anchor::Edit { .. }))
         .filter(|draft| !on_its_way(state, review, &draft.anchor, &draft.body))
         .cloned()
@@ -173,6 +203,7 @@ pub(crate) fn submit(state: &mut State, review_id: ReviewId, input: SubmitInput)
     let Some(review) = state.reviews.get(&review_id) else {
         return Vec::new();
     };
+    let forge = route.from.account.forge;
     let said: Vec<(&Draft, bool)> = review
         .drafts
         .iter()
@@ -182,18 +213,25 @@ pub(crate) fn submit(state: &mut State, review_id: ReviewId, input: SubmitInput)
         })
         .chain(summary.iter().map(|summary| (summary, true)))
         .collect();
-    if let Some(text) = pair(&said, &state.submission.browser, &input.browser) {
+    if let Some(text) = pair(forge, &said, &state.submission.browser, &input.browser) {
         show_problem(state, text);
         return Vec::new();
     }
 
-    let newest = review.threads.found.as_ref().map_or(0, highest);
+    let mark = |anchor: &Anchor| {
+        let found = review.threads.found.as_ref();
+        found.map_or(0, |found| highest(found, anchor))
+    };
     // the summary is sent first
     let marked: Vec<Draft> = summary
         .iter()
         .chain(&named)
         .map(|draft| Draft {
-            sent: Some(newest),
+            // what an earlier try left on GitHub can go public in the browser: the first mark finds it
+            sent: draft
+                .sent
+                .filter(|_| one_commit)
+                .or_else(|| Some(mark(&draft.anchor))),
             ..draft.clone()
         })
         .collect();
@@ -235,6 +273,7 @@ pub(crate) fn submit(state: &mut State, review_id: ReviewId, input: SubmitInput)
 
 // an outdated draft's note can be anywhere, so equal texts can't be told apart: send neither
 pub(crate) fn pair(
+    forge: Forge,
     drafts: &[(&Draft, bool)],
     browser: &[BrowserDraft],
     goes: &[u64],
@@ -245,12 +284,11 @@ pub(crate) fn pair(
             .filter(|(draft, _)| !matches!(draft.anchor, Anchor::Edit { .. }))
     };
     let said: Vec<(String, bool)> = own()
-        .map(|&(draft, goes)| (comparable(&outgoing(draft)), goes))
-        .chain(
-            browser
-                .iter()
-                .map(|draft| (comparable(&draft.body), goes.contains(&draft.draft_note_id))),
-        )
+        .map(|&(draft, goes)| (comparable(forge, &outgoing(forge, draft)), goes))
+        .chain(browser.iter().map(|draft| {
+            let said = comparable(forge, &draft.body);
+            (said, goes.contains(&draft.draft_note_id))
+        }))
         .collect();
 
     let (_, &(outdated, _)) = own().enumerate().find(|&(index, &(draft, draft_goes))| {
@@ -312,7 +350,7 @@ pub(crate) fn unseen(
     history: &Target,
     outcome: Outcome,
 ) -> Vec<Effect> {
-    let Target::Mr { number, .. } = history else {
+    let Target::Mr { forge, number, .. } = history else {
         return Vec::new();
     };
     let text = reason(history, &outcome);
@@ -320,7 +358,7 @@ pub(crate) fn unseen(
     let text = if matches!(outcome, Outcome::Moved) {
         text
     } else {
-        format!("!{number}: {text}")
+        format!("{}: {text}", forge.mr_name(*number))
     };
     show_notice(state, NoticeSource::Action, text);
     if let Outcome::Missing(_, lost) = outcome {
@@ -393,7 +431,10 @@ fn ask_drafts(state: &mut State, review_id: ReviewId) -> Vec<Effect> {
     let Some(review) = state.reviews.get(&review_id) else {
         return Vec::new();
     };
-    let Target::Mr { project, number } = &review.history else {
+    let Target::Mr {
+        project, number, ..
+    } = &review.history
+    else {
         return Vec::new();
     };
     let Some(repo) = ready_repo(state, review.project_id) else {
@@ -448,7 +489,12 @@ fn review_draft(review: &Review, draft: Draft) -> ReviewDraft {
 }
 
 fn reason(history: &Target, outcome: &Outcome) -> String {
-    let Target::Mr { project, number } = history else {
+    let Target::Mr {
+        forge,
+        project,
+        number,
+    } = history
+    else {
         return String::new();
     };
     match outcome {
@@ -460,8 +506,15 @@ fn reason(history: &Target, outcome: &Outcome) -> String {
             host_of(project)
         ),
         Outcome::Moved => format!(
-            "!{number} has new commits and nothing was posted: check your comments, then submit again"
+            "{} has new commits and nothing was posted: check your comments, then submit again",
+            forge.mr_name(*number)
         ),
+    }
+}
+
+fn drop_problem(state: &mut State) {
+    if let Some(problem) = state.submission.problem.take() {
+        retain_notices(state, |notice| notice.text != problem);
     }
 }
 

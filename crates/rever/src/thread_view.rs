@@ -16,7 +16,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px, rems,
 };
-use rever_core::{Anchor, DraftId, Note, link_url};
+use rever_core::{Anchor, DraftId, Note, Thread, ThreadSource, link_url};
 use rever_ui::{Palette, inset_ring, menu, text_button};
 
 use crate::{
@@ -199,12 +199,14 @@ pub fn thread_block(
                 .any(|quote| *quote != note.body);
             let own_buttons = rows.is_empty();
             let shown = (own_buttons || newer)
-                .then(|| note_content(note, &thread.thread_id, own_buttons, look, &pane, cx));
+                .then(|| note_content(note, thread, own_buttons, look, &pane, cx));
             shown.into_iter().chain(rows)
         })
     });
     let replies = open.then(|| pending(None));
-    let acts = open.then(|| actions(item, look, pane.clone(), cx));
+    let acts = open
+        .then(|| actions(item, look, pane.clone(), cx))
+        .flatten();
 
     let content = v_flex()
         .id(("thread-block", first.note_id))
@@ -219,7 +221,7 @@ pub fn thread_block(
 
 fn note_content(
     note: &Note,
-    thread_id: &Arc<str>,
+    thread: &Thread,
     with_buttons: bool,
     look: &ThreadLook,
     pane: &WeakEntity<ReviewPane>,
@@ -227,7 +229,8 @@ fn note_content(
 ) -> AnyElement {
     let palette = *cx.global::<Palette>();
     let deleting = look.deleting.contains(&note.note_id);
-    let own = look.me == Some(note.author_id);
+    // rever can't change the summary of a review
+    let own = look.me == Some(note.author_id) && thread.source != ThreadSource::Summary;
     let group = SharedString::from(format!("note-{}", note.note_id));
     let small = |text: &'static str| {
         div()
@@ -236,8 +239,15 @@ fn note_content(
             .child(text)
             .test_text(text)
     };
-    let buttons = (with_buttons && own && !deleting)
-        .then(|| note_buttons(note.note_id, thread_id, group.clone(), pane.clone(), cx));
+    let buttons = (with_buttons && own && !deleting).then(|| {
+        note_buttons(
+            note.note_id,
+            &thread.thread_id,
+            group.clone(),
+            pane.clone(),
+            cx,
+        )
+    });
 
     v_flex()
         .group(group)
@@ -321,9 +331,13 @@ fn actions(
     look: &ThreadLook,
     pane: WeakEntity<ReviewPane>,
     cx: &App,
-) -> AnyElement {
+) -> Option<AnyElement> {
     let thread = &item.thread;
     let note_id = thread.notes[0].note_id;
+    let takes_replies = match thread.source {
+        ThreadSource::Discussion | ThreadSource::Review => true,
+        ThreadSource::Conversation | ThreadSource::Summary => false,
+    };
     let reply = look
         .composer
         .as_ref()
@@ -342,7 +356,7 @@ fn actions(
             pane.clone(),
             cx,
         )),
-        None => (!replied).then(|| {
+        None => (takes_replies && !replied).then(|| {
             let thread_id = thread.thread_id.clone();
             let pane = pane.clone();
             field_button(("reply", note_id), "Reply", "Reply", cx)
@@ -355,19 +369,25 @@ fn actions(
                 .into_any_element()
         }),
     };
-    let resolve = thread.resolved.map(|resolved| {
-        let thread_id = thread.thread_id.clone();
-        let label = if resolved { "Unresolve" } else { "Resolve" };
-        text_button(("resolve", note_id), label, cx)
-            .disabled(look.resolving)
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                pane.update(cx, |pane, cx| pane.resolve(&thread_id, !resolved, cx))
-                    .ok();
-            })
-    });
+    let resolve = thread
+        .resolved
+        .filter(|_| thread.can_resolve)
+        .map(|resolved| {
+            let thread_id = thread.thread_id.clone();
+            let label = if resolved { "Unresolve" } else { "Resolve" };
+            text_button(("resolve", note_id), label, cx)
+                .disabled(look.resolving)
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    pane.update(cx, |pane, cx| pane.resolve(&thread_id, !resolved, cx))
+                        .ok();
+                })
+        });
 
-    h_flex()
+    if field.is_none() && resolve.is_none() {
+        return None;
+    }
+    let row = h_flex()
         .max_w(px(CONTENT_MAX_WIDTH))
         .items_end()
         .gap(px(ACTIONS_GAP))
@@ -375,8 +395,8 @@ fn actions(
         .pl(px(PADDING_LEFT))
         .pr(px(PADDING_RIGHT))
         .child(div().flex_1().min_w_0().children(field))
-        .children(resolve)
-        .into_any_element()
+        .children(resolve);
+    Some(row.into_any_element())
 }
 
 pub fn note_text(id: ElementId, shown: &Arc<str>, project_url: &Arc<str>) -> AnyElement {

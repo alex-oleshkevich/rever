@@ -26,9 +26,9 @@ pub struct Past {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Push {
-    // GitLab's version number, from 1
+    // from 1; on GitLab the version's number
     pub number: u32,
-    // "2026-01-07 14:05" as GitLab wrote it, or ""
+    // "2026-01-07 14:05" as the forge wrote it, or ""
     pub at: Arc<str>,
     pub diff_refs: DiffRefs,
 }
@@ -77,12 +77,15 @@ pub fn first_new_push(past: &Past) -> Option<u32> {
     (newest > 0).then(|| pushes[newest].number + 1)
 }
 
-// a failed read must not take away a list that is there
+// a failed read must not take away a list that is there, nor an activity of GitHub's that doesn't
+// have the newest head yet
 pub(crate) fn take_pushes(review: &mut Review, pushes: Pushes) {
-    if !matches!(
-        (&review.past.pushes, &pushes),
-        (Pushes::Listed(_), Pushes::Failed(_))
-    ) {
+    let keeps = match (&review.past.pushes, &pushes) {
+        (Pushes::Listed(_), Pushes::Failed(_)) => true,
+        (Pushes::Listed(old), Pushes::Listed(new)) => new.is_empty() && !old.is_empty(),
+        _ => false,
+    };
+    if !keeps {
         review.past.pushes = pushes;
     }
 }
@@ -94,7 +97,12 @@ pub(crate) fn fetch_call(
     history: &Target,
     target: &Target,
 ) -> Option<ForgeCall> {
-    let (Target::Mr { project, number }, Target::Pushes { from, to, .. }) = (history, target)
+    let (
+        Target::Mr {
+            project, number, ..
+        },
+        Target::Pushes { from, to, .. },
+    ) = (history, target)
     else {
         return None;
     };

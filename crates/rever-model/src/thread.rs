@@ -44,12 +44,25 @@ pub struct Note {
     pub body: Arc<str>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadSource {
+    // GitLab's: every note on it counts in one row of ids
+    Discussion,
+    // GitHub's three, each with its own row of ids
+    Review,
+    Conversation,
+    Summary,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Thread {
     pub thread_id: Arc<str>,
+    pub source: ThreadSource,
     pub spot: Spot,
-    // None: GitLab can't resolve it
+    // None: nobody can resolve it
     pub resolved: Option<bool>,
+    // you can, or unresolve it if it is resolved
+    pub can_resolve: bool,
     pub notes: Vec<Note>,
 }
 
@@ -115,7 +128,10 @@ pub(crate) fn load_threads(state: &mut State, review_id: ReviewId) -> Vec<Effect
         return Vec::new();
     };
     // a narrowed review has another target, the history stays the MR
-    let Target::Mr { project, number } = &review.history else {
+    let Target::Mr {
+        project, number, ..
+    } = &review.history
+    else {
         return Vec::new();
     };
     let number = *number;

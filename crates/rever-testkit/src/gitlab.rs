@@ -14,6 +14,7 @@ pub struct Request {
     pub method: String,
     pub path: String,
     pub authorization: Option<String>,
+    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
 
@@ -161,6 +162,7 @@ fn read_request(stream: impl Read) -> Option<Request> {
     let method = words.next()?.to_owned();
     let path = words.next()?.to_owned();
     let mut authorization = None;
+    let mut headers = Vec::new();
     let mut length = 0;
     loop {
         line.clear();
@@ -173,6 +175,7 @@ fn read_request(stream: impl Read) -> Option<Request> {
                 method,
                 path,
                 authorization,
+                headers,
                 body,
             });
         }
@@ -185,6 +188,7 @@ fn read_request(stream: impl Read) -> Option<Request> {
         if name.eq_ignore_ascii_case("content-length") {
             length = value.trim().parse().ok()?;
         }
+        headers.push((name.to_ascii_lowercase(), value.trim().to_owned()));
     }
 }
 

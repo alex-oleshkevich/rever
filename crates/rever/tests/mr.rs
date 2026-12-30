@@ -16,14 +16,15 @@ use gpui_kit::{
 use rever::targets::{active_review, mr_note, mr_sections, target_items};
 use rever::workspace::{Workspace, apply_settings, bind_keys};
 use rever_core::{
-    Core, CoreConfig, JobId, Listing, Load, Mr, MrGroups, MrList, ProjectLoad, Settings, Source,
-    State, Target, UiMsg, target_choices,
+    Core, CoreConfig, Forge, JobId, Listing, Load, Mr, MrGroups, MrList, ProjectLoad, Settings,
+    Source, State, Target, UiMsg, target_choices,
 };
 use rever_testkit::{Answer, FakeGitLab, MrOrigin, build_mr_origin, own_git};
 use rever_ui::{Metrics, PickerItem, PickerSection};
 use tempfile::TempDir;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+const LOADING_DELAY: Duration = Duration::from_millis(150);
 const QUIET: Duration = Duration::from_millis(300);
 
 const METRICS: Metrics = Metrics {
@@ -96,6 +97,26 @@ async fn start_with<R>(
     serve: impl FnOnce(&MrOrigin) -> FakeGitLab,
     receiver: fn(&Core) -> R,
 ) -> Env<R> {
+    let account = accounts.then_some(("", "glpat-e14-secret"));
+    start_account(cx, account, serve, receiver).await
+}
+
+async fn start_github<R>(
+    cx: &mut TestAppContext,
+    serve: impl FnOnce(&MrOrigin) -> FakeGitLab,
+    receiver: fn(&Core) -> R,
+) -> Env<R> {
+    let account = Some(("forge = \"github\"\n", "ghp_e29secret"));
+    start_account(cx, account, serve, receiver).await
+}
+
+// the account's extra settings line and its stored token
+async fn start_account<R>(
+    cx: &mut TestAppContext,
+    account: Option<(&str, &str)>,
+    serve: impl FnOnce(&MrOrigin) -> FakeGitLab,
+    receiver: fn(&Core) -> R,
+) -> Env<R> {
     init_app(cx);
     let dir = TempDir::new().unwrap();
     let origin = build_mr_origin(dir.path());
@@ -114,16 +135,16 @@ async fn start_with<R>(
         keyring: None,
     };
     fs::create_dir_all(&config.config_dir).unwrap();
-    if accounts {
+    if let Some((forge, token)) = account {
         fs::write(
             config.config_dir.join("settings.toml"),
-            format!("[[accounts]]\nurl = \"{url}\"\n"),
+            format!("[[accounts]]\nurl = \"{url}\"\n{forge}"),
         )
         .unwrap();
         fs::create_dir_all(&config.state_dir).unwrap();
         fs::write(
             config.state_dir.join("tokens.json"),
-            format!(r#"{{"{url}":"glpat-e14-secret"}}"#),
+            format!(r#"{{"{url}":"{token}"}}"#),
         )
         .unwrap();
     }
@@ -417,10 +438,7 @@ async fn without_an_account_the_review_stays(cx: &mut TestAppContext) {
     let button = label(cx, env.window, "target-picker");
     open_mr(cx, env.window, "!482");
 
-    let notice = format!(
-        "No GitLab account for {}. Add it in Settings, Accounts",
-        env.host
-    );
+    let notice = format!("No account for {}. Add it in Settings, Accounts", env.host);
     wait_for_label(cx, env.window, &notice).await;
     assert_eq!(label(cx, env.window, "target-picker"), button);
     assert!(
@@ -522,6 +540,7 @@ fn listed_mr_entry(number: u64, title: &str, author: &str) -> Mr {
 
 fn list_of(load: Load, groups: Option<MrGroups>) -> MrList {
     MrList {
+        forge: Forge::GitLab,
         project: "gitlab.com/acme/api".into(),
         load,
         groups: groups.map(Arc::new),
@@ -605,6 +624,7 @@ fn the_sections_of_the_list() {
     }
 
     let open = Target::Mr {
+        forge: Forge::GitLab,
         project: "gitlab.com/acme/api".into(),
         number: 482,
     };
@@ -833,4 +853,171 @@ async fn every_row_opens_its_target(cx: &mut TestAppContext) {
         .await
         .unwrap();
     assert_eq!(asked(), 2);
+}
+
+fn github_list(load: Load, groups: Option<MrGroups>) -> MrList {
+    MrList {
+        forge: Forge::GitHub,
+        project: "github.com/acme/api".into(),
+        ..list_of(load, groups)
+    }
+}
+
+// E29 AC 63
+// GIVEN a GitHub list: a first load, a ready and empty one, and a ready one with #482 open
+// WHEN the sections and the note are made
+// THEN the notes are "Loading pull requests…" and "No open pull requests"
+// AND the rows are "#482 Fix token refresh race", "#475 …" and "#468 …", with #482 current
+#[test]
+fn the_sections_of_a_github_list() {
+    let empty = MrGroups {
+        review_requested: Vec::new(),
+        mine: Vec::new(),
+        open: Vec::new(),
+        more: false,
+    };
+    let loading = github_list(Load::Loading { job_id: JobId(1) }, None);
+    assert_eq!(
+        mr_note(Some(&loading)).as_deref(),
+        Some("Loading pull requests…")
+    );
+    let nothing = github_list(Load::Ready, Some(empty));
+    assert_eq!(
+        mr_note(Some(&nothing)).as_deref(),
+        Some("No open pull requests")
+    );
+
+    let open = Target::Mr {
+        forge: Forge::GitHub,
+        project: "github.com/acme/api".into(),
+        number: 482,
+    };
+    let ready = github_list(Load::Ready, Some(full_groups("Fix token refresh race")));
+    let mut expected = full_sections("#482 Fix token refresh race");
+    expected[1].items[0].label = "#475 Cache the tenant lookup".into();
+    expected[2].items[0].label = "#468 Document the retry limits".into();
+    assert_eq!(mr_sections(Some(&ready), &open), expected);
+}
+
+async fn wait_for_row(cx: &mut TestAppContext, window: AnyWindowHandle, wanted: &str) {
+    cx.wait_for(window, TIMEOUT, |window, _| {
+        window
+            .find_all_by_role(Role::ListBoxOption)
+            .iter()
+            .any(|row| row.label() == Some(wanted))
+    })
+    .await;
+}
+
+async fn wait_for_button(cx: &mut TestAppContext, window: AnyWindowHandle, wanted: &str) {
+    cx.wait_for(window, TIMEOUT, |window, _| {
+        window
+            .try_find("target-picker")
+            .is_some_and(|button| button.label() == Some(wanted))
+    })
+    .await;
+}
+
+// E29 AC 63
+// GIVEN a GitHub account, and the server holds the first list
+// WHEN the target picker is opened
+// THEN "Loading pull requests…" shows
+// WHEN the list is released
+// THEN "#482 Fix token refresh race devbot" is listed
+// WHEN it is clicked
+// THEN the button "target-picker" reads "#482 Fix token refresh race"
+#[gpui_kit::test]
+async fn a_listed_pull_request_opens(cx: &mut TestAppContext) {
+    let (release, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let asked = AtomicUsize::new(0);
+    let serve = move |origin: &MrOrigin| {
+        let answer = origin.github_answer("ghp_e29secret");
+        FakeGitLab::start(move |request| {
+            if request.path == "/api/graphql" && asked.fetch_add(1, Ordering::SeqCst) == 0 {
+                let _ = held.lock().unwrap().recv();
+            }
+            answer(request)
+        })
+    };
+    let env = start_github(cx, serve, Core::state).await;
+
+    click(cx, env.window, "target-picker");
+    wait_for_text(cx, env.window, "Loading pull requests…").await;
+    release.send(()).unwrap();
+    wait_for_row(cx, env.window, "#482 Fix token refresh race devbot").await;
+
+    click_row(cx, env.window, |row| {
+        row == "#482 Fix token refresh race devbot"
+    });
+    wait_for_button(cx, env.window, "#482 Fix token refresh race").await;
+}
+
+// E29 AC 63
+// GIVEN a GitHub account with no open pull request
+// WHEN the target picker is opened
+// THEN "No open pull requests" shows
+#[gpui_kit::test]
+async fn an_empty_github_list_says_so(cx: &mut TestAppContext) {
+    let serve = |origin: &MrOrigin| {
+        let answer = origin.github_answer("ghp_e29secret");
+        FakeGitLab::start(move |request| {
+            if request.path == "/api/graphql" {
+                let none = r#"{"data":{"requested":{"nodes":[]},"mine":{"nodes":[]},"repository":{"pullRequests":{"nodes":[]}}}}"#;
+                return Answer {
+                    status: 200,
+                    headers: vec![("Content-Type".into(), "application/json".into())],
+                    body: none.into(),
+                };
+            }
+            answer(request)
+        })
+    };
+    let env = start_github(cx, serve, Core::state).await;
+
+    click(cx, env.window, "target-picker");
+
+    wait_for_text(cx, env.window, "No open pull requests").await;
+}
+
+// E29 AC 64
+// GIVEN a GitHub account, and the server holds the pull request
+// WHEN "#482" is opened
+// THEN "Loading #482…" shows
+// WHEN the server answers
+// THEN the button "target-picker" reads "#482 Fix token refresh race"
+// AND the Overview has "Comment on the pull request"
+#[gpui_kit::test]
+async fn a_pull_request_is_shown(cx: &mut TestAppContext) {
+    let (release, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let asked = AtomicUsize::new(0);
+    let serve = move |origin: &MrOrigin| {
+        let answer = origin.github_answer("ghp_e29secret");
+        FakeGitLab::start(move |request| {
+            if request.path.ends_with("/pulls/482") && asked.fetch_add(1, Ordering::SeqCst) == 0 {
+                let _ = held.lock().unwrap().recv();
+            }
+            answer(request)
+        })
+    };
+    let mut env = start_github(cx, serve, Core::state).await;
+
+    open_mr(cx, env.window, "#482");
+    within(
+        cx,
+        env.state.wait_for(|s| {
+            active_review(s).is_some_and(|review| matches!(review.load, Load::Loading { .. }))
+        }),
+    )
+    .await
+    .unwrap();
+    settle(cx, env.window);
+    // the note waits before it shows, on the test's clock
+    cx.executor().advance_clock(LOADING_DELAY);
+    wait_for_text(cx, env.window, "Loading #482…").await;
+
+    release.send(()).unwrap();
+    wait_for_button(cx, env.window, "#482 Fix token refresh race").await;
+    wait_for_label(cx, env.window, "Comment on the pull request").await;
 }

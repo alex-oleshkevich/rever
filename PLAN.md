@@ -78,7 +78,7 @@ Status: design approved for planning. Reviewed by Gemini 4 Neon twice on 2026-12
    - Marking a file viewed collapses it. "Hide viewed files" in the palette removes viewed files from the Changes list and Go to file and keeps them collapsed in the diff; the status bar says so while it's on.
 10. **Changes since my last review, and between pushes**
     - A diff from the last head you reviewed to the current head. In History, the new commits carry a dot, and "Select new since last review" picks them.
-    - History lists every push above the commits, newest first. Checking two pushes compares them, hiding changes that only come from a rebase onto a newer base (right-click to show them). This is what keeps force-pushes from agents reviewable. On GitLab the list is the merge request's versions, so it is complete, also for the time rever was closed. Where a forge has no such list, rever keeps the heads it has seen: best effort.
+    - History lists every push above the commits, newest first. Checking two pushes compares them, hiding changes that only come from a rebase onto a newer base (right-click to show them). This is what keeps force-pushes from agents reviewable. On GitLab the list is the merge request's versions, so it is complete, also for the time rever was closed. On GitHub it is the activity of the branch, up to its last 100 entries; a deleted fork has none. Where a forge has no such list, rever keeps the heads it has seen: best effort.
 11. **Hand-back to the coder**
     - An MR gets the forge review: any human or agent coder reads the comments there.
     - A branch or uncommitted work gets **Export review**: a markdown task copied to the clipboard or saved to a file you pick. Rever never writes into the repository on its own.
@@ -236,7 +236,7 @@ The Diff keys that are a single letter or bracket work while the sidebar has the
 | Appearance | user | Theme (System, Dark, Light; System follows the desktop and is the default), UI font and code font (System or an installed one) with their sizes, status bar |
 | Diff | user, project | Diff view, hide whitespace, context lines, collapse generated files; single-key shortcuts (user only, applied at once) |
 | Assistant | user, project | Agent. In project scope also the agent's session options (model, effort), overriding the agent page |
-| Accounts | user | GitLab accounts: URL, token (keyring), custom CA certificate, Test, Remove |
+| Accounts | user | GitLab and GitHub accounts: URL, service, token (keyring), custom CA certificate, Test, Remove |
 | Remotes | user | ssh hosts and repo paths, Test |
 | Terminal | user | Shell and its arguments; empty means the login shell (`$SHELL`), or PowerShell on Windows |
 | Agents → *each agent* | user | Name, Run on (this computer or a remote), Command, Arguments, Environment (secret values go to the keyring), then the agent's session options with Refresh (see §7). Remove agent |
@@ -332,7 +332,8 @@ flowchart LR
 
   | Forge | MR head |
   |---|---|
-  | GitHub, Forgejo, Gitea | `refs/pull/N/head` |
+  | GitHub | the commit `head.sha`, fetched from the account's address or the ssh remote: `refs/pull/N/head` can move between the answer and the fetch |
+  | Forgejo, Gitea | `refs/pull/N/head` |
   | GitLab | the commit `diff_refs.head_sha`, fetched from the account's address or the ssh remote. `refs/merge-requests/N/head` is deleted 14 days after a merge or close. No base ref: the base is an ancestor of the head |
 
 - **Hooks never run:** every fetch and checkout runs with `-c core.hooksPath=<an empty directory>`, since a repository can point its hooks into its own tree (husky) and an MR would then run its code on checkout. Hooks that a git config defines (`hook.<name>.command`) ignore that option, so fetch and checkout also switch off each event they can fire: `reference-transaction`, `post-checkout` and `post-index-change`. Every git command about a checkout reads no attributes, so an MR can't choose a filter, and LFS files stay pointers. A git command that *you* run in the checkout runs your hooks as anywhere; with a relative `core.hooksPath` those are the MR's files.
@@ -405,7 +406,7 @@ Rever's drafts are local until Submit, so "Comment now" never collides with a re
 
 | Forge | How the review is submitted |
 |---|---|
-| GitHub | GraphQL, because REST can't carry replies or file-level comments: `addPullRequestReview`, then `addPullRequestReviewThread` (line or file) and `addPullRequestReviewThreadReply` for each draft, then `submitPullRequestReview` with the verdict and summary. Until that last call the review is pending and only you can see it; rever stores its id, and a failed submit resumes it. Each user can have only one pending review: if one exists (for example, started in the browser), rever shows its comments and offers to include them or discard it |
+| GitHub | GraphQL, because REST can't carry replies or file-level comments: `addPullRequestReview`, then `addPullRequestReviewThread` (line or file) and `addPullRequestReviewThreadReply` for each draft, then `submitPullRequestReview` with the verdict and one text: the summary, then your general drafts. Until that last call the review is pending and only you can see it, so the review appears whole or not at all. What a failed submit left there rever deletes, by the ids it saved, and starts over. Each user can have only one pending review: if you started one in the browser, the popover shows its comments and they go along; rever never deletes them. A review has one commit, so drafts written on an older version stay out: Comment now sends them |
 | GitLab | The summary becomes a general draft note, then each draft becomes a draft note, then one `bulk_publish`; an approval is a separate call afterwards. Your drafts made in the browser are listed first and go along. The ids of the draft notes, the upload on its way and a mark for the running publish are in a file next to the review's, so a failed submit resumes and a lost answer posts nothing twice: while the last publish may still be running, rever sends nothing for up to 150 s. Before GitLab 19.7 `bulk_publish` can't be told which drafts to publish: rever stops if one is there that the popover didn't show. What stays open there, as on GitLab's own page: a draft you save in the browser in the moment of the submit can be published unseen, or deleted without being published |
 | Forgejo / Gitea | One `POST /pulls/{n}/reviews` call with its comments, `commit_id` and the event |
 
@@ -425,7 +426,8 @@ Rever's drafts are local until Submit, so "Comment now" never collides with a re
 ### Auth and TLS
 
 - Tokens live in the OS keyring: Secret Service on Linux, Keychain on macOS, Credential Manager on Windows.
-- When the keyring can't store a token (there is none, it is locked, or it fails), rever says so and offers a file that only your user can read: `tokens.json` in the state directory, mode `0600`. `REVER_TOKEN_<HOST>`, `gh` and `glab` as token sources come with GitHub (E29).
+- When the keyring can't store a token (there is none, it is locked, or it fails), rever says so and offers a file that only your user can read: `tokens.json` in the state directory, mode `0600`. A token comes from `REVER_TOKEN_<HOST>` (`REVER_TOKEN_GITHUB_COM`), then the stored one, then for GitHub the sign-in of `gh` (`gh auth token`), which is asked each time and never stored. The account's row names the source when it isn't the stored one, and so does a refusal.
+- GitHub (github.com, `*.ghe.com`, GitHub Enterprise Server): a classic token with the scope `repo`, or `public_repo` for public repositories only, or a fine-grained one with at least Pull requests: Read and Contents: Read.
 - GitLab: a personal access token with the scope `api`, or a fine-grained one with at least Metadata: Read; opening a merge request also needs Merge Request: Read and Code: Download, and listing them and telling your own comments apart User: Read; answering also needs Merge Request: Create and Update, and deleting your comments Merge Request: Delete. Submitting a review needs User: Read and Merge Request: Read and Update, and an approval Merge Request: Approve.
 - One account per URL; connecting it again replaces token and CA. `http://` only to this computer and never through a proxy; redirects aren't followed.
 - Tokens never go in `settings.toml`.
@@ -541,8 +543,8 @@ Memory: ≤ 150 MB idle on a typical MR (a guess until measured), ≤ 1 GB on th
 | Token lacks a scope | The error names the scopes rever needs and links to Accounts |
 | Rate limited (429, or GraphQL `RATE_LIMITED`) | Backoff using `Retry-After`, with the wait shown in the status bar |
 | Offline | Cached reviews open read-only and drafting works. Submit is disabled until the forge answers again |
-| Submit fails partway | GitHub's comments sit in a pending review only you can see, and the retry resumes it. GitLab resumes from the uploaded draft notes, and waits while the last submit may still be arriving. Forgejo submits in one call. Nothing is half-posted for others |
-| GitHub: a pending review already exists | Rever shows its comments and lets you include them or discard it |
+| Submit fails partway | GitHub's comments sit in a pending review only you can see, and the retry replaces them. GitLab resumes from the uploaded draft notes, and waits while the last submit may still be arriving. Forgejo submits in one call. Nothing is half-posted for others |
+| GitHub: a pending review already exists | The Submit popover shows its comments, and they go along. Comment now says that GitHub refuses it until then |
 | The MR is merged or closed | The Overview header says so; only Comment is offered |
 | GitLab: no `diff_refs` yet, or the fork's branch is gone | The review shows "Couldn't load" with the forge's reason and Retry |
 | The head moves during a review | The status bar offers the new version, the diff stays until the click. Then drafts move with their lines, and those whose line changed are marked outdated (§5) |
@@ -631,7 +633,7 @@ Each milestone groups epics from FEATURES.md and produces something you can use.
 | D14 | Adopted from the UI research (docs/research/review-ui-patterns.md): draft list and count on Submit, push-to-push compare without rebase noise, thread navigation, file-level comments, narrow-pane split fallback, collapse on viewed and hide viewed, status-bar filters, answer to draft, `?` sheet with a single-key switch, generated files from `.gitattributes` |
 | D15 | A terminal panel with tabs under the diff, one shell per tab, opened in the project (over ssh for remote sources). Not shared with the assistant, not restored after a restart |
 | D16 | Comments only on lines inside the forge's hunks, on every forge; expanded context is read-only |
-| D17 | GitHub reviews submit through GraphQL as a pending review that resumes after a failure |
+| D17 | GitHub reviews submit through GraphQL as a pending review; after a failure rever deletes what it added and starts over |
 | D18 | No background polling: a review looks for news on window focus, and refreshes on Refresh and before Submit; `ETag` where the forge doesn't count a 304 (GitHub) |
 | D19 | Rever speaks ACP v1 only. Agent options are cached from real sessions and refreshed on request, never by opening a settings page |
 | D20 | MCP runs on `127.0.0.1` with a session token, reached through the `rever-cli mcp` stdio bridge on every OS |

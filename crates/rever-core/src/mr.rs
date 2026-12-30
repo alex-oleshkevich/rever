@@ -8,8 +8,8 @@ use std::{
 
 use reqwest::Url;
 use rever_model::{
-    AccountError, DiffRefs, ForgeCall, ForgeProject, ForgeReply, LACKS_PERMISSION, Mr, MrGroups,
-    MrInfo, MrState, Push, Pushes, Secret,
+    AccountError, DiffRefs, Forge, ForgeCall, ForgeProject, ForgeReply, LACKS_PERMISSION, Mr,
+    MrGroups, MrInfo, MrState, Push, Pushes, Secret,
 };
 use serde_json::Value;
 use tokio::task::spawn_blocking;
@@ -19,6 +19,7 @@ use crate::{
     checkout::HOOKS_OFF,
     forge::{Answer, Http, account_url, address, cut, find_token, host, not_gitlab},
     git::{Git, argv, failure},
+    github::{self, Head, single_sign_on},
     markdown::shown,
     staging::host_key_failure,
     store, submit, threads,
@@ -133,6 +134,8 @@ pub(crate) struct Current {
     pub(crate) http: Http,
     pub(crate) diff_refs: DiffRefs,
     mr: MrInfo,
+    // None: GitLab, which lists its versions itself
+    head: Option<Head>,
 }
 
 pub(crate) async fn read_mr(
@@ -141,30 +144,62 @@ pub(crate) async fn read_mr(
     tokens: Tokens,
 ) -> Result<Current, String> {
     let url = address(&from.account.url).map_err(text)?;
-    let token = find_token(&url, &tokens).await.map_err(text)?;
-    let http = Http::open(&url, token.clone(), from.account.ca.clone())
+    let (token, token_from) = find_token(&from.account, &url, &tokens)
         .await
         .map_err(text)?;
+    let http = Http::open(
+        &url,
+        from.account.forge,
+        token.clone(),
+        &token_from,
+        from.account.ca.clone(),
+    )
+    .await
+    .map_err(text)?;
 
-    let project = &from.project;
+    let (diff_refs, mr, head) = match from.account.forge {
+        Forge::GitLab => {
+            let (diff_refs, mr) = read_merge_request(&http, &from.project, number).await?;
+            (diff_refs, mr, None)
+        }
+        Forge::GitHub => {
+            let pull = github::read_pull(&http, &from.project, number).await?;
+            (pull.diff_refs, pull.mr, Some(pull.head))
+        }
+    };
+    Ok(Current {
+        url,
+        token,
+        http,
+        diff_refs,
+        mr,
+        head,
+    })
+}
+
+async fn read_merge_request(
+    http: &Http,
+    project: &str,
+    number: u64,
+) -> Result<(DiffRefs, MrInfo), String> {
     let path = format!(
         "/projects/{}/merge_requests/{number}",
         project.replace('/', "%2F")
     );
     let mr = mr_answer(http.get(&path).await.map_err(text)?, project, number)?;
 
+    let server = host(http.url());
     let refs = &mr["diff_refs"];
     if refs.is_null() {
         return Err(format!(
-            "{} has no diff for !{number} yet: try again in a moment",
-            host(&url)
+            "{server} has no diff for !{number} yet: try again in a moment"
         ));
     }
     let base_sha = refs["base_sha"].as_str().unwrap_or_default();
     let start_sha = refs["start_sha"].as_str().unwrap_or_default();
     let head_sha = refs["head_sha"].as_str().unwrap_or_default();
     if !(is_sha(base_sha) && is_sha(start_sha) && is_sha(head_sha)) {
-        return Err(text(not_gitlab(&host(&url))));
+        return Err(text(not_gitlab(&server)));
     }
 
     let diff_refs = DiffRefs {
@@ -172,15 +207,22 @@ pub(crate) async fn read_mr(
         start_sha: start_sha.into(),
         head_sha: head_sha.into(),
     };
-    let project_url = format!("{}/{project}", account_url(&url));
-    let mr = mr_info(&mr, project_url.into()).await;
-    Ok(Current {
-        url,
-        token,
-        http,
-        diff_refs,
-        mr,
-    })
+    let state = match mr["state"].as_str() {
+        Some("merged") => MrState::Merged,
+        Some("closed") => MrState::Closed,
+        _ if mr["draft"] == true => MrState::Draft,
+        _ => MrState::Open,
+    };
+    let mr = mr_info(
+        Forge::GitLab,
+        mr["title"].as_str().unwrap_or_default(),
+        state,
+        mr["author"]["name"].as_str().unwrap_or_default(),
+        mr["description"].as_str().unwrap_or_default(),
+        format!("{}/{project}", account_url(http.url())).into(),
+    )
+    .await;
+    Ok((diff_refs, mr))
 }
 
 async fn fetch_head(
@@ -219,7 +261,9 @@ async fn fetch_pushes(
         return Ok(());
     }
     let url = address(&from.account.url).map_err(text)?;
-    let token = find_token(&url, &tokens).await.map_err(text)?;
+    let (token, _) = find_token(&from.account, &url, &tokens)
+        .await
+        .map_err(text)?;
     fetch(repo, from, number, &url, &token, &missing, git).await
 }
 
@@ -243,8 +287,12 @@ async fn fetch(
         None => {
             let remote = format!("{}/{project}.git", account_url(url));
             let server = format!("{}://{}", url.scheme(), host(url));
+            let username = match from.account.forge {
+                Forge::GitLab => "oauth2",
+                Forge::GitHub => "x-access-token",
+            };
             let helper = format!(
-                r#"credential.{server}.helper=!f() {{ test "$1" = get && echo username=oauth2 && echo "password=$REVER_TOKEN"; }}; f"#
+                r#"credential.{server}.helper=!f() {{ test "$1" = get && echo username={username} && echo "password=$REVER_TOKEN"; }}; f"#
             );
             // the empty helper drops the user's own, which would store this token
             args.extend(argv(&["-c", "credential.helper=", "-c", &helper]));
@@ -284,7 +332,7 @@ async fn fetch(
 
     let (status, _, stderr) = cli.output(command, repo, args, None).await?;
     if !status.success() {
-        return Err(explain(&stderr, status, &host(url), number));
+        return Err(explain(&stderr, status, from, &host(url), number));
     }
     Ok(())
 }
@@ -299,26 +347,31 @@ async fn open(
     let current = read_mr(from, number, tokens).await?;
     let (fetched, pushes) = tokio::join!(
         fetch_head(repo, from, number, &current, git),
-        pushes(&current.http, &from.project, number),
+        pushes(&current, &from.project, number),
     );
     fetched?;
     Ok((current.diff_refs, current.mr, pushes))
 }
 
 // a list that can't be read never fails the call around it
-async fn pushes(http: &Http, project: &str, number: u64) -> Pushes {
+async fn pushes(current: &Current, project: &str, number: u64) -> Pushes {
+    let found = match &current.head {
+        Some(head) => github::pushes(&current.http, project, head, &current.diff_refs).await,
+        None => versions(&current.http, project, number).await,
+    };
+    match found {
+        Ok(pushes) => Pushes::Listed(pushes.into()),
+        Err(reason) => Pushes::Failed(reason.into()),
+    }
+}
+
+async fn versions(http: &Http, project: &str, number: u64) -> Result<Vec<Push>, String> {
     let path = format!(
         "/projects/{}/merge_requests/{number}/versions",
         project.replace('/', "%2F")
     );
-    let found = match http.get_all(&path).await {
-        Ok(answer) => mr_answer(answer, project, number),
-        Err(error) => Err(text(error)),
-    };
-    match found {
-        Ok(versions) => Pushes::Listed(read_pushes(&versions).into()),
-        Err(reason) => Pushes::Failed(reason.into()),
-    }
+    let answer = http.get_all(&path).await.map_err(text)?;
+    Ok(read_pushes(&mr_answer(answer, project, number)?))
 }
 
 fn read_pushes(versions: &Value) -> Vec<Push> {
@@ -354,7 +407,7 @@ fn read_pushes(versions: &Value) -> Vec<Push> {
 }
 
 // only a known shape gets through, so no control character reaches the screen
-fn written_at(created_at: &str) -> Arc<str> {
+pub(crate) fn written_at(created_at: &str) -> Arc<str> {
     let shaped = created_at.len() >= DATE_SHAPE.len()
         && created_at
             .bytes()
@@ -391,7 +444,7 @@ async fn refresh(
         },
         async {
             if fetch {
-                Some(pushes(&current.http, &from.project, number).await)
+                Some(pushes(&current, &from.project, number).await)
             } else {
                 None
             }
@@ -413,24 +466,24 @@ async fn refresh(
     ))
 }
 
-async fn mr_info(mr: &Value, project_url: Arc<str>) -> MrInfo {
-    let description = mr["description"].as_str().unwrap_or_default().to_owned();
+pub(crate) async fn mr_info(
+    forge: Forge,
+    title: &str,
+    state: MrState,
+    author: &str,
+    description: &str,
+    project_url: Arc<str>,
+) -> MrInfo {
+    let description = description.to_owned();
     let base = project_url.clone();
-    let description = spawn_blocking(move || shown(&description, &base))
+    let description = spawn_blocking(move || shown(&description, &base, forge))
         .await
         .unwrap_or_default();
 
-    let title = mr["title"].as_str().unwrap_or_default();
-    let state = match mr["state"].as_str() {
-        Some("merged") => MrState::Merged,
-        Some("closed") => MrState::Closed,
-        _ if mr["draft"] == true => MrState::Draft,
-        _ => MrState::Open,
-    };
     MrInfo {
         title: title.chars().take(TITLE_LIMIT).collect::<String>().into(),
         state,
-        author: cut(mr["author"]["name"].as_str().unwrap_or_default()).into(),
+        author: cut(author).into(),
         description,
         project_url,
     }
@@ -438,19 +491,49 @@ async fn mr_info(mr: &Value, project_url: Arc<str>) -> MrInfo {
 
 pub(crate) async fn connect(from: &ForgeProject, tokens: Tokens) -> Result<(Url, Http), String> {
     let url = address(&from.account.url).map_err(text)?;
-    let token = find_token(&url, &tokens).await.map_err(text)?;
-    let http = Http::open(&url, token, from.account.ca.clone())
+    let (token, token_from) = find_token(&from.account, &url, &tokens)
         .await
         .map_err(text)?;
+    let http = Http::open(
+        &url,
+        from.account.forge,
+        token,
+        &token_from,
+        from.account.ca.clone(),
+    )
+    .await
+    .map_err(text)?;
     Ok((url, http))
 }
 
 async fn list(from: &ForgeProject, tokens: Tokens) -> Result<MrGroups, String> {
-    let (url, http) = connect(from, tokens).await?;
-    let server = host(&url);
-    let project = &*from.project;
+    let (_, http) = connect(from, tokens).await?;
+    let [review_requested, mine, all] = match from.account.forge {
+        Forge::GitLab => list_merge_requests(&http, &from.project).await?,
+        Forge::GitHub => github::list(&http, &from.project).await?,
+    };
+    let more = all.len() == LIST_LIMIT;
+
+    let mut seen = HashSet::new();
+    let mut unseen = |group: Vec<Mr>| -> Vec<Mr> {
+        group
+            .into_iter()
+            .filter(|mr| seen.insert(mr.number))
+            .collect()
+    };
+    Ok(MrGroups {
+        review_requested: unseen(review_requested),
+        mine: unseen(mine),
+        open: unseen(all),
+        more,
+    })
+}
+
+// review requested, mine, all open
+async fn list_merge_requests(http: &Http, project: &str) -> Result<[Vec<Mr>; 3], String> {
+    let server = host(http.url());
     let get =
-        |path: String, permission: &'static str| answer(&http, path, permission, project, &server);
+        |path: String, permission: &'static str| answer(http, path, permission, project, &server);
     let entries = |value: Value| merge_requests(&value).ok_or_else(|| text(not_gitlab(&server)));
 
     let user = get("/user".into(), "User: Read").await?;
@@ -467,22 +550,7 @@ async fn list(from: &ForgeProject, tokens: Tokens) -> Result<MrGroups, String> {
         get(format!("{all_path}&scope=created_by_me"), permission),
         get(all_path, permission),
     )?;
-    let all = entries(all)?;
-    let more = all.len() == LIST_LIMIT;
-
-    let mut seen = HashSet::new();
-    let mut unseen = |group: Vec<Mr>| -> Vec<Mr> {
-        group
-            .into_iter()
-            .filter(|mr| seen.insert(mr.number))
-            .collect()
-    };
-    Ok(MrGroups {
-        review_requested: unseen(entries(review_requested)?),
-        mine: unseen(entries(mine)?),
-        open: unseen(all),
-        more,
-    })
+    Ok([entries(review_requested)?, entries(mine)?, entries(all)?])
 }
 
 async fn answer(
@@ -495,9 +563,7 @@ async fn answer(
     match http.get(&path).await.map_err(text)? {
         Answer::Found(value) => Ok(value),
         Answer::NoPermission => Err(lacks(permission)),
-        Answer::NotFound => Err(format!(
-            "{project} isn't on {server}, or your account can't see it"
-        )),
+        Answer::NotFound => Err(no_project(project, server)),
         Answer::Moved => Err(moved(project)),
     }
 }
@@ -506,13 +572,18 @@ pub(crate) fn mr_answer(answer: Answer, project: &str, number: u64) -> Result<Va
     match answer {
         Answer::Found(value) => Ok(value),
         Answer::NoPermission => Err(lacks("Merge Request: Read")),
-        Answer::NotFound => Err(missing_mr(project, number)),
+        Answer::NotFound => Err(missing_mr(Forge::GitLab, project, number)),
         Answer::Moved => Err(moved(project)),
     }
 }
 
-pub(crate) fn missing_mr(project: &str, number: u64) -> String {
-    format!("!{number} isn't in {project}, or your account can't see it")
+pub(crate) fn missing_mr(forge: Forge, project: &str, number: u64) -> String {
+    let name = forge.mr_name(number);
+    format!("{name} isn't in {project}, or your account can't see it")
+}
+
+pub(crate) fn no_project(project: &str, server: &str) -> String {
+    format!("{project} isn't on {server}, or your account can't see it")
 }
 
 // None: not GitLab's list
@@ -538,7 +609,7 @@ pub(crate) fn lacks(permission: &str) -> String {
     format!("{LACKS_PERMISSION}rever needs {permission}")
 }
 
-fn moved(project: &str) -> String {
+pub(crate) fn moved(project: &str) -> String {
     format!("{project} has moved: change the address of your git remote, then reopen the project")
 }
 
@@ -549,14 +620,34 @@ pub(crate) fn is_sha(text: &str) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn explain(stderr: &[u8], status: ExitStatus, server: &str, number: u64) -> String {
+fn explain(
+    stderr: &[u8],
+    status: ExitStatus,
+    from: &ForgeProject,
+    server: &str,
+    number: u64,
+) -> String {
     let output = String::from_utf8_lossy(stderr);
     let says = |sign: &str| output.contains(sign);
+    let forge = from.account.forge;
+    // before the 403, which comes with it over https
+    if forge == Forge::GitHub && says("SAML SSO") {
+        return match from.ssh {
+            None => single_sign_on(server),
+            Some(_) => format!(
+                "Your ssh key isn't authorized for the organization's single sign-on on {server}"
+            ),
+        };
+    }
     if says("Authentication failed for") || says("returned error: 403") {
-        return lacks("Code: Download");
+        return lacks(match forge {
+            Forge::GitLab => "Code: Download",
+            Forge::GitHub => "Contents: Read",
+        });
     }
     if says("not our ref") {
-        return format!("{server} no longer has the commits of !{number}");
+        let name = forge.mr_name(number);
+        return format!("{server} no longer has the commits of {name}");
     }
     if let Some(text) = host_key_failure(&output, "retry") {
         return text;

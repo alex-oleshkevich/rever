@@ -4,23 +4,28 @@ use std::{
     iter::successors,
     net::IpAddr,
     path::{Path, PathBuf},
+    str::FromStr,
     time::{Duration, Instant},
 };
 
 use reqwest::{
-    Certificate, Client, Method, Response, StatusCode, Url,
-    header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue, LOCATION, RETRY_AFTER},
+    Certificate, Client, Method, RequestBuilder, Response, StatusCode, Url,
+    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, LOCATION},
     redirect::Policy,
 };
 use rever_model::{
-    Account, AccountCall, AccountError, AccountInput, AccountReply, NO_TOKEN, REJECTED_TOKEN,
-    Secret, display_lines,
+    Account, AccountCall, AccountError, AccountInput, AccountReply, Checked, Forge, NO_TOKEN,
+    REJECTED_TOKEN, Secret, TokenFrom, display_lines,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::task::spawn_blocking;
 use tracing::{info, warn};
 
-use crate::{mr::lacks, tokens::Tokens};
+use crate::{
+    github,
+    mr::{lacks, moved},
+    tokens::Tokens,
+};
 
 const REQUEST_SECS: u64 = 20;
 // GitLab works on a request for up to 60 s, and what it stores later would be posted again
@@ -28,8 +33,8 @@ const POST_SECS: u64 = 65;
 // a page of 100 merge requests with their descriptions
 const BODY_LIMIT: usize = 16 * 1024 * 1024;
 const PAGE_SIZE: u32 = 100;
-const PAGE_LIMIT: u32 = 50;
-const PAGES_LIMIT: usize = 64 * 1024 * 1024;
+pub(crate) const PAGE_LIMIT: u32 = 50;
+pub(crate) const PAGES_LIMIT: usize = 64 * 1024 * 1024;
 const TEXT_LIMIT: usize = 200;
 const WAIT_SECS: u64 = 60;
 const MAX_WAIT_SECS: u64 = 3600;
@@ -64,43 +69,111 @@ pub(crate) async fn run(call: AccountCall, tokens: Tokens) -> Result<AccountRepl
 }
 
 async fn connect(input: AccountInput, tokens: Tokens) -> Result<AccountReply, AccountError> {
-    let url = address(&input.account.url)?;
-    let token = input.token.expose().trim();
-    if token.is_empty() {
-        return Err(failed("Enter a token"));
+    let forge = input.account.forge;
+    let mut url = address(&input.account.url)?;
+    // neither github.com nor a GHES has a path: what was pasted can be a repository's page
+    if forge == Forge::GitHub {
+        url.set_path("");
     }
-    let token = Secret::new(token.to_owned());
+    let typed = input.token.expose().trim();
+    let (token, token_from) = if typed.is_empty() {
+        let server = host(&url);
+        match Tokens::from_env(&server) {
+            Some(found) => found,
+            None => gh_token(forge, &server, &tokens).await.ok_or_else(|| {
+                failed(match forge {
+                    Forge::GitLab => "Enter a token",
+                    Forge::GitHub => "Enter a token, or sign in with gh auth login",
+                })
+            })?,
+        }
+    } else {
+        (Secret::new(typed.to_owned()), TokenFrom::Stored)
+    };
 
-    let version = check(&url, token.clone(), input.account.ca.clone()).await?;
+    let version = check(
+        &url,
+        forge,
+        token.clone(),
+        &token_from,
+        input.account.ca.clone(),
+    )
+    .await?;
 
     let account = Account {
         url: account_url(&url),
+        forge,
         ca: input.account.ca,
     };
-    tokens
-        .store(&account.url, token, input.keep_in_file)
-        .await?;
-    Ok(AccountReply::Connected(account, version))
+    match &token_from {
+        TokenFrom::Stored => {
+            tokens
+                .store(&account.url, token, input.keep_in_file)
+                .await?;
+        }
+        TokenFrom::Env(_) => {}
+        // a stored token would win over gh at the next call, and a token of gh is never stored: it
+        // can change at any call
+        TokenFrom::Gh => {
+            // not a keyring error: the form would offer a file, which needs a typed token
+            tokens
+                .delete_everywhere(&account.url)
+                .await
+                .map_err(|error| failed(error.text()))?;
+        }
+    }
+    let checked = Checked {
+        version,
+        token_from,
+    };
+    Ok(AccountReply::Connected(account, checked))
 }
 
 async fn test(account: Account, tokens: Tokens) -> Result<AccountReply, AccountError> {
     let url = address(&account.url)?;
-    let token = find_token(&url, &tokens).await?;
+    let (token, token_from) = find_token(&account, &url, &tokens).await?;
 
-    let version = check(&url, token, account.ca.clone()).await?;
+    let version = check(&url, account.forge, token, &token_from, account.ca.clone()).await?;
 
     let account = Account {
         url: account_url(&url),
-        ca: account.ca,
+        ..account
     };
-    Ok(AccountReply::Connected(account, version))
+    let checked = Checked {
+        version,
+        token_from,
+    };
+    Ok(AccountReply::Connected(account, checked))
 }
 
-pub(crate) async fn find_token(url: &Url, tokens: &Tokens) -> Result<Secret, AccountError> {
-    tokens
-        .find(&account_url(url))
-        .await?
-        .ok_or_else(|| failed(format!("{NO_TOKEN}{}: connect again with one", host(url))))
+pub(crate) async fn find_token(
+    account: &Account,
+    url: &Url,
+    tokens: &Tokens,
+) -> Result<(Secret, TokenFrom), AccountError> {
+    let server = host(url);
+    if let Some(found) = Tokens::from_env(&server) {
+        return Ok(found);
+    }
+    if let Some(token) = tokens.find(&account_url(url)).await? {
+        return Ok((token, TokenFrom::Stored));
+    }
+    gh_token(account.forge, &server, tokens)
+        .await
+        .ok_or_else(|| {
+            let or_gh = match account.forge {
+                Forge::GitLab => "",
+                Forge::GitHub => ", or sign in with gh auth login",
+            };
+            failed(format!("{NO_TOKEN}{server}: connect again with one{or_gh}"))
+        })
+}
+
+async fn gh_token(forge: Forge, server: &str, tokens: &Tokens) -> Option<(Secret, TokenFrom)> {
+    match forge {
+        Forge::GitLab => None,
+        Forge::GitHub => Some((tokens.ask_gh(server).await?, TokenFrom::Gh)),
+    }
 }
 
 async fn remove(url: &str, tokens: Tokens) -> Result<AccountReply, AccountError> {
@@ -112,13 +185,21 @@ async fn remove(url: &str, tokens: Tokens) -> Result<AccountReply, AccountError>
 }
 
 pub(crate) fn address(text: &str) -> Result<Url, AccountError> {
-    let bad = || failed("Enter an address like gitlab.com");
+    let bad = || failed("Enter an address like github.com or gitlab.com");
     let text = text.trim();
     let complete = text.contains("://");
     let first = text.split('/').next().unwrap_or_default();
     // a token here must not become a host name that goes to DNS and into the log;
     // GitLab's newer tokens have .01. in them, whatever prefix the administrator chose
-    if text.contains("glpat-")
+    let github_token = ["github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_"]
+        .iter()
+        .any(|prefix| {
+            // a repository can be named highs_solver
+            text.match_indices(prefix)
+                .any(|(at, _)| !text[..at].ends_with(|c: char| c.is_ascii_alphanumeric()))
+        });
+    if github_token
+        || text.contains("glpat-")
         || first.contains(".01.")
         || !(complete || first.contains(['.', ':']) || first == "localhost")
     {
@@ -167,9 +248,22 @@ pub(crate) fn host(url: &Url) -> String {
     }
 }
 
-async fn check(url: &Url, token: Secret, ca: Option<PathBuf>) -> Result<[u16; 3], AccountError> {
-    let http = Http::open(url, token, ca).await?;
-    let server = host(url);
+async fn check(
+    url: &Url,
+    forge: Forge,
+    token: Secret,
+    token_from: &TokenFrom,
+    ca: Option<PathBuf>,
+) -> Result<Option<[u16; 3]>, AccountError> {
+    let http = Http::open(url, forge, token, token_from, ca).await?;
+    match forge {
+        Forge::GitLab => check_gitlab(&http).await.map(Some),
+        Forge::GitHub => github::check(&http).await,
+    }
+}
+
+async fn check_gitlab(http: &Http) -> Result<[u16; 3], AccountError> {
+    let server = host(http.url());
 
     let own = http.get("/personal_access_tokens/self").await?;
     if let Some(own) = own.known(&server)? {
@@ -227,25 +321,37 @@ pub(crate) enum Sent {
     Invalid(String),
 }
 
+#[derive(Clone)]
 pub(crate) struct Http {
     client: Client,
     url: Url,
+    forge: Forge,
     token: Secret,
+    token_from: TokenFrom,
 }
 
 impl Http {
     pub(crate) async fn open(
         url: &Url,
+        forge: Forge,
         token: Secret,
+        token_from: &TokenFrom,
         ca: Option<PathBuf>,
     ) -> Result<Http, AccountError> {
         let target = url.clone();
-        spawn_blocking(move || Http::new(&target, token, ca.as_deref()))
+        let token_from = token_from.clone();
+        spawn_blocking(move || Http::new(&target, forge, token, token_from, ca.as_deref()))
             .await
             .map_err(|_| failed(format!("Couldn't reach {}: internal error", host(url))))?
     }
 
-    fn new(url: &Url, token: Secret, ca: Option<&Path>) -> Result<Http, AccountError> {
+    fn new(
+        url: &Url,
+        forge: Forge,
+        token: Secret,
+        token_from: TokenFrom,
+        ca: Option<&Path>,
+    ) -> Result<Http, AccountError> {
         let mut builder = Client::builder()
             .user_agent("rever")
             .redirect(Policy::none())
@@ -257,6 +363,18 @@ impl Http {
         if let Some(path) = ca {
             builder = builder.tls_certs_merge(certificates(path)?);
         }
+        if forge == Forge::GitHub {
+            builder = builder.default_headers(HeaderMap::from_iter([
+                (
+                    ACCEPT,
+                    HeaderValue::from_static("application/vnd.github+json"),
+                ),
+                (
+                    HeaderName::from_static("x-github-api-version"),
+                    HeaderValue::from_static("2022-11-28"),
+                ),
+            ]));
+        }
 
         // with a CA a failed build is its fault, else the system's certificates are
         let client = builder.build().map_err(|error| match ca {
@@ -266,12 +384,18 @@ impl Http {
         Ok(Http {
             client,
             url: url.clone(),
+            forge,
             token,
+            token_from,
         })
     }
 
     pub(crate) fn url(&self) -> &Url {
         &self.url
+    }
+
+    pub(crate) fn forge(&self) -> Forge {
+        self.forge
     }
 
     pub(crate) async fn get(&self, path: &str) -> Result<Answer, AccountError> {
@@ -284,16 +408,16 @@ impl Http {
         let mut size = 0;
         loop {
             let paged = format!("{path}?per_page={PAGE_SIZE}&page={page}");
-            let (answer, next, read) = self.ask(&paged).await?;
+            let (answer, headers, read) = self.ask(&paged).await?;
             let entries = match answer {
                 Answer::Found(Value::Array(entries)) => entries,
-                Answer::Found(_) => return Err(not_gitlab(&host(&self.url))),
+                Answer::Found(_) => return Err(unlike(self.forge, &host(&self.url))),
                 refused => return Ok(refused),
             };
             all.extend(entries);
             size += read;
             // GitLab hides unreadable entries after paging: a short or empty page isn't the last
-            match next {
+            match header_number::<u32>(&headers, "x-next-page") {
                 Some(next) if next > page && next <= PAGE_LIMIT && size <= PAGES_LIMIT => {
                     page = next
                 }
@@ -302,14 +426,46 @@ impl Http {
         }
     }
 
-    async fn ask(&self, path: &str) -> Result<(Answer, Option<u32>, usize), AccountError> {
+    // the `data` of the answer, and the answer's size in bytes
+    pub(crate) async fn graphql(
+        &self,
+        query: &str,
+        variables: Value,
+        permission: &str,
+    ) -> Result<(Value, usize), AccountError> {
+        let server = host(&self.url);
+        let body = json!({ "query": query, "variables": variables }).to_string();
+        let request = self
+            .client
+            .post(Forge::graphql(&account_url(&self.url)))
+            .header(CONTENT_TYPE, "application/json")
+            .body(body);
+        match self.answered(request, "POST", "/graphql").await? {
+            (Answer::Found(answer), headers, size) => {
+                let data = github::data(&server, &headers, answer, permission)?;
+                Ok((data, size))
+            }
+            (Answer::NoPermission, ..) => Err(failed(lacks(permission))),
+            (Answer::NotFound | Answer::Moved, ..) => Err(unlike(self.forge, &server)),
+        }
+    }
+
+    pub(crate) async fn ask(&self, path: &str) -> Result<(Answer, HeaderMap, usize), AccountError> {
+        let request = self.client.get(format!("{}{path}", self.api()));
+        self.answered(request, "GET", path).await
+    }
+
+    async fn answered(
+        &self,
+        request: RequestBuilder,
+        method: &str,
+        path: &str,
+    ) -> Result<(Answer, HeaderMap, usize), AccountError> {
         let server = host(&self.url);
         let authorization = self.authorization()?;
 
         let started = Instant::now();
-        let response = self
-            .client
-            .get(format!("{}/api/v4{path}", account_url(&self.url)))
+        let response = request
             .header(AUTHORIZATION, authorization)
             .send()
             .await
@@ -317,31 +473,35 @@ impl Http {
         let status = response.status();
         let elapsed_ms = started.elapsed().as_millis() as u64;
         info!(
-            method = "GET",
+            method,
             path,
             status = status.as_u16(),
             elapsed_ms,
             "forge request"
         );
         // before the body: reading it consumes the response
-        let next = response
-            .headers()
-            .get("x-next-page")
-            .and_then(|value| value.to_str().ok()?.parse().ok());
+        let headers = response.headers().clone();
 
         let mut size = 0;
         let answer = match status {
-            StatusCode::UNAUTHORIZED => Err(rejected(&server)),
+            StatusCode::UNAUTHORIZED => Err(self.rejected()),
+            StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
+                if self.forge == Forge::GitHub =>
+            {
+                let answer = self.json(response).await?.0;
+                github::refused(&server, status, &headers, &answer)
+            }
             StatusCode::FORBIDDEN => {
                 if self.json(response).await?.0["error"] == "insufficient_granular_scope" {
                     Ok(Answer::NoPermission)
                 } else {
-                    Err(failed(format!(
-                        "{server} refused access (403): sign in there with a browser to see why"
-                    )))
+                    Err(forbidden(&server))
                 }
             }
-            StatusCode::TOO_MANY_REQUESTS => Err(rate_limited(&server, &response)),
+            StatusCode::TOO_MANY_REQUESTS => Err(rate_limited(
+                &server,
+                header_number(&headers, "retry-after"),
+            )),
             status if status.is_server_error() => Err(failed(format!(
                 "{server} answered with error {}",
                 status.as_u16()
@@ -352,13 +512,13 @@ impl Http {
                 let (answer, read) = self.json(response).await?;
                 size = read;
                 if answer.is_null() {
-                    return Err(not_gitlab(&server));
+                    return Err(unlike(self.forge, &server));
                 }
                 Ok(Answer::Found(answer))
             }
-            _ => Err(not_gitlab(&server)),
+            _ => Err(unlike(self.forge, &server)),
         };
-        answer.map(|answer| (answer, next, size))
+        answer.map(|answer| (answer, headers, size))
     }
 
     // missing: the text of a 404
@@ -375,7 +535,7 @@ impl Http {
             Ok(authorization) => authorization,
             Err(error) => return Sent::Refused(error.text().to_owned()),
         };
-        let url = format!("{}/api/v4{path}", account_url(&self.url));
+        let url = format!("{}{path}", self.api());
         let wait = if method == Method::POST {
             POST_SECS
         } else {
@@ -409,7 +569,7 @@ impl Http {
                         let answer = self.json(response).await.unwrap_or_default().0;
                         // a proxy's login page answers 200 too
                         if answer.is_null() {
-                            return Sent::Unknown(not_gitlab(&server).text().to_owned());
+                            return Sent::Unknown(unlike(self.forge, &server).text().to_owned());
                         }
                         // a new discussion holds its note, the answer to a reply is the note
                         let note_id = answer["notes"][0]["id"]
@@ -428,13 +588,30 @@ impl Http {
                         }
                     }
                     status if status.is_success() => {
-                        Sent::Unknown(not_gitlab(&server).text().to_owned())
+                        Sent::Unknown(unlike(self.forge, &server).text().to_owned())
+                    }
+                    // every REST write of GitHub starts with /repos/{owner}/{name}
+                    status if status.is_redirection() && self.forge == Forge::GitHub => {
+                        let project: Vec<&str> = path.split('/').skip(2).take(2).collect();
+                        Sent::Refused(match self.redirected(&response) {
+                            Ok(_) => moved(&project.join("/")),
+                            Err(error) => error.text().to_owned(),
+                        })
                     }
                     // GitLab answers 401, not 403, to who may not approve
                     StatusCode::UNAUTHORIZED if path.ends_with("/approve") => {
                         Sent::Refused(format!("{server} doesn't let your account approve this"))
                     }
-                    StatusCode::UNAUTHORIZED => Sent::Refused(rejected(&server).text().to_owned()),
+                    StatusCode::UNAUTHORIZED => Sent::Refused(self.rejected().text().to_owned()),
+                    StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
+                        if self.forge == Forge::GitHub =>
+                    {
+                        let headers = response.headers().clone();
+                        let answer = self.json(response).await.unwrap_or_default().0;
+                        let text =
+                            github::refused_write(&server, status, &headers, &answer, permission);
+                        Sent::Refused(text)
+                    }
                     StatusCode::FORBIDDEN => {
                         let answer = self.json(response).await.unwrap_or_default().0;
                         Sent::Refused(match answer["error"].as_str() {
@@ -445,10 +622,14 @@ impl Http {
                     }
                     StatusCode::NOT_FOUND => Sent::Refused(missing.to_owned()),
                     StatusCode::TOO_MANY_REQUESTS => {
-                        Sent::Refused(rate_limited(&server, &response).text().to_owned())
+                        let seconds = header_number(response.headers(), "retry-after");
+                        Sent::Refused(rate_limited(&server, seconds).text().to_owned())
                     }
                     status => {
                         let answer = self.json(response).await.unwrap_or_default().0;
+                        if self.forge == Forge::GitHub {
+                            return Sent::Invalid(github::invalid(&server, status, &answer));
+                        }
                         let message = answer["message"]
                             .as_str()
                             .or_else(|| answer["error"].as_str());
@@ -471,9 +652,26 @@ impl Http {
 
     fn authorization(&self) -> Result<HeaderValue, AccountError> {
         let mut authorization = HeaderValue::from_str(&format!("Bearer {}", self.token.expose()))
-            .map_err(|_| rejected(&host(&self.url)))?;
+            .map_err(|_| self.rejected())?;
         authorization.set_sensitive(true);
         Ok(authorization)
+    }
+
+    pub(crate) fn api(&self) -> String {
+        self.forge.api(&account_url(&self.url))
+    }
+
+    // a token that isn't stored is named, or a new one in Accounts would help only once
+    fn rejected(&self) -> AccountError {
+        let server = host(&self.url);
+        let source = match &self.token_from {
+            TokenFrom::Stored => String::new(),
+            TokenFrom::Gh => " from gh".to_owned(),
+            TokenFrom::Env(name) => format!(" from {name}"),
+        };
+        failed(format!(
+            "{server}{REJECTED_TOKEN}{source}: it is wrong, expired or revoked"
+        ))
     }
 
     // Null: not JSON, or over the limit
@@ -498,19 +696,21 @@ impl Http {
     // of Location only host and port are shown: the rest is the server's text
     fn redirected(&self, response: &Response) -> Result<Answer, AccountError> {
         let server = host(&self.url);
+        // the API's host, which for github.com is not the account's
+        let asked = host(response.url());
         let target = response
             .headers()
             .get(LOCATION)
-            .and_then(|location| self.url.join(location.to_str().ok()?).ok())
+            .and_then(|location| response.url().join(location.to_str().ok()?).ok())
             .filter(Url::has_host)
             .map(|url| host(&url));
         match target {
-            Some(other) if other != server => Err(failed(format!(
+            Some(other) if other != asked => Err(failed(format!(
                 "{server} redirects to {}: use that address",
                 cut(&other)
             ))),
             Some(_) if response.status() == StatusCode::MOVED_PERMANENTLY => Ok(Answer::Moved),
-            _ => Err(not_gitlab(&server)),
+            _ => Err(unlike(self.forge, &server)),
         }
     }
 
@@ -522,14 +722,19 @@ impl Http {
     }
 }
 
-fn rate_limited(server: &str, response: &Response) -> AccountError {
-    let seconds = response
-        .headers()
-        .get(RETRY_AFTER)
-        .and_then(|value| value.to_str().ok()?.parse().ok())
-        .unwrap_or(WAIT_SECS)
-        .clamp(1, MAX_WAIT_SECS);
+pub(crate) fn header_number<T: FromStr>(headers: &HeaderMap, name: &str) -> Option<T> {
+    headers.get(name)?.to_str().ok()?.parse().ok()
+}
+
+pub(crate) fn rate_limited(server: &str, seconds: Option<u64>) -> AccountError {
+    let seconds = seconds.unwrap_or(WAIT_SECS).clamp(1, MAX_WAIT_SECS);
     failed(format!("{server} rate limit: try again in {seconds} s"))
+}
+
+pub(crate) fn forbidden(server: &str) -> AccountError {
+    failed(format!(
+        "{server} refused access (403): sign in there with a browser to see why"
+    ))
 }
 
 fn certificates(path: &Path) -> Result<Vec<Certificate>, AccountError> {
@@ -567,14 +772,12 @@ pub(crate) fn failed(text: impl Into<String>) -> AccountError {
     AccountError::Failed(text.into())
 }
 
-fn rejected(server: &str) -> AccountError {
-    failed(format!(
-        "{server}{REJECTED_TOKEN}it is wrong, expired or revoked"
-    ))
+pub(crate) fn unlike(forge: Forge, server: &str) -> AccountError {
+    failed(format!("{server} doesn't answer like {}", forge.name()))
 }
 
 pub(crate) fn not_gitlab(server: &str) -> AccountError {
-    failed(format!("{server} doesn't answer like GitLab"))
+    unlike(Forge::GitLab, server)
 }
 
 fn untrusted(url: &Url, cause: &str) -> AccountError {

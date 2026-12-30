@@ -8,12 +8,16 @@ use gpui_kit::{
     component::{
         Disableable as _, IconName, h_flex,
         input::{Input, InputEvent, InputState},
+        searchable_list::SearchableVec,
+        select::{Select, SelectEvent, SelectState},
     },
     div,
     prelude::FluentBuilder as _,
     px,
 };
-use rever_core::{Account, AccountCheck, AccountError, AccountInput, Page, Secret, State, UiMsg};
+use rever_core::{
+    Account, AccountCheck, AccountError, AccountInput, Forge, Page, Secret, State, TokenFrom, UiMsg,
+};
 use rever_ui::{Palette, icon_button, outline_button, setting_row, text_button};
 use tracing::warn;
 
@@ -33,6 +37,9 @@ const CONNECT_PADDING_Y: f32 = 16.;
 pub(super) struct AccountsForm {
     url: Entity<InputState>,
     token: Entity<InputState>,
+    service: Entity<SelectState<SearchableVec<SharedString>>>,
+    // once the user picks a service, a typed address no longer changes it
+    service_by_hand: bool,
     ca: Option<PathBuf>,
     row_focus: Vec<(FocusHandle, Subscription)>,
 }
@@ -44,12 +51,26 @@ impl AccountsForm {
     ) -> (AccountsForm, Vec<Subscription>) {
         let url = cx.new(|cx| InputState::new(window, cx));
         let token = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let service = cx.new(|cx| {
+            let items: Vec<SharedString> =
+                vec![Forge::GitLab.name().into(), Forge::GitHub.name().into()];
+            SelectState::new(SearchableVec::new(items), None, window, cx)
+        });
+        select_service(&service, Forge::GitLab, window, cx);
         let subscriptions = vec![
-            cx.subscribe_in(&url, window, |this, _, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    connect(this, false, cx);
-                }
-            }),
+            cx.subscribe_in(
+                &url,
+                window,
+                |this, input, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        let text = input.read(cx).value().to_string();
+                        this.accounts.follow(&text, window, cx);
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => connect(this, false, cx),
+                    _ => {}
+                },
+            ),
             cx.subscribe_in(
                 &token,
                 window,
@@ -59,10 +80,22 @@ impl AccountsForm {
                     _ => {}
                 },
             ),
+            cx.subscribe_in(
+                &service,
+                window,
+                |this, _, event: &SelectEvent<SearchableVec<SharedString>>, _, cx| {
+                    if let SelectEvent::Confirm(Some(_)) = event {
+                        this.accounts.service_by_hand = true;
+                        cx.notify();
+                    }
+                },
+            ),
         ];
         let form = AccountsForm {
             url,
             token,
+            service,
+            service_by_hand: false,
             ca: None,
             row_focus: Vec::new(),
         };
@@ -71,6 +104,24 @@ impl AccountsForm {
 
     fn child_focus(&self, child: usize) -> &FocusHandle {
         &self.row_focus[child - 1].0
+    }
+
+    fn service_forge(&self, cx: &App) -> Forge {
+        let github = SharedString::from(Forge::GitHub.name());
+        if self.service.read(cx).selected_value() == Some(&github) {
+            Forge::GitHub
+        } else {
+            Forge::GitLab
+        }
+    }
+
+    fn follow(&self, text: &str, window: &mut Window, cx: &mut App) {
+        if self.service_by_hand {
+            return;
+        }
+        if let Some(forge) = Forge::of_address(text) {
+            select_service(&self.service, forge, window, cx);
+        }
     }
 }
 
@@ -154,7 +205,7 @@ impl SettingsView {
             setting_row(
                 "account-url",
                 "URL",
-                "The address of your GitLab, like gitlab.com.",
+                "The address of your server, like gitlab.com or github.com.",
                 field(&self.accounts.url, "url", "URL", running, palette),
                 cx,
             )
@@ -164,13 +215,45 @@ impl SettingsView {
         );
         rows.push(
             setting_row(
-                "account-token",
-                "Token",
-                "A personal access token with the scope api.",
-                field(&self.accounts.token, "token", "Token", running, palette),
+                "account-service",
+                "Service",
+                "What runs at this address.",
+                div()
+                    .flex_none()
+                    .w(px(FIELD_WIDTH))
+                    .h(px(FIELD_HEIGHT))
+                    .child(
+                        Select::new(&self.accounts.service)
+                            .accessibility_label("Service")
+                            .disabled(running)
+                            .h(px(FIELD_HEIGHT))
+                            .px(px(FIELD_PADDING_X))
+                            .py_0()
+                            .text_base()
+                            .rounded(px(RADIUS))
+                            .bg(palette.editor),
+                    ),
                 cx,
             )
             .track_focus(self.accounts.child_focus(first_field + 1))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .into_any_element(),
+        );
+        let token_hint = match self.accounts.service_forge(cx) {
+            Forge::GitLab => "A personal access token with the scope api.",
+            Forge::GitHub => {
+                "A classic token with the scope repo, or a fine-grained one. Empty: the sign-in of gh."
+            }
+        };
+        rows.push(
+            setting_row(
+                "account-token",
+                "Token",
+                token_hint,
+                field(&self.accounts.token, "token", "Token", running, palette),
+                cx,
+            )
+            .track_focus(self.accounts.child_focus(first_field + 2))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .into_any_element(),
         );
@@ -205,7 +288,7 @@ impl SettingsView {
                 h_flex().gap(px(CONTROLS_GAP)).child(choose).children(clear),
                 cx,
             )
-            .track_focus(self.accounts.child_focus(first_field + 2))
+            .track_focus(self.accounts.child_focus(first_field + 3))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .into_any_element(),
         );
@@ -279,7 +362,7 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let needed = self.state.settings.accounts.len().max(1) + 6;
+        let needed = self.state.settings.accounts.len().max(1) + 7;
         while self.accounts.row_focus.len() < needed {
             let child = self.accounts.row_focus.len() + 1;
             let focus = cx.focus_handle();
@@ -304,6 +387,7 @@ impl SettingsView {
                         input.update(cx, |input, cx| input.set_value("", window, cx));
                     }
                     self.accounts.ca = None;
+                    self.accounts.service_by_hand = false;
                 }
                 AccountCheck::Connecting if visible => {
                     self.scroll.scroll_to_item(connect_child(accounts, false));
@@ -343,8 +427,20 @@ fn field(
         ))
 }
 
+fn select_service(
+    service: &Entity<SelectState<SearchableVec<SharedString>>>,
+    forge: Forge,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let label = SharedString::from(forge.name());
+    service.update(cx, |select, cx| {
+        select.set_selected_value(&label, window, cx)
+    });
+}
+
 fn connect_child(accounts: usize, error: bool) -> usize {
-    accounts.max(1) + 5 + usize::from(error)
+    accounts.max(1) + 6 + usize::from(error)
 }
 
 fn file_name(path: &Path) -> String {
@@ -354,22 +450,30 @@ fn file_name(path: &Path) -> String {
         .into_owned()
 }
 
-fn account_line(account: &Account, check: &AccountCheck) -> SharedString {
+pub fn account_line(account: &Account, check: &AccountCheck) -> SharedString {
     let url = &account.url;
+    let forge = account.forge.name();
     if let AccountCheck::Failed(Some(failed), error) = check
         && failed == url
     {
-        return display_text(&format!("GitLab · {}", error.text()));
+        return display_text(&format!("{forge} · {}", error.text()));
     }
 
-    let mut head = String::from("GitLab");
+    let mut head = forge.to_string();
+    let mut token = None;
     let mut state = None;
     match check {
-        AccountCheck::Connected(checked, [major, minor, patch])
-        | AccountCheck::Tested(checked, [major, minor, patch])
+        AccountCheck::Connected(checked, shown) | AccountCheck::Tested(checked, shown)
             if checked == url =>
         {
-            head = format!("GitLab {major}.{minor}.{patch}");
+            if let Some([major, minor, patch]) = shown.version {
+                head = format!("{forge} {major}.{minor}.{patch}");
+            }
+            token = match &shown.token_from {
+                TokenFrom::Stored => None,
+                TokenFrom::Gh => Some("token from gh".to_string()),
+                TokenFrom::Env(name) => Some(format!("token from {name}")),
+            };
             state = Some("Connected");
         }
         AccountCheck::Testing(checked) if checked == url => state = Some("Testing…"),
@@ -384,6 +488,7 @@ fn account_line(account: &Account, check: &AccountCheck) -> SharedString {
             .as_deref()
             .map(|ca| format!("CA {}", file_name(ca))),
     );
+    parts.extend(token);
     parts.extend(state.map(String::from));
     display_text(&parts.join(" · "))
 }
@@ -394,6 +499,7 @@ fn connect(view: &SettingsView, keep_in_file: bool, cx: &App) {
     }
     let account = Account {
         url: view.accounts.url.read(cx).value().to_string(),
+        forge: view.accounts.service_forge(cx),
         ca: view.accounts.ca.clone(),
     };
     let token = Secret::new(view.accounts.token.read(cx).value().to_string());

@@ -26,7 +26,7 @@ use tempfile::TempDir;
 
 const TIMEOUT_SECS: u64 = 10;
 const SETTINGS_WIDTH: f32 = 820.;
-const SETTINGS_HEIGHT: f32 = 560.;
+const SETTINGS_HEIGHT: f32 = 640.;
 const SETTINGS_BAR_HEIGHT: f32 = 49.;
 const TOLERANCE: f32 = 1.;
 const SMALL_WIDTH: f32 = 640.;

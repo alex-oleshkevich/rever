@@ -96,7 +96,7 @@ pub enum Effect {
     Post(JobId, PostCall, Arc<[Draft]>),               // saves the drafts first; one post at a time, never cancelled
     Account(AccountCall), SaveAccount(Account), RemoveAccount(String),
     Agent(ChatId, AgentCall), McpReply(McpReqId, McpReply), Terminal(TerminalId, TerminalCall), Cancel(JobId),
-    LeaveMr(Arc<Path>, u64),                           // removes an MR's checkout unless you worked in it; opening the repository does it for what a crash left
+    LeaveMr(Arc<Path>, Forge, u64),                    // removes an MR's checkout unless you worked in it; opening the repository does it for what a crash left
 }
 
 pub struct State {
@@ -124,7 +124,6 @@ pub struct Review {
     pub threads: Threads,                              // their own `Load`, and what the last list found: none before one arrived
     pub drafts: Arc<[Draft]>, pub viewed: Arc<BTreeMap<Arc<str>, Arc<str>>>,  // path to blob sha
     pub load: Load,                                    // loading, ready, failed(error); a newer version on the forge is State.newer
-    pub pending_review_id: Option<String>,             // GitHub pending review being filled, for resume
     pub staging: Arc<Staging>, pub part: Part,         // uncommitted changes: what `git status` lists as staged and unstaged; the group on screen
     pub load_id: JobId, pub message: SavedMessage,     // the load the screen shows, sent back with every write; the commit message
     pub caps: Capabilities,
@@ -150,7 +149,7 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect>;
 | Effect | Runs as | Notes |
 |---|---|---|
 | `Git` | local: `git` run directly, calls in parallel; ssh: one `ssh host sh -s` per batch | ssh batches send the script over stdin and read length-prefixed output blocks (PLAN §5). One spawn helper for every child process |
-| `Account` | `reqwest`, then the keyring in `spawn_blocking` | one at a time; `tokens.json` (`0600`) is read before the keyring |
+| `Account` | `reqwest`, then the keyring in `spawn_blocking` | one at a time; a token comes from `REVER_TOKEN_<HOST>`, `tokens.json` (`0600`), the keyring, then `gh auth token` for GitHub |
 | `Forge` | `reqwest` on the runtime | one `Http` client: auth, pagination, GitHub's `ETag`, GraphQL `errors`, `Retry-After`, backoff |
 | `Store` | `spawn_blocking`: read one JSON file, or replace it atomically (`tempfile`, fsync, rename) | one file per review, project and agent, plus `project-settings.json`, every project's setting overrides keyed by project path; saves to the same file queue on its mutex, and the newest `State` is what gets written (D28) |
 | `Agent` | one task per ACP process (`agent-client-protocol`, v1) | tokens coalesced to one `Msg::Agent` per frame; the permission policy is applied here, before `update` sees anything. Remote agents start as `ssh host sh -s` with a start script on stdin (PLAN §7) |

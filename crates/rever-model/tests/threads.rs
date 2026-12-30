@@ -2,9 +2,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rever_model::{
-    Account, Commit, DiffRefs, Effect, ForgeCall, ForgeProject, ForgeReply, GitJob, GitOutput,
-    JobId, Load, MrInfo, MrState, Msg, Note, Part, Pushes, Remote, Repo, Review, Settings, Source,
-    Spot, State, Target, Thread, ThreadList, Threads, UiMsg, link_url, update,
+    Account, Commit, DiffRefs, Effect, Forge, ForgeCall, ForgeProject, ForgeReply, GitJob,
+    GitOutput, JobId, Load, MrInfo, MrState, Msg, Note, Part, Pushes, Remote, Repo, Review,
+    Settings, Source, Spot, State, Target, Thread, ThreadList, ThreadSource, Threads, UiMsg,
+    link_url, update,
 };
 
 const GITLAB: &str = "https://gitlab.com";
@@ -17,6 +18,7 @@ fn ui(state: &mut State, msg: UiMsg) -> Vec<Effect> {
 fn account(url: &str) -> Account {
     Account {
         url: url.into(),
+        forge: Forge::GitLab,
         ca: None,
     }
 }
@@ -124,8 +126,10 @@ fn info() -> MrInfo {
 fn list() -> ThreadList {
     let thread = Thread {
         thread_id: "1".repeat(40).into(),
+        source: ThreadSource::Discussion,
         spot: Spot::General,
         resolved: Some(false),
+        can_resolve: true,
         notes: vec![Note {
             note_id: 1126,
             author_id: 12,
@@ -322,7 +326,7 @@ fn retry_asks_once() {
     assert!(effects.is_empty(), "{effects:?}");
     assert_eq!(
         review(&state).threads.load,
-        Load::Failed("No GitLab account for gitlab.com. Add it in Settings, Accounts".into())
+        Load::Failed("No account for gitlab.com. Add it in Settings, Accounts".into())
     );
 }
 

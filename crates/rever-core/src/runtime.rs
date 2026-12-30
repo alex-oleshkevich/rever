@@ -359,7 +359,7 @@ async fn effects_task(
                 None
             }
             // never in `jobs`, and quitting waits until a removal runs
-            Effect::LeaveMr(repo, number) => {
+            Effect::LeaveMr(repo, forge, number) => {
                 let (started, start) = oneshot::channel();
                 let git = git.clone();
                 let results = results.clone();
@@ -370,7 +370,8 @@ async fn effects_task(
                     let kept = git.checkouts.leave(&cli, &repo, number, started).await;
                     if let Some(folder) = kept {
                         let text = format!(
-                            "Kept the checkout of !{number} with your changes: {}",
+                            "Kept the checkout of {} with your changes: {}",
+                            forge.mr_name(number),
                             folder.display()
                         );
                         results.send(Msg::ActionFailed(text)).await.ok();

@@ -3,10 +3,10 @@ use std::sync::Arc;
 
 use rever_model::{
     Account, Anchor, BrowserDraft, Commit, DiffRefs, Draft, DraftId, DraftInput, Effect, FileDiff,
-    FileKind, FileStatus, ForgeCall, ForgeReply, ForgeWrite, GitJob, GitOutput, JobId, LineRef,
-    LineSide, Load, MrInfo, MrState, Msg, Note, Outcome, PostCall, PostReply, PostState, Pushes,
-    Remote, Repo, Review, SavedReview, Settings, Source, Spot, State, Submission, SubmitInput,
-    Target, Thread, ThreadList, UiMsg, Verdict, arrivals, update,
+    FileKind, FileStatus, Forge, ForgeCall, ForgeReply, ForgeWrite, GitJob, GitOutput, JobId,
+    LineRef, LineSide, Load, MrInfo, MrState, Msg, Note, Outcome, PostCall, PostReply, PostState,
+    Pushes, Remote, Repo, Review, SavedReview, Settings, Source, Spot, State, Submission,
+    SubmitInput, Target, Thread, ThreadList, ThreadSource, UiMsg, Verdict, arrivals, update,
 };
 
 fn ui(state: &mut State, msg: UiMsg) -> Vec<Effect> {
@@ -16,6 +16,7 @@ fn ui(state: &mut State, msg: UiMsg) -> Vec<Effect> {
 fn account(url: &str) -> Account {
     Account {
         url: url.into(),
+        forge: Forge::GitLab,
         ca: None,
     }
 }
@@ -139,8 +140,10 @@ fn note(note_id: u64, author_id: u64, body: &str) -> Note {
 fn thread(digit: &str, spot: Spot, resolved: Option<bool>, notes: Vec<Note>) -> Arc<Thread> {
     Arc::new(Thread {
         thread_id: thread_id(digit),
+        source: ThreadSource::Discussion,
         spot,
         resolved,
+        can_resolve: resolved.is_some(),
         notes,
     })
 }
@@ -148,8 +151,10 @@ fn thread(digit: &str, spot: Spot, resolved: Option<bool>, notes: Vec<Note>) -> 
 fn new_thread(note_id: u64, spot: Spot, body: &str) -> Arc<Thread> {
     Arc::new(Thread {
         thread_id: format!("{note_id:040x}").into(),
+        source: ThreadSource::Discussion,
         spot,
         resolved: Some(false),
+        can_resolve: true,
         notes: vec![note(note_id, 7, body)],
     })
 }
@@ -505,6 +510,7 @@ fn checked_with(state: &mut State, browser_drafts: &[BrowserDraft], verdicts: &[
                 browser: browser_drafts.into(),
                 lost: Arc::from([]),
                 verdicts: verdicts.into(),
+                posted: Arc::from([]),
             }),
         ),
     );
@@ -610,6 +616,7 @@ fn checking_asks_gitlab_for_the_browser_drafts() {
                 browser: Arc::from([browser("From the browser")]),
                 lost: Arc::from([]),
                 verdicts: Arc::from([Verdict::Comment]),
+                posted: Arc::from([]),
             }),
         ),
     );
@@ -715,6 +722,7 @@ fn submit_waits_for_a_complete_check() {
                 browser: Arc::from([browser("From the browser")]),
                 lost: Arc::from([]),
                 verdicts: Arc::from([Verdict::Comment]),
+                posted: Arc::from([]),
             }),
         ),
     );
@@ -1392,6 +1400,7 @@ fn a_browser_draft_lost_while_checking_comes_back() {
                 browser: Arc::from([]),
                 lost: Arc::from([browser("From the browser")]),
                 verdicts: Arc::from([Verdict::Comment]),
+                posted: Arc::from([]),
             }),
         ),
     );
@@ -1460,11 +1469,17 @@ fn arrivals_take_one_note_per_draft() {
     )]);
 
     let mut taken = Vec::new();
-    assert_eq!(arrivals(&pair, &found, &mut taken), [None, Some(2000)]);
+    assert_eq!(
+        arrivals(Forge::GitLab, &pair, &found, &mut taken),
+        [None, Some(2000)]
+    );
     assert_eq!(taken, [2000]);
 
     let mut taken = vec![2000];
-    assert_eq!(arrivals(&pair, &found, &mut taken), [None, None]);
+    assert_eq!(
+        arrivals(Forge::GitLab, &pair, &found, &mut taken),
+        [None, None]
+    );
 }
 
 // AC 14a

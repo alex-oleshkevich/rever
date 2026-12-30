@@ -1,11 +1,14 @@
 use std::sync::Arc;
 
-use rever_model::{Anchor, DiffRefs, LineRef, LineSide, Note, Spot, Thread, ThreadList};
+use rever_model::{
+    Anchor, DiffRefs, Forge, LineRef, LineSide, Note, Spot, Thread, ThreadList, ThreadSource,
+};
 use serde_json::Value;
 use tokio::task::spawn_blocking;
 
 use crate::{
     forge::{Http, account_url, cut, host, not_gitlab},
+    github,
     markdown::shown,
     mr::{is_sha, mr_answer, text},
 };
@@ -16,6 +19,9 @@ pub(crate) async fn load(
     number: u64,
     refs: &DiffRefs,
 ) -> Result<ThreadList, String> {
+    if http.forge() == Forge::GitHub {
+        return github::threads(http, project, number, refs).await;
+    }
     let (list, _) = load_with_verdict(http, project, number, refs).await?;
     Ok(list)
 }
@@ -106,8 +112,10 @@ fn read_threads(
 
         threads.push(Arc::new(Thread {
             thread_id: thread_id.into(),
+            source: ThreadSource::Discussion,
             spot: spot(&first["position"], refs),
             resolved,
+            can_resolve: resolved.is_some(),
             notes: notes
                 .iter()
                 .map(|note| read_note(note, project_url))
@@ -128,7 +136,7 @@ fn read_note(note: &Value, project_url: &str) -> Option<Note> {
         author_id: author["id"].as_u64()?,
         author: cut(name.unwrap_or_default()).into(),
         internal: note["internal"] == true || note["confidential"] == true,
-        shown: shown(body, project_url),
+        shown: shown(body, project_url, Forge::GitLab),
         body: body.into(),
     })
 }

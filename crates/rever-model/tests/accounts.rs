@@ -1,6 +1,6 @@
 use rever_model::{
-    Account, AccountCall, AccountCheck, AccountError, AccountInput, AccountReply, Effect, Msg,
-    Secret, Settings, State, UiMsg, update,
+    Account, AccountCall, AccountCheck, AccountError, AccountInput, AccountReply, Checked, Effect,
+    Forge, Msg, Secret, Settings, State, TokenFrom, UiMsg, update,
 };
 
 const VERSION: [u16; 3] = [19, 6, 2];
@@ -8,7 +8,15 @@ const VERSION: [u16; 3] = [19, 6, 2];
 fn account() -> Account {
     Account {
         url: "https://git.acme.internal".into(),
+        forge: Forge::GitLab,
         ca: None,
+    }
+}
+
+fn checked() -> Checked {
+    Checked {
+        version: Some(VERSION),
+        token_from: TokenFrom::Stored,
     }
 }
 
@@ -94,12 +102,12 @@ fn a_connected_account_is_saved() {
 
     let effects = update(
         &mut state,
-        Msg::Account(Ok(AccountReply::Connected(account(), VERSION))),
+        Msg::Account(Ok(AccountReply::Connected(account(), checked()))),
     );
 
     assert_eq!(
         state.account_check,
-        AccountCheck::Connected(account().url, VERSION)
+        AccountCheck::Connected(account().url, checked())
     );
     assert_eq!(effects, vec![Effect::SaveAccount(account())]);
     assert!(state.settings.accounts.is_empty());
@@ -164,12 +172,12 @@ fn test_uses_the_saved_account() {
 
     let effects = update(
         &mut state,
-        Msg::Account(Ok(AccountReply::Connected(account(), VERSION))),
+        Msg::Account(Ok(AccountReply::Connected(account(), checked()))),
     );
 
     assert_eq!(
         state.account_check,
-        AccountCheck::Tested(url.clone(), VERSION)
+        AccountCheck::Tested(url.clone(), checked())
     );
     assert!(effects.is_empty());
 
@@ -250,4 +258,132 @@ fn a_failed_remove_keeps_the_account() {
     );
     assert!(effects.is_empty());
     assert_eq!(state.settings.accounts, vec![account()]);
+}
+
+// E29 AC 1: GitHub's API base depends on the host, compared whole.
+// GIVEN account URLs on github.com, ghe.com, a server of its own and two look-alikes
+// WHEN Forge::GitHub.api is called with each
+// THEN github.com and ghe.com have the api. host
+// AND every other URL ends in /api/v3
+#[test]
+fn github_api_base() {
+    let cases = [
+        ("https://github.com", "https://api.github.com"),
+        ("https://acme.ghe.com", "https://api.acme.ghe.com"),
+        (
+            "https://git.acme.internal",
+            "https://git.acme.internal/api/v3",
+        ),
+        (
+            "https://github.com.evil.example",
+            "https://github.com.evil.example/api/v3",
+        ),
+        ("https://evilghe.com", "https://evilghe.com/api/v3"),
+        ("http://127.0.0.1:8080", "http://127.0.0.1:8080/api/v3"),
+    ];
+
+    for (url, api) in cases {
+        assert_eq!(Forge::GitHub.api(url), api, "{url}");
+    }
+}
+
+// E29 AC 40a: GitHub's GraphQL address depends on the host.
+// GIVEN account URLs on github.com, ghe.com and a server of its own
+// WHEN Forge::graphql is called with each
+// THEN github.com and ghe.com have the api. host, the other ends in /api/graphql
+#[test]
+fn github_graphql_address() {
+    for (url, address) in [
+        ("https://github.com", "https://api.github.com/graphql"),
+        ("https://acme.ghe.com", "https://api.acme.ghe.com/graphql"),
+        (
+            "https://git.acme.internal",
+            "https://git.acme.internal/api/graphql",
+        ),
+    ] {
+        assert_eq!(Forge::graphql(url), address);
+    }
+}
+
+// E29 AC 2: GitLab's API base keeps the path.
+// GIVEN "https://gitlab.com" and "https://x.example/git"
+// WHEN Forge::GitLab.api is called with each
+// THEN each ends in /api/v4
+#[test]
+fn gitlab_api_base() {
+    assert_eq!(
+        Forge::GitLab.api("https://gitlab.com"),
+        "https://gitlab.com/api/v4"
+    );
+    assert_eq!(
+        Forge::GitLab.api("https://x.example/git"),
+        "https://x.example/git/api/v4"
+    );
+}
+
+// E29 AC 3: a host whose forge is known names it.
+// GIVEN texts as typed in the URL field
+// WHEN Forge::of_address reads each
+// THEN github.com and ghe.com are GitHub, gitlab.com is GitLab
+// AND any other text is none
+#[test]
+fn forge_of_an_address() {
+    for text in [
+        "github.com",
+        "GitHub.com",
+        " https://github.com/acme/api ",
+        "acme.ghe.com",
+    ] {
+        assert_eq!(Forge::of_address(text), Some(Forge::GitHub), "{text:?}");
+    }
+    assert_eq!(Forge::of_address("gitlab.com"), Some(Forge::GitLab));
+    for text in [
+        "",
+        "git.acme.internal",
+        "github.com.evil.example",
+        "evilghe.com",
+    ] {
+        assert_eq!(Forge::of_address(text), None, "{text:?}");
+    }
+}
+
+// E29 AC 4: a GitHub account is saved with its forge, and the check keeps what it found.
+// GIVEN a connect call that runs
+// WHEN the check answers with a GitHub account, no version and a token from gh
+// THEN the state is Connected with the url and the same Checked
+// AND one save effect for the account with forge GitHub is returned
+#[test]
+fn a_connected_github_account_is_saved() {
+    let account = Account {
+        url: "https://github.com".into(),
+        forge: Forge::GitHub,
+        ca: None,
+    };
+    let checked = Checked {
+        version: None,
+        token_from: TokenFrom::Gh,
+    };
+    let mut state = State::default();
+    update(
+        &mut state,
+        Msg::Ui(UiMsg::ConnectAccount(AccountInput {
+            account: account.clone(),
+            token: Secret::new(String::new()),
+            keep_in_file: false,
+        })),
+    );
+
+    let effects = update(
+        &mut state,
+        Msg::Account(Ok(AccountReply::Connected(
+            account.clone(),
+            checked.clone(),
+        ))),
+    );
+
+    assert_eq!(
+        state.account_check,
+        AccountCheck::Connected(account.url.clone(), checked)
+    );
+    assert_eq!(effects, vec![Effect::SaveAccount(account)]);
 }

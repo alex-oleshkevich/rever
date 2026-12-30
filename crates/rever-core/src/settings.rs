@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rever_model::{Account, DiffView, Setting, Settings, Theme};
+use rever_model::{Account, DiffView, Forge, Setting, Settings, Theme};
 use tokio::task::spawn_blocking;
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, Value};
 use tracing::{info, warn};
@@ -43,6 +43,13 @@ pub fn save_account(path: &Path, account: &Account) -> Result<(), String> {
 
         if let Some(entry) = accounts.get_mut(index) {
             set(entry, "url", account.url.as_str().into());
+            match account.forge {
+                Forge::GitHub => set(entry, "forge", "github".into()),
+                // GitLab is the default: its files stay as they were
+                Forge::GitLab => {
+                    entry.remove("forge");
+                }
+            }
             match &account.ca {
                 Some(ca) => set(entry, "ca", ca.to_string_lossy().into_owned().into()),
                 None => {

@@ -33,9 +33,9 @@ use gpui_kit::{
     px, relative, rems,
 };
 use rever_core::{
-    Anchor, Change, DiffRefs, DiffView, Draft, DraftId, DraftInput, FileDiff, Files, ForgeWrite,
-    Highlights, HunkAction, JobId, LineRef, LineSide, Load, Part, Post, PostState, Review,
-    ReviewId, Settings, Spot, Stored, Target, UiMsg, is_viewed, starts_collapsed,
+    Anchor, Change, DiffRefs, DiffView, Draft, DraftId, DraftInput, FileDiff, Files, Forge,
+    ForgeWrite, Highlights, HunkAction, JobId, LineRef, LineSide, Load, Part, Post, PostState,
+    Review, ReviewId, Settings, Spot, Stored, Target, UiMsg, is_viewed, starts_collapsed,
 };
 use rever_ui::{
     MENU_ROW_HEIGHT, Palette, disabled_option_row, failed_state, hint, icon_button, key_text,
@@ -47,7 +47,7 @@ use tracing::{info, warn};
 use crate::{
     comment_view::{
         CONTENT_MAX_WIDTH, ComposerButtons, KIT_PADDING, composer_block, draft_block, field_button,
-        lost_line,
+        lost_line, open_field,
     },
     drafts::{
         HUNK_CONTEXT, Picked, Place, PlacedDraft, PlacedThread, can_comment, edited_note,
@@ -269,14 +269,19 @@ impl Blocks {
         if matches!(editing.anchor, Anchor::Edit { .. }) {
             return ComposerButtons::Edit;
         }
-        match &self.review {
-            Some(review) if matches!(review.history, Target::Mr { .. }) => {
+        match self
+            .review
+            .as_deref()
+            .map(|review| (review, &review.history))
+        {
+            Some((review, &Target::Mr { forge, .. })) => {
                 let blocked = if review.target != review.history {
                     Some("Check all commits to comment now")
                 } else {
-                    editing
-                        .nowhere
-                        .then_some("This line isn't in the merge request")
+                    editing.nowhere.then_some(match forge {
+                        Forge::GitLab => "This line isn't in the merge request",
+                        Forge::GitHub => "This line isn't in the pull request",
+                    })
                 };
                 ComposerButtons::Mr { blocked }
             }
@@ -3333,31 +3338,36 @@ impl ReviewPane {
                 (OVERVIEW_GAP, block)
             }
             OverviewItem::Field => {
+                let name = match review.history {
+                    Target::Mr {
+                        forge: Forge::GitHub,
+                        ..
+                    } => "Comment on the pull request",
+                    _ => "Comment on the merge request",
+                };
                 let editing = blocks.editing.as_ref().filter(|editing| {
                     editing.anchor == Anchor::General && editing.draft_id.is_none()
                 });
                 let field = match editing {
                     Some(editing) => {
                         let scroll_in = editing.scroll_in.clone();
-                        let pane = cx.entity().downgrade();
-                        let composer =
-                            composer_block(&editing.text, scroll_in, blocks.buttons(), pane, cx);
                         if editing.field {
-                            overview_field(composer)
+                            overview_field(open_field(&editing.text, scroll_in, name, cx))
                         } else {
+                            let pane = cx.entity().downgrade();
+                            let buttons = blocks.buttons();
+                            let composer =
+                                composer_block(&editing.text, scroll_in, buttons, pane, cx);
                             overview_block(composer, palette)
                         }
                     }
                     None => overview_field(
-                        field_button(
-                            "comment-field",
-                            "Comment",
-                            "Comment on the merge request",
-                            cx,
-                        )
-                        .on_click(cx.listener(|pane, _, window, cx| pane.comment_on_mr(window, cx)))
-                        .test_support()
-                        .into_any_element(),
+                        field_button("comment-field", "Comment", name, cx)
+                            .on_click(
+                                cx.listener(|pane, _, window, cx| pane.comment_on_mr(window, cx)),
+                            )
+                            .test_support()
+                            .into_any_element(),
                     ),
                 };
                 (OVERVIEW_GAP, Some(field))

@@ -33,9 +33,9 @@ use rever::{
     workspace::{Workspace, bind_keys},
 };
 use rever_core::{
-    Anchor, Commit, DiffRefs, Draft, DraftId, FileDiff, FileKind, FileStatus, Highlights, JobId,
-    LineRef, LineSide, Listing, Load, MrInfo, MrState, Note, Past, ProjectId, Push, Pushes, Review,
-    ReviewId, Settings, Spot, Stored, Target, Thread, ThreadList, Threads,
+    Anchor, Commit, DiffRefs, Draft, DraftId, FileDiff, FileKind, FileStatus, Forge, Highlights,
+    JobId, LineRef, LineSide, Listing, Load, MrInfo, MrState, Note, Past, ProjectId, Push, Pushes,
+    Review, ReviewId, Settings, Spot, Stored, Target, Thread, ThreadList, ThreadSource, Threads,
 };
 #[cfg(unix)]
 use rever_core::{Core, CoreConfig, DraftInput, Source, UiMsg};
@@ -857,14 +857,17 @@ fn bench_thread(number: usize, spot: Spot) -> Arc<Thread> {
     };
     Arc::new(Thread {
         thread_id: format!("{number:040x}").into(),
+        source: ThreadSource::Discussion,
         spot,
         resolved: Some(false),
+        can_resolve: true,
         notes: vec![note(2 * number, "note"), note(2 * number + 1, "reply")],
     })
 }
 
 fn mr_review(files: &Arc<[Arc<FileDiff>]>, threads: Vec<Arc<Thread>>) -> Review {
     let mr = Target::Mr {
+        forge: Forge::GitLab,
         project: "gitlab.com/acme/api".into(),
         number: 482,
     };

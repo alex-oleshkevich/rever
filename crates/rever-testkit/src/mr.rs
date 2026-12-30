@@ -51,7 +51,7 @@ pub struct MrOrigin {
     pub hostile_head: String,
     // the hooks of !495 write here
     pub ran: PathBuf,
-    pushed: Arc<AtomicUsize>,
+    pub(crate) pushed: Arc<AtomicUsize>,
     kept: Arc<Mutex<Kept>>,
 }
 
@@ -639,26 +639,7 @@ impl MrOrigin {
                     _ => good(request),
                 };
             }
-            if !path.starts_with("/acme/api.git/") || path.contains("..") {
-                return good(request);
-            }
-
-            if !sent.is_some_and(|sent| sent.starts_with("Basic ")) {
-                return Answer {
-                    status: 401,
-                    headers: vec![("WWW-Authenticate".into(), r#"Basic realm="GitLab""#.into())],
-                    body: Vec::new(),
-                };
-            }
-            let (status, body) = match fs::read(root.join(&path[1..])) {
-                Ok(body) => (200, body),
-                Err(_) => (404, Vec::new()),
-            };
-            Answer {
-                status,
-                headers: Vec::new(),
-                body,
-            }
+            serve_git(&root, request, path, "Basic ").unwrap_or_else(|| good(request))
         }
     }
 
@@ -801,6 +782,30 @@ impl MrOrigin {
         }
         .git(args);
     }
+}
+
+// None: not a path of the repository
+pub(crate) fn serve_git(root: &Path, request: &Request, path: &str, basic: &str) -> Option<Answer> {
+    if !path.starts_with("/acme/api.git/") || path.contains("..") {
+        return None;
+    }
+    let sent = request.authorization.as_deref();
+    if !sent.is_some_and(|sent| sent.starts_with(basic)) {
+        return Some(Answer {
+            status: 401,
+            headers: vec![("WWW-Authenticate".into(), r#"Basic realm="GitLab""#.into())],
+            body: Vec::new(),
+        });
+    }
+    let (status, body) = match fs::read(root.join(&path[1..])) {
+        Ok(body) => (200, body),
+        Err(_) => (404, Vec::new()),
+    };
+    Some(Answer {
+        status,
+        headers: Vec::new(),
+        body,
+    })
 }
 
 impl Kept {
@@ -1047,6 +1052,7 @@ impl Kept {
             method: "POST".into(),
             path: String::new(),
             authorization: None,
+            headers: Vec::new(),
             body: json!({ "body": body, "position": position })
                 .to_string()
                 .into_bytes(),

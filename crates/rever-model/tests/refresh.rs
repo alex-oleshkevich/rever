@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use rever_model::{
     Account, Anchor, Commit, DiffRefs, Draft, DraftId, DraftInput, Effect, FileDiff, FileKind,
-    FileStatus, FileText, ForgeCall, ForgeProject, ForgeReply, GitJob, GitOutput, JobId, LineRef,
-    LineSide, Listing, Load, MrInfo, MrState, Msg, Note, Outcome, PostCall, PostReply, Pushes,
-    Refresh, Remote, Repo, Review, ReviewId, SavedReview, Settings, Source, Spot, State, Target,
-    Thread, ThreadList, UiMsg, update,
+    FileStatus, FileText, Forge, ForgeCall, ForgeProject, ForgeReply, GitJob, GitOutput, JobId,
+    LineRef, LineSide, Listing, Load, MrInfo, MrState, Msg, Note, Outcome, PostCall, PostReply,
+    Pushes, Refresh, Remote, Repo, Review, ReviewId, SavedReview, Settings, Source, Spot, State,
+    Target, Thread, ThreadList, ThreadSource, UiMsg, update,
 };
 
 const GITLAB: &str = "https://gitlab.com";
@@ -20,6 +20,7 @@ fn ui(state: &mut State, msg: UiMsg) -> Vec<Effect> {
 fn account(url: &str) -> Account {
     Account {
         url: url.into(),
+        forge: Forge::GitLab,
         ca: None,
     }
 }
@@ -162,8 +163,10 @@ fn note(note_id: u64, author_id: u64, body: &str) -> Note {
 fn thread(digit: &str, spot: Spot, notes: Vec<Note>) -> Arc<Thread> {
     Arc::new(Thread {
         thread_id: thread_id(digit),
+        source: ThreadSource::Discussion,
         spot,
         resolved: Some(false),
+        can_resolve: true,
         notes,
     })
 }

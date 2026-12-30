@@ -6,15 +6,17 @@ use std::{
     process::Command,
     sync::{Arc, Mutex, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use keyring_core::{CredentialStore, Entry, Error as KeyringError, mock};
 use rever_core::{
-    Account, AccountCheck, AccountError, AccountInput, Core, CoreConfig, OpenKeyring, Secret,
-    Setting, State, Theme, UiMsg,
+    Account, AccountCheck, AccountError, AccountInput, Checked, Core, CoreConfig, Forge,
+    OpenKeyring, Secret, Setting, State, Theme, TokenFrom, UiMsg, about_account,
 };
-use rever_testkit::{Answer, FakeGitLab, good, tls_ca};
+#[cfg(unix)]
+use rever_testkit::fake_gh;
+use rever_testkit::{Answer, FakeGitLab, Request, good, good_github, tls_ca};
 use tempfile::TempDir;
 use tokio::time::timeout;
 
@@ -64,6 +66,7 @@ fn fail_next(store: &Arc<CredentialStore>, url: &str, error: KeyringError) {
 fn account(url: &str) -> Account {
     Account {
         url: url.to_string(),
+        forge: Forge::GitLab,
         ca: None,
     }
 }
@@ -80,12 +83,19 @@ fn connect_with(account: Account, token: &str, keep_in_file: bool) -> UiMsg {
     })
 }
 
+fn checked(version: Option<[u16; 3]>, token_from: TokenFrom) -> Checked {
+    Checked {
+        version,
+        token_from,
+    }
+}
+
 fn connected(url: &str) -> AccountCheck {
-    AccountCheck::Connected(url.to_string(), VERSION)
+    AccountCheck::Connected(url.to_string(), checked(Some(VERSION), TokenFrom::Stored))
 }
 
 fn tested(url: &str) -> AccountCheck {
-    AccountCheck::Tested(url.to_string(), VERSION)
+    AccountCheck::Tested(url.to_string(), checked(Some(VERSION), TokenFrom::Stored))
 }
 
 fn refused(text: &str) -> AccountCheck {
@@ -1152,19 +1162,28 @@ async fn unreachable() {
 #[tokio::test]
 async fn bad_addresses() {
     let cases = [
-        ("", "Enter an address like gitlab.com"),
-        ("ftp://x.example", "Enter an address like gitlab.com"),
+        ("", "Enter an address like github.com or gitlab.com"),
+        (
+            "ftp://x.example",
+            "Enter an address like github.com or gitlab.com",
+        ),
         (
             "https://ada:pw@x.example",
-            "Enter an address like gitlab.com",
+            "Enter an address like github.com or gitlab.com",
         ),
-        ("gitlab", "Enter an address like gitlab.com"),
-        ("glpat-e13-secret.01.x", "Enter an address like gitlab.com"),
+        ("gitlab", "Enter an address like github.com or gitlab.com"),
+        (
+            "glpat-e13-secret.01.x",
+            "Enter an address like github.com or gitlab.com",
+        ),
         (
             "example-e13-secret.01.x",
-            "Enter an address like gitlab.com",
+            "Enter an address like github.com or gitlab.com",
         ),
-        ("acme-glpat-e13.secret", "Enter an address like gitlab.com"),
+        (
+            "acme-glpat-e13.secret",
+            "Enter an address like github.com or gitlab.com",
+        ),
         (
             "http://x.example",
             "http sends the token unencrypted: use https",
@@ -1346,6 +1365,7 @@ async fn a_custom_ca() {
     core.send(connect_with(
         Account {
             url: addr.clone(),
+            forge: Forge::GitLab,
             ca: Some(tls_ca()),
         },
         "glpat-e13-secret",
@@ -1356,6 +1376,7 @@ async fn a_custom_ca() {
         &core,
         vec![Account {
             url: saved.clone(),
+            forge: Forge::GitLab,
             ca: Some(tls_ca()),
         }],
     )
@@ -1393,6 +1414,7 @@ async fn a_bad_ca_file() {
     core.send(connect_with(
         Account {
             url: addr.clone(),
+            forge: Forge::GitLab,
             ca: Some(root.path().join("missing.pem")),
         },
         "glpat-e13-secret",
@@ -1409,6 +1431,7 @@ async fn a_bad_ca_file() {
     core.send(connect_with(
         Account {
             url: addr.clone(),
+            forge: Forge::GitLab,
             ca: Some(root.path().join("note.pem")),
         },
         "glpat-e13-secret",
@@ -1419,6 +1442,7 @@ async fn a_bad_ca_file() {
     core.send(connect_with(
         Account {
             url: addr.clone(),
+            forge: Forge::GitLab,
             ca: Some(root.path().join("broken.pem")),
         },
         "glpat-e13-secret",
@@ -1434,4 +1458,1071 @@ async fn a_bad_ca_file() {
 
     assert!(server.requests().is_empty());
     nothing_saved(root.path(), &store, &format!("https://{addr}"));
+}
+
+const GITHUB_VERSION: [u16; 3] = [3, 21, 0];
+const CHILD_GITHUB: &str = "REVER_E29_GITHUB_URL";
+const CHILD_GITLAB: &str = "REVER_E29_GITLAB_URL";
+const RESET_SECS: u64 = 90;
+
+fn github(url: &str) -> Account {
+    Account {
+        url: url.to_string(),
+        forge: Forge::GitHub,
+        ca: None,
+    }
+}
+
+fn connect_github(url: &str, token: &str) -> UiMsg {
+    connect_with(github(url), token, false)
+}
+
+fn github_connected(url: &str, token_from: TokenFrom) -> AccountCheck {
+    AccountCheck::Connected(url.to_string(), checked(Some(GITHUB_VERSION), token_from))
+}
+
+#[cfg(unix)]
+fn github_tested(url: &str, token_from: TokenFrom) -> AccountCheck {
+    AccountCheck::Tested(url.to_string(), checked(Some(GITHUB_VERSION), token_from))
+}
+
+fn github_entry(url: &str) -> String {
+    format!("[[accounts]]\nurl = \"{url}\"\nforge = \"github\"\n")
+}
+
+fn sent<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
+    request
+        .headers
+        .iter()
+        .find(|(header, _)| header == name)
+        .map(|(_, value)| value.as_str())
+}
+
+fn answered(status: u16, headers: &[(&str, &str)], body: &str) -> Answer {
+    Answer {
+        status,
+        headers: headers
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect(),
+        body: body.into(),
+    }
+}
+
+fn user_answers(user: impl Fn() -> Answer + Send + Sync + 'static) -> FakeGitLab {
+    FakeGitLab::start(move |req| {
+        if req.path == "/api/v3/user" {
+            user()
+        } else {
+            good_github(req)
+        }
+    })
+}
+
+async fn assert_refused(server: &FakeGitLab, text: &str) {
+    let root = TempDir::new().unwrap();
+    let store = mock_store();
+    let core = start(root.path(), Some(&store));
+
+    core.send(connect_github(&server.url, "ghp_e29secret"));
+    wait_check(&core, refused(text)).await;
+
+    nothing_saved(root.path(), &store, &server.url);
+    core.shutdown();
+}
+
+fn all_send(server: &FakeGitLab, authorization: &str) -> bool {
+    server
+        .requests()
+        .iter()
+        .all(|request| request.authorization.as_deref() == Some(authorization))
+}
+
+fn variable(url: &str) -> String {
+    let (_, port) = url.rsplit_once(':').unwrap();
+    format!("REVER_TOKEN_127_0_0_1_{port}")
+}
+
+fn run_child(name: &str, variables: &[(&str, &str)]) -> bool {
+    Command::new(env::current_exe().unwrap())
+        .args(["--exact", name, "--ignored"])
+        .envs(variables.iter().copied())
+        .status()
+        .unwrap()
+        .success()
+}
+
+#[cfg(unix)]
+fn start_in(root: &Path, store: Option<&Arc<CredentialStore>>, bin: &Path) -> Core {
+    let config = CoreConfig {
+        search_path: Some(bin.as_os_str().to_owned()),
+        ..config(root, store.map(opener))
+    };
+    Core::start(config).unwrap()
+}
+
+#[cfg(unix)]
+fn signed_in(root: &Path) -> PathBuf {
+    let body = format!(
+        "echo \"$*\" > '{}'\necho gho_e29secret",
+        gh_args(root).display()
+    );
+    fake_gh(&root.join("bin"), &body)
+}
+
+#[cfg(unix)]
+fn gh_args(root: &Path) -> PathBuf {
+    root.join("gh-args")
+}
+
+// E29 AC 5: connecting GitHub checks the token and the server and saves the forge.
+// GIVEN a GitHub Enterprise that answers the user and the meta request
+// WHEN its URL is connected as GitHub with the token ghp_e29secret
+// THEN the state is Connected with version 3.21.0 and a stored token
+// AND the requests are GET /api/v3/user and GET /api/v3/meta
+// AND each has the bearer token and the GitHub headers
+// AND settings.toml has the url and forge = "github"
+// AND the keyring holds the token
+#[tokio::test]
+async fn connect_saves_a_github_account() {
+    let server = FakeGitLab::start(good_github);
+    let url = server.url.clone();
+    let root = TempDir::new().unwrap();
+    let store = mock_store();
+    let core = start(root.path(), Some(&store));
+
+    core.send(connect_github(&url, "ghp_e29secret"));
+    wait_check(&core, github_connected(&url, TokenFrom::Stored)).await;
+    wait_accounts(&core, vec![github(&url)]).await;
+
+    let text = read(&settings_file(root.path()));
+    assert!(text.contains(&format!("url = \"{url}\"\n")), "{text}");
+    assert!(text.contains("forge = \"github\"\n"), "{text}");
+    assert_eq!(entry(&store, &url).get_password().unwrap(), "ghp_e29secret");
+    let requests = server.requests();
+    let lines: Vec<(&str, &str)> = requests
+        .iter()
+        .map(|request| (request.method.as_str(), request.path.as_str()))
+        .collect();
+    assert_eq!(lines, [("GET", "/api/v3/user"), ("GET", "/api/v3/meta")]);
+    for request in &requests {
+        assert_eq!(
+            request.authorization.as_deref(),
+            Some("Bearer ghp_e29secret")
+        );
+        assert_eq!(sent(request, "x-github-api-version"), Some("2022-11-28"));
+        assert_eq!(sent(request, "accept"), Some("application/vnd.github+json"));
+    }
+}
+
+// E29 AC 6: connecting the same URL as GitLab replaces the account and drops the forge key.
+// GIVEN a GitHub account connected at a URL that also answers as GitLab
+// WHEN the same URL is connected as GitLab
+// THEN settings.toml has one [[accounts]] and no forge
+#[tokio::test]
+async fn gitlab_replaces_a_github_account() {
+    let server = FakeGitLab::start(|req| {
+        if req.path.starts_with("/api/v3/") {
+            good_github(req)
+        } else {
+            good(req)
+        }
+    });
+    let url = server.url.clone();
+    let root = TempDir::new().unwrap();
+    let store = mock_store();
+    let core = start(root.path(), Some(&store));
+    core.send(connect_github(&url, "ghp_e29secret"));
+    wait_check(&core, github_connected(&url, TokenFrom::Stored)).await;
+    wait_accounts(&core, vec![github(&url)]).await;
+
+    core.send(connect(&url, "glpat-e29-secret"));
+    wait_check(&core, connected(&url)).await;
+    wait_accounts(&core, vec![account(&url)]).await;
+
+    let text = read(&settings_file(root.path()));
+    assert_eq!(text.matches("[[accounts]]").count(), 1, "{text}");
+    assert!(!text.contains("forge"), "{text}");
+}
+
+// E29 AC 7: an account without a forge is GitLab.
+// GIVEN settings.toml with an account without forge and one with forge = "github"
+// WHEN the core starts
+// THEN the first is GitLab and the second is GitHub
+#[tokio::test]
+async fn the_forge_is_read_from_the_settings() {
+    let root = TempDir::new().unwrap();
+    write_settings(
+        root.path(),
+        "[[accounts]]\nurl = \"https://a.example\"\n\n[[accounts]]\nurl = \"https://github.com\"\nforge = \"github\"\n",
+    );
+
+    let core = start(root.path(), None);
+
+    assert_eq!(
+        core.state().borrow().settings.accounts,
+        vec![account("https://a.example"), github("https://github.com")]
+    );
+}
+
+// E29 AC 8: a token with a repo scope, or without any listed, connects.
+// GIVEN GitHubs whose X-OAuth-Scopes are "repo, read:org", "public_repo", "" and no header
+// WHEN each is connected
+// THEN each shows Connected
+#[tokio::test]
+async fn scopes_that_connect() {
+    for scopes in [Some("repo, read:org"), Some("public_repo"), Some(""), None] {
+        let server = FakeGitLab::start(move |req| {
+            let mut answer = good_github(req);
+            if req.path == "/api/v3/user" {
+                answer
+                    .headers
+                    .retain(|(name, _)| !name.eq_ignore_ascii_case("x-oauth-scopes"));
+                answer
+                    .headers
+                    .extend(scopes.map(|held| ("X-OAuth-Scopes".to_string(), held.to_string())));
+            }
+            answer
+        });
+        let root = TempDir::new().unwrap();
+        let store = mock_store();
+        let core = start(root.path(), Some(&store));
+
+        core.send(connect_github(&server.url, "ghp_e29secret"));
+        wait_check(&core, github_connected(&server.url, TokenFrom::Stored)).await;
+        core.shutdown();
+    }
+}
+
+// E29 AC 9: a classic token without a repo scope is refused.
+// GIVEN GitHubs whose X-OAuth-Scopes are "read:org, gist" and "repo:status"
+// WHEN each is connected
+// THEN the form says "The token lacks a permission: rever needs the scope repo"
+// AND nothing is saved
+#[tokio::test]
+async fn a_token_without_repo_is_refused() {
+    for scopes in ["read:org, gist", "repo:status"] {
+        let server = user_answers(move || {
+            answered(
+                200,
+                &[("X-OAuth-Scopes", scopes)],
+                r#"{"login":"dan","id":7}"#,
+            )
+        });
+
+        assert_refused(
+            &server,
+            "The token lacks a permission: rever needs the scope repo",
+        )
+        .await;
+    }
+}
+
+// E29 AC 10: a server that says no version still connects.
+// GIVEN GitHubs whose meta answers 404 and {}
+// WHEN each is connected
+// THEN each shows Connected with no version
+#[tokio::test]
+async fn an_unknown_github_version_connects() {
+    for (status, body) in [(404, ""), (200, "{}")] {
+        let server = FakeGitLab::start(move |req| {
+            if req.path == "/api/v3/meta" {
+                reply(status, body)
+            } else {
+                good_github(req)
+            }
+        });
+        let root = TempDir::new().unwrap();
+        let store = mock_store();
+        let core = start(root.path(), Some(&store));
+
+        core.send(connect_github(&server.url, "ghp_e29secret"));
+        wait_check(
+            &core,
+            AccountCheck::Connected(server.url.clone(), checked(None, TokenFrom::Stored)),
+        )
+        .await;
+        core.shutdown();
+    }
+}
+
+// E29 AC 11: answers that are not GitHub are refused with the same text.
+// GIVEN GitHubs whose user request answers {}, [], HTML and 404
+// WHEN each is connected
+// THEN the form says "HOST doesn't answer like GitHub"
+#[tokio::test]
+async fn not_github() {
+    for (status, body) in [(200, "{}"), (200, "[]"), (200, "<html>"), (404, "")] {
+        let server = user_answers(move || reply(status, body));
+
+        assert_refused(
+            &server,
+            &format!("{} doesn't answer like GitHub", host(&server.url)),
+        )
+        .await;
+    }
+}
+
+// E29 AC 12: a rejected GitHub token saves nothing.
+// GIVEN a GitHub that answers 401
+// WHEN it is connected
+// THEN the form says "HOST rejected the token: it is wrong, expired or revoked"
+// AND nothing is saved
+#[tokio::test]
+async fn github_rejects_a_token() {
+    let server = FakeGitLab::start(|_| reply(401, r#"{"message":"Bad credentials"}"#));
+
+    assert_refused(
+        &server,
+        &format!(
+            "{} rejected the token: it is wrong, expired or revoked",
+            host(&server.url)
+        ),
+    )
+    .await;
+}
+
+// E29 AC 13: GitHub's rate limits name the wait.
+// GIVEN a user request answering 429, 403 with retry-after 7, 403 with no requests
+// remaining and a reset 90 s ahead or in the past, and 403 with a secondary limit message
+// WHEN each is connected
+// THEN the forms say "try again in" 60 s, 7 s, 30 to 90 s, 1 s and 60 s
+#[tokio::test]
+async fn github_rate_limits() {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let ahead = (now + RESET_SECS).to_string();
+    let past = (now - RESET_SECS).to_string();
+    let limited = r#"{"message":"API rate limit exceeded"}"#;
+    let servers = [
+        (answered(429, &[], limited), 60..=60),
+        (answered(403, &[("retry-after", "7")], limited), 7..=7),
+        (
+            answered(
+                403,
+                &[
+                    ("x-ratelimit-remaining", "0"),
+                    ("x-ratelimit-reset", &ahead),
+                ],
+                limited,
+            ),
+            30..=90,
+        ),
+        (
+            answered(
+                403,
+                &[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", &past)],
+                limited,
+            ),
+            1..=1,
+        ),
+        (
+            answered(
+                403,
+                &[],
+                r#"{"message":"You have exceeded a secondary rate limit"}"#,
+            ),
+            60..=60,
+        ),
+    ];
+
+    for (answer, seconds) in servers {
+        let server = user_answers(move || Answer {
+            status: answer.status,
+            headers: answer.headers.clone(),
+            body: answer.body.clone(),
+        });
+        let root = TempDir::new().unwrap();
+        let core = start(root.path(), None);
+
+        core.send(connect_github(&server.url, "ghp_e29secret"));
+        let error = form_error(&core).await;
+
+        let waited: u64 = error
+            .text()
+            .strip_prefix(&format!("{} rate limit: try again in ", host(&server.url)))
+            .and_then(|rest| rest.strip_suffix(" s"))
+            .and_then(|number| number.parse().ok())
+            .unwrap_or_else(|| panic!("not a rate limit: {}", error.text()));
+        assert!(seconds.contains(&waited), "{waited} is not in {seconds:?}");
+        core.shutdown();
+    }
+}
+
+// E29 AC 14: a single sign-on refusal is named and its URL is never shown.
+// GIVEN a user request answering 403 with X-GitHub-SSO "required; url=https://evil.example/x"
+// WHEN it is connected
+// THEN the form says "The token lacks a permission: authorize it for the organization's
+// single sign-on on HOST"
+// AND "evil" is nowhere in the state
+#[tokio::test]
+async fn single_sign_on_is_named() {
+    let server = user_answers(|| {
+        answered(
+            403,
+            &[("X-GitHub-SSO", "required; url=https://evil.example/x")],
+            r#"{"message":"Resource protected by organization SAML enforcement."}"#,
+        )
+    });
+    let root = TempDir::new().unwrap();
+    let store = mock_store();
+    let core = start(root.path(), Some(&store));
+
+    core.send(connect_github(&server.url, "ghp_e29secret"));
+    wait_check(
+        &core,
+        refused(&format!(
+            "The token lacks a permission: authorize it for the organization's single sign-on on {}",
+            host(&server.url)
+        )),
+    )
+    .await;
+
+    let state = core.state().borrow().clone();
+    assert!(!format!("{state:?}").contains("evil"));
+    nothing_saved(root.path(), &store, &server.url);
+}
+
+// E29 AC 15: another 403 says to sign in with a browser.
+// GIVEN a user request answering 403 "Forbidden" with 10 requests remaining
+// WHEN it is connected
+// THEN the form says "HOST refused access (403): sign in there with a browser to see why"
+#[tokio::test]
+async fn github_refuses_access() {
+    let server = user_answers(|| {
+        answered(
+            403,
+            &[("x-ratelimit-remaining", "10")],
+            r#"{"message":"Forbidden"}"#,
+        )
+    });
+
+    assert_refused(
+        &server,
+        &format!(
+            "{} refused access (403): sign in there with a browser to see why",
+            host(&server.url)
+        ),
+    )
+    .await;
+}
+
+// E29 AC 16: a GitHub token or a word typed as the URL is refused before any request.
+// GIVEN six texts with a GitHub token prefix, an empty text and "github"
+// WHEN each is connected as GitHub
+// THEN the form says "Enter an address like github.com or gitlab.com"
+// AND nothing is saved
+#[tokio::test]
+async fn a_github_token_is_no_address() {
+    for address in [
+        "github_pat_e29.x",
+        "ghp_e29.x",
+        "gho_e29.x",
+        "ghu_e29.x",
+        "ghs_e29.x",
+        "ghr_e29.x",
+        "",
+        "github",
+    ] {
+        let root = TempDir::new().unwrap();
+        let core = start(root.path(), None);
+
+        core.send(connect_github(address, "ghp_e29secret"));
+        wait_check(
+            &core,
+            refused("Enter an address like github.com or gitlab.com"),
+        )
+        .await;
+
+        assert!(!settings_file(root.path()).exists(), "{address:?}");
+        assert!(!tokens_file(root.path()).exists(), "{address:?}");
+        core.shutdown();
+    }
+}
+
+// E29 AC 17: the path of a GitHub address is dropped.
+// GIVEN a GitHub Enterprise
+// WHEN it is connected with the URL "URL/acme/highs_solver/pull/482"
+// THEN the account's URL is "URL"
+#[tokio::test]
+async fn a_pasted_repository_url_works() {
+    let server = FakeGitLab::start(good_github);
+    let url = server.url.clone();
+    let root = TempDir::new().unwrap();
+    let store = mock_store();
+    let core = start(root.path(), Some(&store));
+
+    core.send(connect_github(
+        &format!("{url}/acme/highs_solver/pull/482"),
+        "ghp_e29secret",
+    ));
+    wait_check(&core, github_connected(&url, TokenFrom::Stored)).await;
+    wait_accounts(&core, vec![github(&url)]).await;
+
+    let text = read(&settings_file(root.path()));
+    assert!(text.contains(&format!("url = \"{url}\"\n")), "{text}");
+}
+
+// E29 AC 18: a variable named after the host wins over the stored token, on both forges.
+// GIVEN a child process with REVER_TOKEN_127_0_0_1_PORT for a GitHub and a GitLab
+// AND tokens.json holding another token for each
+// WHEN each account is tested with the variable set to env-secret and a newline, and again set to a space
+// THEN each request has "Bearer env-secret" and the token comes from that variable
+// AND with the empty variable the stored token is sent
+#[test]
+fn a_variable_wins_over_the_stored_token() {
+    for (value, authorization) in [
+        ("env-secret\n", "Bearer env-secret"),
+        (" ", "Bearer stored-secret"),
+    ] {
+        let github = FakeGitLab::start(good_github);
+        let gitlab = FakeGitLab::start(good);
+
+        assert!(run_child(
+            "a_variable_wins_child",
+            &[
+                (CHILD_GITHUB, github.url.as_str()),
+                (CHILD_GITLAB, gitlab.url.as_str()),
+                (variable(&github.url).as_str(), value),
+                (variable(&gitlab.url).as_str(), value),
+            ],
+        ));
+
+        for server in [&github, &gitlab] {
+            assert_eq!(server.requests().len(), 2);
+            assert!(all_send(server, authorization), "{value:?}");
+        }
+    }
+}
+
+// The child of a_variable_wins_over_the_stored_token: it does nothing on its own.
+#[tokio::test]
+#[ignore = "run by a_variable_wins_over_the_stored_token"]
+async fn a_variable_wins_child() {
+    let (Ok(github_url), Ok(gitlab_url)) = (env::var(CHILD_GITHUB), env::var(CHILD_GITLAB)) else {
+        return;
+    };
+    let root = TempDir::new().unwrap();
+    write_settings(
+        root.path(),
+        &format!(
+            "{}\n[[accounts]]\nurl = \"{gitlab_url}\"\n",
+            github_entry(&github_url)
+        ),
+    );
+    write_tokens(
+        root.path(),
+        &format!("{{\"{github_url}\":\"stored-secret\",\"{gitlab_url}\":\"stored-secret\"}}"),
+    );
+    let core = start(root.path(), None);
+
+    for (url, version) in [(&github_url, GITHUB_VERSION), (&gitlab_url, VERSION)] {
+        let name = variable(url);
+        let token_from = if env::var(&name).is_ok_and(|value| !value.trim().is_empty()) {
+            TokenFrom::Env(name)
+        } else {
+            TokenFrom::Stored
+        };
+        core.send(UiMsg::TestAccount(url.clone()));
+        wait_check(
+            &core,
+            AccountCheck::Tested(url.clone(), checked(Some(version), token_from)),
+        )
+        .await;
+    }
+    core.shutdown();
+}
+
+// E29 AC 19: an empty token field uses the variable and stores nothing.
+// GIVEN a child process with the variable for a GitHub and a GitLab, and no stored token
+// WHEN each is connected with an empty token
+// THEN each shows Connected with the token from the variable
+// AND there is no tokens.json and the keyring is empty
+#[test]
+fn an_empty_field_takes_the_variable() {
+    let github = FakeGitLab::start(good_github);
+    let gitlab = FakeGitLab::start(good);
+
+    assert!(run_child(
+        "an_empty_field_child",
+        &[
+            (CHILD_GITHUB, github.url.as_str()),
+            (CHILD_GITLAB, gitlab.url.as_str()),
+            (variable(&github.url).as_str(), "env-secret"),
+            (variable(&gitlab.url).as_str(), "env-secret"),
+        ],
+    ));
+
+    for server in [&github, &gitlab] {
+        assert_eq!(server.requests().len(), 2);
+        assert!(all_send(server, "Bearer env-secret"));
+    }
+}
+
+// The child of an_empty_field_takes_the_variable: it does nothing on its own.
+#[tokio::test]
+#[ignore = "run by an_empty_field_takes_the_variable"]
+async fn an_empty_field_child() {
+    let (Ok(github_url), Ok(gitlab_url)) = (env::var(CHILD_GITHUB), env::var(CHILD_GITLAB)) else {
+        return;
+    };
+    let root = TempDir::new().unwrap();
+    let store = mock_store();
+    let core = start(root.path(), Some(&store));
+
+    core.send(connect_github(&github_url, ""));
+    wait_check(
+        &core,
+        github_connected(&github_url, TokenFrom::Env(variable(&github_url))),
+    )
+    .await;
+    wait_accounts(&core, vec![github(&github_url)]).await;
+    core.send(connect(&gitlab_url, ""));
+    wait_check(
+        &core,
+        AccountCheck::Connected(
+            gitlab_url.clone(),
+            checked(Some(VERSION), TokenFrom::Env(variable(&gitlab_url))),
+        ),
+    )
+    .await;
+    wait_accounts(&core, vec![github(&github_url), account(&gitlab_url)]).await;
+    core.shutdown();
+
+    assert!(!tokens_file(root.path()).exists());
+    for url in [&github_url, &gitlab_url] {
+        assert!(matches!(
+            entry(&store, url).get_password(),
+            Err(KeyringError::NoEntry)
+        ));
+    }
+}
+
+// E29 AC 20 and 21: an empty token field uses gh, which is never stored.
+// GIVEN a gh that prints gho_e29secret, and tokens.json with another token for the URL
+// WHEN the GitHub is connected with an empty token
+// THEN it shows Connected with the token from gh, asked with "auth token --hostname HOST"
+// AND tokens.json has no entry for the URL, and only bin/gh holds gho_e29secret
+// WHEN the core restarts and the account is tested
+// THEN it shows Tested with the token from gh
+#[cfg(unix)]
+#[tokio::test]
+async fn an_empty_field_takes_the_sign_in_of_gh() {
+    let server = FakeGitLab::start(good_github);
+    let url = server.url.clone();
+    let root = TempDir::new().unwrap();
+    let store = mock_store();
+    let bin = signed_in(root.path());
+    write_tokens(root.path(), &format!("{{\"{url}\":\"ghp_e29stored\"}}"));
+    let core = start_in(root.path(), Some(&store), &bin);
+
+    core.send(connect_github(&url, ""));
+    wait_check(&core, github_connected(&url, TokenFrom::Gh)).await;
+    wait_accounts(&core, vec![github(&url)]).await;
+
+    assert_eq!(
+        read(&gh_args(root.path())),
+        format!("auth token --hostname {}\n", host(&url))
+    );
+    assert!(all_send(&server, "Bearer gho_e29secret"));
+    assert!(!tokens(root.path()).contains_key(&url));
+    assert!(matches!(
+        entry(&store, &url).get_password(),
+        Err(KeyringError::NoEntry)
+    ));
+    for path in files_under(root.path()) {
+        if path != bin.join("gh") {
+            assert!(
+                !String::from_utf8_lossy(&fs::read(&path).unwrap()).contains("gho_e29secret"),
+                "{}",
+                path.display()
+            );
+        }
+    }
+    core.shutdown();
+
+    let core = start_in(root.path(), Some(&store), &bin);
+    core.send(UiMsg::TestAccount(url.clone()));
+    wait_check(&core, github_tested(&url, TokenFrom::Gh)).await;
+}
+
+// E29 AC 20a: a refused token of gh names gh and changes nothing.
+// GIVEN an account with a token in tokens.json and one in the keyring
+// AND a gh whose token gets a 401
+// WHEN the account is connected with an empty token
+// THEN the form says "HOST rejected the token from gh: it is wrong, expired or revoked"
+// AND tokens.json, the keyring and settings.toml are unchanged
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refused_token_of_gh_changes_nothing() {
+    let server = FakeGitLab::start(|req| {
+        if req.authorization.as_deref() == Some("Bearer gho_e29secret") {
+            reply(401, "{}")
+        } else {
+            good_github(req)
+        }
+    });
+    let url = server.url.clone();
+    let root = TempDir::new().unwrap();
+    let store = mock_store();
+    let bin = signed_in(root.path());
+    write_settings(root.path(), &github_entry(&url));
+    write_tokens(root.path(), &format!("{{\"{url}\":\"ghp_e29stored\"}}"));
+    entry(&store, &url).set_password("ghp_e29keyring").unwrap();
+    let core = start_in(root.path(), Some(&store), &bin);
+
+    core.send(connect_github(&url, ""));
+    wait_check(
+        &core,
+        refused(&format!(
+            "{} rejected the token from gh: it is wrong, expired or revoked",
+            host(&url)
+        )),
+    )
+    .await;
+
+    assert_eq!(read(&settings_file(root.path())), github_entry(&url));
+    assert_eq!(
+        read(&tokens_file(root.path())),
+        format!("{{\"{url}\":\"ghp_e29stored\"}}")
+    );
+    assert_eq!(
+        entry(&store, &url).get_password().unwrap(),
+        "ghp_e29keyring"
+    );
+}
+
+// E29 AC 20b: a refused variable is named, and a typed token doesn't replace it.
+// GIVEN the variable of AC 18 answered with 401, and a stored token
+// WHEN the account is tested, then connected with a good typed token, then tested
+// THEN both tests say "HOST rejected the token from VARIABLE: it is wrong, expired or revoked"
+// AND the connect shows Connected
+// AND about_account is true for that text and for the one that names gh
+#[test]
+fn a_refused_variable_is_named() {
+    let server = FakeGitLab::start(|req| {
+        if req.authorization.as_deref() == Some("Bearer env-secret") {
+            reply(401, "{}")
+        } else {
+            good_github(req)
+        }
+    });
+
+    assert!(run_child(
+        "a_refused_variable_child",
+        &[
+            (CHILD_GITHUB, server.url.as_str()),
+            (variable(&server.url).as_str(), "env-secret"),
+        ],
+    ));
+
+    let sent: Vec<Option<String>> = server
+        .requests()
+        .into_iter()
+        .map(|request| request.authorization)
+        .collect();
+    let env = Some("Bearer env-secret".to_string());
+    let typed = Some("Bearer ghp_e29typed".to_string());
+    assert_eq!(sent, [env.clone(), typed.clone(), typed, env]);
+}
+
+// The child of a_refused_variable_is_named: it does nothing on its own.
+#[tokio::test]
+#[ignore = "run by a_refused_variable_is_named"]
+async fn a_refused_variable_child() {
+    let Ok(url) = env::var(CHILD_GITHUB) else {
+        return;
+    };
+    let root = TempDir::new().unwrap();
+    let store = mock_store();
+    write_settings(root.path(), &github_entry(&url));
+    write_tokens(root.path(), &format!("{{\"{url}\":\"ghp_e29stored\"}}"));
+    let core = start(root.path(), Some(&store));
+    let refusal = format!(
+        "{} rejected the token from {}: it is wrong, expired or revoked",
+        host(&url),
+        variable(&url)
+    );
+
+    core.send(UiMsg::TestAccount(url.clone()));
+    wait_check(&core, refused_row(&url, &refusal)).await;
+    core.send(connect_github(&url, "ghp_e29typed"));
+    wait_check(&core, github_connected(&url, TokenFrom::Stored)).await;
+    wait_accounts(&core, vec![github(&url)]).await;
+    core.send(UiMsg::TestAccount(url.clone()));
+    wait_check(&core, refused_row(&url, &refusal)).await;
+    core.shutdown();
+
+    assert!(about_account(&refusal));
+    assert!(about_account(&format!(
+        "{} rejected the token from gh: it is wrong, expired or revoked",
+        host(&url)
+    )));
+}
+
+// E29 AC 20c: a token that is not a user's is named.
+// GIVEN a user request answering 403 "Resource not accessible by integration"
+// WHEN it is connected
+// THEN the form says "The token lacks a permission: rever needs a token of your user account"
+#[tokio::test]
+async fn a_job_token_is_named() {
+    let server = user_answers(|| {
+        answered(
+            403,
+            &[],
+            r#"{"message":"Resource not accessible by integration"}"#,
+        )
+    });
+
+    assert_refused(
+        &server,
+        "The token lacks a permission: rever needs a token of your user account",
+    )
+    .await;
+}
+
+// E29 AC 20d: a locked keyring stops the connect with gh.
+// GIVEN a gh that prints a token, and a keyring that is locked
+// WHEN the GitHub is connected with an empty token
+// THEN the form says "The keyring is locked: unlock it and try again"
+#[cfg(unix)]
+#[tokio::test]
+async fn a_locked_keyring_stops_gh() {
+    let server = FakeGitLab::start(good_github);
+    let url = server.url.clone();
+    let root = TempDir::new().unwrap();
+    let store = mock_store();
+    let bin = signed_in(root.path());
+    entry(&store, &url).set_password("ghp_e29keyring").unwrap();
+    let core = start_in(root.path(), Some(&store), &bin);
+
+    fail_next(&store, &url, KeyringError::NoStorageAccess("locked".into()));
+    core.send(connect_github(&url, ""));
+    wait_check(
+        &core,
+        refused("The keyring is locked: unlock it and try again"),
+    )
+    .await;
+    assert!(!settings_file(root.path()).exists());
+}
+
+// E29 AC 20e: a token that the keyring won't give up stops the connect with gh.
+// GIVEN a gh that prints a token, a token in tokens.json and a keyring that is locked
+// WHEN the GitHub is connected with an empty token
+// THEN the form says "The keyring is locked: unlock it and try again"
+// AND tokens.json still has the token
+#[cfg(unix)]
+#[tokio::test]
+async fn a_locked_keyring_keeps_the_file_token() {
+    let server = FakeGitLab::start(good_github);
+    let url = server.url.clone();
+    let root = TempDir::new().unwrap();
+    let store = mock_store();
+    let bin = signed_in(root.path());
+    entry(&store, &url).set_password("ghp_e29keyring").unwrap();
+    write_tokens(root.path(), &format!("{{\"{url}\":\"ghp_e29file\"}}"));
+    let core = start_in(root.path(), Some(&store), &bin);
+
+    fail_next(&store, &url, KeyringError::NoStorageAccess("locked".into()));
+    core.send(connect_github(&url, ""));
+    wait_check(
+        &core,
+        refused("The keyring is locked: unlock it and try again"),
+    )
+    .await;
+
+    assert!(read(&tokens_file(root.path())).contains("ghp_e29file"));
+}
+
+// E29 AC 25a: gh is asked only for a host that it takes literally.
+// GIVEN a gh that writes a marker and exits 1
+// WHEN x.github.com and a.b.ghe.com are connected with an empty token
+// THEN the form says "Enter a token, or sign in with gh auth login"
+// AND gh didn't run
+#[cfg(unix)]
+#[tokio::test]
+async fn gh_is_not_asked_for_a_host_it_reads_as_another() {
+    let root = TempDir::new().unwrap();
+    let bin = root.path().join("bin");
+    let marker = root.path().join("marker");
+    fs::create_dir_all(&bin).unwrap();
+    fake_gh(&bin, &format!("echo ran > '{}'\nexit 1", marker.display()));
+
+    for url in ["https://x.github.com", "https://a.b.ghe.com"] {
+        let core = start_in(root.path(), None, &bin);
+        core.send(connect_github(url, ""));
+        wait_check(
+            &core,
+            refused("Enter a token, or sign in with gh auth login"),
+        )
+        .await;
+        assert!(!marker.exists(), "{url}");
+        core.shutdown();
+    }
+}
+
+// E29 AC 22: the stored token is used before gh is asked.
+// GIVEN an account with a stored token, and a gh
+// WHEN the account is tested
+// THEN the stored token is sent
+// AND gh didn't run
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stored_token_wins_over_gh() {
+    let server = FakeGitLab::start(good_github);
+    let url = server.url.clone();
+    let root = TempDir::new().unwrap();
+    let bin = signed_in(root.path());
+    write_settings(root.path(), &github_entry(&url));
+    write_tokens(root.path(), &format!("{{\"{url}\":\"ghp_e29stored\"}}"));
+    let core = start_in(root.path(), None, &bin);
+
+    core.send(UiMsg::TestAccount(url.clone()));
+    wait_check(&core, github_tested(&url, TokenFrom::Stored)).await;
+
+    assert!(all_send(&server, "Bearer ghp_e29stored"));
+    assert!(!gh_args(root.path()).exists());
+}
+
+// E29 AC 23: gh doesn't see the Enterprise token variables.
+// GIVEN a child process with GH_ENTERPRISE_TOKEN and GITHUB_ENTERPRISE_TOKEN set
+// AND a gh that writes whether it sees them
+// WHEN a GitHub is connected with an empty token
+// THEN gh sees neither
+#[cfg(unix)]
+#[test]
+fn gh_never_sees_the_enterprise_variables() {
+    let server = FakeGitLab::start(good_github);
+
+    assert!(run_child(
+        "gh_variables_child",
+        &[
+            (CHILD_GITHUB, server.url.as_str()),
+            ("GH_ENTERPRISE_TOKEN", "enterprise-secret"),
+            ("GITHUB_ENTERPRISE_TOKEN", "enterprise-secret"),
+        ],
+    ));
+
+    assert_eq!(server.requests().len(), 2);
+    assert!(all_send(&server, "Bearer gho_e29secret"));
+}
+
+// The child of gh_never_sees_the_enterprise_variables: it does nothing on its own.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "run by gh_never_sees_the_enterprise_variables"]
+async fn gh_variables_child() {
+    let Ok(url) = env::var(CHILD_GITHUB) else {
+        return;
+    };
+    let root = TempDir::new().unwrap();
+    let store = mock_store();
+    let seen = root.path().join("seen");
+    let bin = fake_gh(
+        &root.path().join("bin"),
+        &format!(
+            "echo \"${{GH_ENTERPRISE_TOKEN+seen}}|${{GITHUB_ENTERPRISE_TOKEN+seen}}\" > '{}'\necho gho_e29secret",
+            seen.display()
+        ),
+    );
+    let core = start_in(root.path(), Some(&store), &bin);
+
+    core.send(connect_github(&url, ""));
+    wait_check(&core, github_connected(&url, TokenFrom::Gh)).await;
+    core.shutdown();
+
+    assert_eq!(read(&seen), "|\n");
+}
+
+// E29 AC 24: without a token from gh the texts say how to sign in.
+// GIVEN no gh, a gh that exits with 1, and a gh that prints nothing
+// WHEN the GitHub is connected with an empty token, and its account without a token is tested
+// THEN the form says "Enter a token, or sign in with gh auth login"
+// AND the row says "No token for HOST: connect again with one, or sign in with gh auth login"
+#[cfg(unix)]
+#[tokio::test]
+async fn without_a_token_of_gh_the_texts_say_how() {
+    for body in [None, Some("echo gho_e29secret\nexit 1"), Some("exit 0")] {
+        let server = FakeGitLab::start(good_github);
+        let url = server.url.clone();
+        let root = TempDir::new().unwrap();
+        let store = mock_store();
+        let bin = root.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        if let Some(body) = body {
+            fake_gh(&bin, body);
+        }
+        write_settings(root.path(), &github_entry(&url));
+        let core = start_in(root.path(), Some(&store), &bin);
+
+        core.send(connect_github(&url, ""));
+        wait_check(
+            &core,
+            refused("Enter a token, or sign in with gh auth login"),
+        )
+        .await;
+        core.send(UiMsg::TestAccount(url.clone()));
+        wait_check(
+            &core,
+            refused_row(
+                &url,
+                &format!(
+                    "No token for {}: connect again with one, or sign in with gh auth login",
+                    host(&url)
+                ),
+            ),
+        )
+        .await;
+
+        assert!(server.requests().is_empty(), "{body:?}");
+        core.shutdown();
+    }
+}
+
+// E29 AC 25: gh is never asked for a GitLab.
+// GIVEN a gh that prints a token
+// WHEN a GitLab is connected with an empty token
+// THEN the form says "Enter a token"
+// AND gh didn't run
+#[cfg(unix)]
+#[tokio::test]
+async fn gitlab_never_asks_gh() {
+    let server = FakeGitLab::start(good);
+    let url = server.url.clone();
+    let root = TempDir::new().unwrap();
+    let store = mock_store();
+    let bin = signed_in(root.path());
+    let core = start_in(root.path(), Some(&store), &bin);
+
+    core.send(connect(&url, ""));
+    wait_check(&core, refused("Enter a token")).await;
+
+    assert!(!gh_args(root.path()).exists());
+    assert!(server.requests().is_empty());
+}
+
+// E29 AC 26: a GitHub that redirects elsewhere is named and not followed.
+// GIVEN a GitHub that answers 302 to http://127.0.0.1:OTHER/x
+// WHEN it is connected
+// THEN the form says "HOST redirects to 127.0.0.1:OTHER: use that address"
+// AND the other server got no request
+#[tokio::test]
+async fn github_redirects_are_not_followed() {
+    let second = FakeGitLab::start(good_github);
+    let location = format!("{}/x", second.url);
+    let first = FakeGitLab::start(move |_| answered(302, &[("Location", &location)], ""));
+
+    assert_refused(
+        &first,
+        &format!(
+            "{} redirects to {}: use that address",
+            host(&first.url),
+            host(&second.url)
+        ),
+    )
+    .await;
+
+    assert!(second.requests().is_empty());
 }

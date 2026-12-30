@@ -350,7 +350,7 @@ footer .tb { height: 20px; }
 .keycap { display: inline-grid; place-items: center; height: 21px; min-width: 20px; padding: 0 5px; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 4px; background: var(--panel); color: var(--muted); font-size: 12px; }
 
 .swin {
-  position: fixed; z-index: 40; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(820px, 92vw); height: min(560px, 88vh);
+  position: fixed; z-index: 40; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(820px, 92vw); height: min(640px, 88vh);
   background: var(--bg); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); display: grid; grid-template-rows: 34px auto 1fr; overflow: hidden;
 }
 .swin[hidden] { display: none; }
@@ -551,12 +551,15 @@ const PROJECTS = [
   { id: "rever", name: "~/projects/rever", host: "local", kind: "local" },
 ];
 const MRS = [
-  { id: "482", mr: true, label: "!482 Fix token refresh race", author: "devbot", group: "Review requested" },
-  { id: "479", mr: true, label: "!479 Add rate limiter metrics", author: "devbot", group: "Review requested" },
-  { id: "471", mr: true, label: "!471 Drop legacy session store", group: "Mine" },
-  { id: "468", mr: true, label: "!468 Document the retry limits", author: "Priya Raman", group: "Open" },
+  { id: "482", mr: true, title: "Fix token refresh race", get label() { return mrName(this.id) + " " + this.title; }, author: "devbot", group: "Review requested" },
+  { id: "479", mr: true, title: "Add rate limiter metrics", get label() { return mrName(this.id) + " " + this.title; }, author: "devbot", group: "Review requested" },
+  { id: "471", mr: true, title: "Drop legacy session store", get label() { return mrName(this.id) + " " + this.title; }, group: "Mine" },
+  { id: "468", mr: true, title: "Document the retry limits", get label() { return mrName(this.id) + " " + this.title; }, author: "Priya Raman", group: "Open" },
 ];
-const MR_NOTES = { loading: "Loading merge requests…", failed: "gitlab.com answered with error 502", none: "No open merge requests", cut: "Only the latest 100 are listed" };
+const onGitHub = () => S.project.forge === "github.com";
+const mrName = (id) => (onGitHub() ? "#" : "!") + id;
+const mrNoun = () => onGitHub() ? "pull request" : "merge request";
+const MR_NOTES = { loading: () => `Loading ${mrNoun()}s…`, failed: () => `${host()} answered with error 502`, none: () => `No open ${mrNoun()}s`, cut: () => "Only the latest 100 are listed" };
 const BRANCHES = [
   { id: "wt", label: "Uncommitted changes" },
   { id: "b1", label: "agent/refresh-race" },
@@ -747,18 +750,21 @@ const AGENTS = [
 const ACCOUNTS = [
   { url: "gitlab.com", v: "19.6.2", state: "Connected" },
   { url: "git.acme.internal", ca: "acme-root.pem" },
+  { url: "github.com", forge: "GitHub", from: "gh", state: "Connected" },
 ];
-const NO_FORM = () => ({ url: "", token: "", ca: "", err: "", file: false });
-let FORM = NO_FORM(), accountCall = "";
-const accountLine = (a) => [`GitLab${a.v ? " " + a.v : ""}`, a.ca && `CA ${a.ca}`, a.state].filter(Boolean).join(" · ");
+const forgeOf = (url) => { const host = url.trim().toLowerCase().replace(/^https:\/\//, "").split("/")[0]; return host === "gitlab.com" ? "GitLab" : host === "github.com" || host.endsWith(".ghe.com") ? "GitHub" : ""; };
+const NO_FORM = () => ({ url: "", forge: FORM?.forge || "GitLab", picked: false, token: "", ca: "", err: "", file: false });
+let FORM; FORM = NO_FORM(); let accountCall = "";
+const accountLine = (a) => [`${a.forge || "GitLab"}${a.v ? " " + a.v : ""}`, a.ca && `CA ${a.ca}`, a.state === "Connected" && a.from && `token from ${a.from}`, a.state].filter(Boolean).join(" · ");
 function accountsPage() {
   const busy = accountCall ? "disabled" : "", ro = accountCall ? "readonly" : "";
   const input = (id, type, v) => `<input class="field" id="f-${id}" type="${type}" value="${esc(v)}" spellcheck="false" autocomplete="off" ${ro}>`;
   return `<h3>Accounts</h3>`
     + (ACCOUNTS.map((a, i) => row(a.url, `f-test${i}`, `<button class="tb" id="f-test${i}" data-atest="${i}" ${busy}>Test</button><button class="tb" data-arm="${i}" ${busy}>Remove</button>`, "", accountLine(a))).join("") || `<div class="none">No accounts</div>`)
     + `<h4>Add an account</h4><form id="accountForm">`
-    + row("URL", "f-url", input("url", "text", FORM.url), "", "The address of your GitLab, like gitlab.com.")
-    + row("Token", "f-token", input("token", "password", FORM.token), "", "A personal access token with the scope api.")
+    + row("URL", "f-url", input("url", "text", FORM.url), "", "The address of your server, like gitlab.com or github.com.")
+    + row("Service", "f-forge", ctl("f-forge", "select", FORM.forge, [["GitLab", "GitLab"], ["GitHub", "GitHub"]], busy), "", "What runs at this address.")
+    + row("Token", "f-token", input("token", "password", FORM.token), "", FORM.forge === "GitHub" ? "A classic token with the scope repo, or a fine-grained one. Empty: the sign-in of gh." : "A personal access token with the scope api.")
     + row("CA certificate", "f-ca", `<button class="tb outline" type="button" id="f-ca" ${busy}>${esc(FORM.ca || "Choose…")}</button>${FORM.ca ? `<button class="ib" type="button" id="f-noca" title="Remove the certificate" aria-label="Remove the certificate" ${busy}>${icon("x")}</button>` : ""}`, "", "For a server whose certificate this computer doesn't trust.")
     + (FORM.err ? `<div class="err say">${esc(FORM.err)}${FORM.file ? ". The token can go in a file that only your user can read" : ""}</div>` : "")
     + `<div class="foot"><span class="spacer"></span>${FORM.file && FORM.token ? `<button class="tb outline" type="button" id="f-keep" ${busy}>Keep in a file</button>` : ""}<button class="tb outline" id="f-connect" ${busy}>${accountCall === "connect" ? "Connecting…" : "Connect"}</button></div></form>`;
@@ -769,14 +775,20 @@ function wireAccounts(w) {
     if (accountCall) return;
     const url = FORM.url.trim().replace(/^https:\/\//, "").replace(/\/+$/, "");
     FORM.file = false;
-    FORM.err = /^glpat-/.test(url) || !/[.:]|^localhost/.test(url.split("/")[0]) ? "Enter an address like gitlab.com" : !FORM.token.trim() ? "Enter a token" : "";
+    FORM.err = /glpat-|github_pat_|gh[pousr]_/.test(url) || !/[.:]|^localhost/.test(url.split("/")[0]) ? "Enter an address like github.com or gitlab.com" : !FORM.token.trim() && FORM.forge === "GitLab" ? "Enter a token" : "";
     if (FORM.err) return renderSettings();
-    const a = { url, ca: FORM.ca, v: "19.6.2", state: "Connected" }, at = ACCOUNTS.findIndex((x) => x.url === url);
+    const gh = FORM.forge === "GitHub", a = { url: gh ? url.split("/")[0] : url, forge: FORM.forge, ca: FORM.ca, v: gh ? (forgeOf(url) ? "" : "3.21.0") : "19.6.2", from: FORM.token.trim() ? "" : "gh", state: "Connected" }, at = ACCOUNTS.findIndex((x) => x.url === a.url);
     run("connect", 1200, () => { ACCOUNTS.splice(at < 0 ? ACCOUNTS.length : at, at < 0 ? 0 : 1, a); FORM = NO_FORM(); });
   };
-  w.querySelectorAll("[data-atest]").forEach((b) => b.onclick = () => { const a = ACCOUNTS[+b.dataset.atest]; Object.assign(a, { v: "", state: "Testing…" }); run("test", 900, () => Object.assign(a, { v: "19.6.2", state: "Connected" })); });
+  w.querySelectorAll("[data-atest]").forEach((b) => b.onclick = () => { const a = ACCOUNTS[+b.dataset.atest]; Object.assign(a, { v: "", state: "Testing…" }); run("test", 900, () => Object.assign(a, { v: a.forge === "GitHub" ? (forgeOf(a.url) ? "" : "3.21.0") : "19.6.2", state: "Connected" })); });
   w.querySelectorAll("[data-arm]").forEach((b) => b.onclick = () => { const a = ACCOUNTS[+b.dataset.arm]; Object.assign(a, { v: "", state: "Removing…" }); run("remove", 500, () => ACCOUNTS.splice(ACCOUNTS.indexOf(a), 1)); });
-  $("f-url").oninput = () => { FORM.url = $("f-url").value; };
+  $("f-url").oninput = () => {
+    FORM.url = $("f-url").value;
+    const forge = !FORM.picked && forgeOf(FORM.url);
+    if (!forge || forge === FORM.forge) return;
+    FORM.forge = forge; renderSettings(); const f = $("f-url"); f.focus(); f.setSelectionRange(f.value.length, f.value.length);
+  };
+  $("f-forge").onchange = () => { FORM.forge = $("f-forge").value; FORM.picked = true; renderSettings(); $("f-forge").focus(); };
   $("f-token").oninput = () => { FORM.token = $("f-token").value; };
   $("f-ca").onclick = () => { FORM.ca = "acme-root.pem"; renderSettings(); };
   $("f-noca")?.addEventListener("click", () => { FORM.ca = ""; renderSettings(); w.querySelector("[data-sq]").focus(); });
@@ -785,11 +797,12 @@ function wireAccounts(w) {
   if (FORM.err || accountCall === "connect") $("f-connect").scrollIntoView({ block: "nearest" });
 }
 const ACCOUNT_ERRORS = ["gitlab.com rejected the token: it is wrong, expired or revoked", "The token lacks a permission: rever needs the scope api", "Couldn't reach gitlab.com: no answer in 20 s",
-  "This computer doesn't trust the certificate of gitlab.com: UnknownIssuer", "gitlab.com doesn't answer like GitLab"];
+  "This computer doesn't trust the certificate of gitlab.com: UnknownIssuer", "gitlab.com doesn't answer like GitLab",
+  "gitlab.com rejected the token from REVER_TOKEN_GITLAB_COM: it is wrong, expired or revoked", "Enter a token, or sign in with gh auth login"];
 const KEYRING_ERRORS = ["This system has no keyring", "The keyring is locked: unlock it and try again"];
 function mockAccountError(list, file) {
   const err = list[(list.indexOf(FORM.err) + 1) % list.length];
-  FORM = { url: "gitlab.com", token: "glpat-example", ca: "", err, file };
+  FORM = { url: "gitlab.com", forge: "GitLab", picked: false, token: "glpat-example", ca: "", err, file };
   openSettings({ scope: "user", page: "accounts" });
 }
 const REMOTES = [{ host: "devbox", path: "~/work/api" }];
@@ -838,7 +851,7 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&l
 const icon = (n) => `<svg class="icon"><use href="#i-${n}"/></svg>`;
 const guides = (depth) => Array.from({ length: depth }, (_, i) => `<span class="guide" style="left:${12 + i * 14}px"></span>`).join("");
 const isMr = () => !!S.target.mr;
-const targets = () => S.project.forge ? [BRANCHES[0], ...(S.mrNote && S.mrNote !== MR_NOTES.cut ? [] : MRS), ...BRANCHES.slice(1).map((b) => ({ ...b, group: "Local" }))] : BRANCHES;
+const targets = () => S.project.forge ? [BRANCHES[0], ...(S.mrNote && S.mrNote !== MR_NOTES.cut() ? [] : MRS), ...BRANCHES.slice(1).map((b) => ({ ...b, group: "Local" }))] : BRANCHES;
 const FRESH = COMMITS.filter((c) => c.fresh).map((c) => c.sha);
 const comparing = () => S.pushes.size === 2;
 const compared = () => [...S.pushes].sort((a, b) => a - b);
@@ -1128,7 +1141,7 @@ function overview() {
   const failed = `<div class="box failed"><span>Couldn't load the comments</span><span class="mono">${esc(host())} answered with error 503</span><button class="tb outline" id="retryThreads">Retry</button></div>`;
   return `<div class="ov" id="overview"><h2>${esc(O.title)}${O.state ? `<span class="state">${O.state}</span>` : ""}</h2><div class="by">${esc(O.author)}</div><div class="desc">${O.desc}</div>
       ${S.noThreads ? failed : O.threads.map(threadHtml).join("")}${general(false)}
-      <div class="cfield"><input class="reply" placeholder="Comment" id="ovReply" aria-label="Comment on the merge request" title="Enter comments now, Ctrl+Enter adds the comment to your review"></div>
+      <div class="cfield"><input class="reply" placeholder="Comment" id="ovReply" aria-label="Comment on the ${mrNoun()}" title="Enter comments now, Ctrl+Enter adds the comment to your review"></div>
       ${!S.noThreads && O.outdated.length ? `<h3>Outdated threads</h3>` + O.outdated.map((t) => `<div class="block"><div class="dh"><span class="loc">${esc(t.loc)}</span></div>${t.msgs.map((m) => `<div class="m"><b>${esc(m.who)}</b>${esc(m.body)}</div>`).join("")}</div>`).join("") : ""}${general(true)}</div>`;
 }
 
@@ -1251,7 +1264,7 @@ function wireDiff() {
     m.edit = body; m.saving = true; renderDiff();
     setTimeout(() => {
       m.saving = false;
-      if (S.failNext) { S.failNext = false; editMsg(k); return notify({ key: "post", err: true, text: `${host()} answered with error 502. The comment may have arrived: check !482 before you post it again`, act: () => clearNotice("post") }); }
+      if (S.failNext) { S.failNext = false; editMsg(k); return notify({ key: "post", err: true, text: `${host()} answered with error 502. The comment may have arrived: check ${mrName(482)} before you post it again`, act: () => clearNotice("post") }); }
       m.body = body; m.edit = m.from = null; renderDiff();
     }, 600);
   });
@@ -1394,7 +1407,7 @@ function postTo(t, body, composer) {
     if (S.failNext) {
       S.failNext = false; t.msgs.pop();
       if (composer) { THREADS.splice(THREADS.indexOf(t), 1); S.composer = composer; } else S.composer = { thread: t.id, body };
-      notify({ key: "post", err: true, text: `${host()} answered with error 502. The comment may have arrived: check !482 before you post it again`, act: () => clearNotice("post") });
+      notify({ key: "post", err: true, text: `${host()} answered with error 502. The comment may have arrived: check ${mrName(482)} before you post it again`, act: () => clearNotice("post") });
       return renderDiff();
     }
     renderDiff();
@@ -1913,13 +1926,13 @@ $("targetPicker").onclick = (e) => popup(e.currentTarget,
     const f = p.querySelector("input.filter"), row = $("openTyped"), filter = f.oninput;
     f.oninput = () => {
       filter();
-      const text = f.value.trim(), number = S.project.forge && text.match(/^(?:[!#]|https?:\/\/.+\/merge_requests\/)([1-9]\d*)(?:[\/?#].*)?$/)?.[1];
+      const text = f.value.trim(), number = S.project.forge && text.match(/^(?:[!#]|https?:\/\/.+\/(?:merge_requests|pull)\/)([1-9]\d*)(?:[\/?#].*)?$/)?.[1];
       row.hidden = !number;
       row.previousElementSibling.hidden = !number || !p.querySelector(".opt:not([hidden]):not(#openTyped)");
       if (!number) return;
       p.querySelector(".left-empty").hidden = true;
       row.firstElementChild.textContent = "Open " + text;
-      row.onclick = () => pick(MRS.find((m) => m.id === number) ?? { id: number, mr: true, label: "!" + number });
+      row.onclick = () => pick(MRS.find((m) => m.id === number) ?? { id: number, mr: true, label: mrName(number) });
     };
   });
 function optLabel(o) { const x = o.options.find(([v]) => v === o.value), l = x ? x[2] ?? x[1] : o.value; return o.cat === "thought_level" ? `Effort: ${l}` : l; }
@@ -1954,9 +1967,13 @@ function draftLoc(d) {
   return `${FILES[d.file].path}:${lineNo(d.file, d.hunk, d.start)}${d.start !== d.end ? "-" + lineNo(d.file, d.hunk, d.end) : ""}`;
 }
 const goneOf = (d) => !isMr() && !S.load && (S.target.id !== "wt" || S.git.part === "all") && d.file != null && !diffFiles().includes(d.file);
+const goneRows = (gone, why, hint = why) => gone.map((d) => `<div class="opt drow"><span class="dtxt"><span class="title">${esc(d.body.split("\n")[0])}</span><span class="dmeta">${esc(draftLoc(d).split("/").pop())}<span class="out" title="${hint}">${why}</span></span></span><button class="tb" data-gdel="${d.id}">Delete</button></div>`).join("");
 function goneList() {
   const gone = S.drafts.filter(goneOf);
-  return gone.length ? `<div class="dlist">${gone.map((d) => `<div class="opt drow"><span class="dtxt"><span class="title">${esc(d.body.split("\n")[0])}</span><span class="dmeta">${esc(draftLoc(d).split("/").pop())}<span class="out">Not in this diff</span></span></span><button class="tb" data-gdel="${d.id}">Delete</button></div>`).join("")}</div>` : "";
+  return gone.length ? `<div class="dlist">${goneRows(gone, "Not in this diff")}</div>` : "";
+}
+function wireGone(p, redraw) {
+  p.querySelectorAll("[data-gdel]").forEach((b) => b.onclick = () => { const d = S.drafts.find((x) => x.id === +b.dataset.gdel); S.drafts = S.drafts.filter((x) => x !== d); S.undo = { text: "Draft deleted", draft: d }; renderTitle(); renderNotices(); if (isMr() || S.drafts.length) redraw(); else closePop(); });
 }
 function wireDraftList(p) {
   p.querySelectorAll("[data-goto]").forEach((b) => b.onclick = (e) => {
@@ -1983,20 +2000,24 @@ function checkSubmit() {
   S.check = "running"; S.problem = null; redrawSubmit();
   setTimeout(() => { S.check = S.offline ? "failed" : "ready"; redrawSubmit(); }, 500);
 }
+// a GitHub review has one commit, so a draft on an older version has no place in it
+const sendable = (d) => !d.lost && !(onGitHub() && d.outdated);
 function drawSubmit(p) {
-  const drafts = S.drafts.filter((d) => !d.lost), browser = S.check === "ready" || S.submitting ? S.browser : [];
+  const drafts = S.drafts.filter(sendable), older = S.drafts.filter((d) => !d.lost && !sendable(d)), browser = S.check === "ready" || S.submitting ? S.browser : [];
   const verdicts = S.check === "ready" || S.submitting ? VERDICTS.filter(([v]) => !OVERVIEW.state || v === "Commented") : [];
   const nothing = S.verdict === "Commented" && !drafts.length && !browser.length && !S.summary.trim();
   const off = S.submitting || S.check !== "ready" || nothing;
   const focused = document.activeElement?.id === "summary" || !p.childElementCount;
   const rows = (browser.length ? `<div class="dhead">Your drafts on ${esc(host())} are posted too</div>` + browser.map((d) => `<div class="opt"><span class="title">${esc(d)}</span><span class="dmeta">Overview</span></div>`).join("") : "")
-    + drafts.map((d) => `<button class="opt" data-goto="${d.id}" title="${esc(d.body)}"><span class="title">${esc(d.body.split("\n")[0])}</span><span class="dmeta">${esc(draftLoc(d).split("/").pop())}${d.outdated ? `<span class="out">Outdated</span>` : ""}</span></button>`).join("");
+    + drafts.map((d) => `<button class="opt" data-goto="${d.id}" title="${esc(d.body)}"><span class="title">${esc(d.body.split("\n")[0])}</span><span class="dmeta">${esc(draftLoc(d).split("/").pop())}${d.outdated ? `<span class="out">Outdated</span>` : ""}</span></button>`).join("")
+    + goneRows(older, "Outdated, not sent", "It is on an older version: edit it in the diff and use Comment now");
   p.innerHTML = (verdicts.length > 1 ? `<div class="radio" role="radiogroup" aria-label="Verdict">${verdicts.map(([v, l]) => `<label><input type="radio" name="v" value="${v}" ${S.verdict === v ? "checked" : ""} ${S.submitting ? "disabled" : ""}>${l}</label>`).join("")}</div>` : "")
     + `<textarea id="summary" placeholder="Summary" aria-label="Summary" ${S.submitting ? "readonly" : ""}>${esc(S.summary)}</textarea>`
     + (rows ? `<div class="dlist">${rows}</div>` : "")
     + (S.problem ? `<div class="problem">${esc(S.problem)}</div>` : "")
     + `<div class="row-btns"><span class="why">${S.submitting ? "" : S.check === "running" ? `Checking ${esc(host())}…` : S.check === "failed" ? `Couldn't reach ${esc(host())}: no answer in 20 s` : ""}</span>${S.check === "failed" && !S.submitting ? `<button class="tb" id="retrySubmit">Retry</button>` : ""}<button class="primary" id="doSubmit" ${off ? "disabled" : ""} ${S.check === "ready" && nothing && !S.submitting ? `title="Nothing to submit yet"` : ""}>${S.submitting ? "Submitting…" : "Submit review"}</button></div>`;
   wireDraftList(p);
+  wireGone(p, () => drawSubmit(p));
   const box = p.querySelector("#summary");
   if (focused) box.focus();
   box.oninput = () => { S.summary = box.value; const at = box.selectionStart; drawSubmit(p); p.querySelector("#summary").setSelectionRange(at, at); };
@@ -2008,7 +2029,7 @@ function submitReview() {
   // the summary is a draft from here on, so a failure can't post it twice
   if (S.summary.trim()) S.drafts.push({ id: S.nextDraft++, file: null, general: true, body: S.summary.trim(), sugg: null });
   S.summary = ""; S.problem = null; S.submitting = true;
-  const send = S.drafts.filter((d) => !d.lost), count = send.length + S.browser.length;
+  const send = S.drafts.filter(sendable), count = send.length + S.browser.length;
   renderDiff(); renderTitle(); redrawSubmit();
   setTimeout(() => {
     S.submitting = false;
@@ -2026,7 +2047,7 @@ function submitReview() {
     });
     S.browser.forEach((body) => OVERVIEW.threads.push({ id: `g${S.nextDraft++}`, msgs: [{ who: "You", body }] }));
     const done = `${S.verdict}${S.verdict === "Approved" ? "" : " on"} ${S.target.label.split(" ")[0]}`;
-    S.drafts = S.drafts.filter((d) => d.lost); S.browser = []; S.verdict = "Commented";
+    S.drafts = S.drafts.filter((d) => !send.includes(d)); S.browser = []; S.verdict = "Commented";
     if (submitPop()) closePop();
     renderDiff(); renderTitle();
     say(count ? `${done}, ${count} comment${count === 1 ? "" : "s"} posted` : done);
@@ -2040,7 +2061,7 @@ $("submitBtn").onclick = (e) => {
     (p) => {
       p.querySelector("#doCopy").onclick = () => { navigator.clipboard?.writeText(exportMd()).catch(() => {}); closePop(); say("Review copied"); };
       p.querySelector("#doWrite").onclick = () => { closePop(); say("Saving review.md"); if (S.failNext) { S.failNext = false; notify({ key: "export", err: true, text: "Couldn't save review.md: Permission denied", act: () => clearNotice("export") }); } };
-      p.querySelectorAll("[data-gdel]").forEach((b) => b.onclick = () => { const d = S.drafts.find((x) => x.id === +b.dataset.gdel); S.drafts = S.drafts.filter((x) => x !== d); S.undo = { text: "Draft deleted", draft: d }; renderTitle(); renderNotices(); if (S.drafts.length) $("submitBtn").click(); else closePop(); });
+      wireGone(p, () => $("submitBtn").click());
     }, true, "form export");
 };
 
@@ -2094,16 +2115,15 @@ const ACTIONS = () => [
   ["Mockup: pushes failed", "", () => { S.noPushes = true; S.tab = "history"; resetCommits(); renderLeft(); }],
   [S.offline ? "Mockup: go online" : "Mockup: go offline", "", toggleOffline],
   ["Mockup: token rejected", "", () => notify({ key: "auth", err: true, text: `${host()} rejected the token`, tip: `${host()} rejected the token (click to open Accounts)`, act: () => { clearNotice("auth"); openSettings({ scope: "user", page: "accounts" }); } })],
-  ["Mockup: no account for this remote", "", () => notify({ key: "account", err: true, text: "No GitLab account for github.com. Add it in Settings, Accounts", tip: "No GitLab account for github.com. Add it in Settings, Accounts (click to open Accounts)", act: () => { clearNotice("account"); openSettings({ scope: "user", page: "accounts" }); } })],
-  ["Mockup: checking out", "", () => { notify({ key: "checkout", spin: true, text: "Checking out !482…" }); setTimeout(() => clearNotice("checkout"), 3000); }],
-  ["Mockup: checkout kept", "", () => notify({ key: "checkout", err: true, text: "Kept the checkout of !482 with your changes: ~/.local/state/rever/worktrees/api-1f0c9a2e/482", tip: "Kept the checkout of !482 with your changes: ~/.local/state/rever/worktrees/api-1f0c9a2e/482 (click to dismiss)", act: () => clearNotice("checkout") })],
-  ["Mockup: checkout stays", "", () => notify({ key: "checkout", err: true, text: "The checkout of !482 has your changes, so it stays at 1e09bd4", tip: "The checkout of !482 has your changes, so it stays at 1e09bd4 (click to dismiss)", act: () => clearNotice("checkout") })],
-  ...[["loading", "loading"], ["failed to load", "failed"], ["none open", "none"], ["more than 100", "cut"], ["listed", ""]].map(([name, key]) => [`Mockup: merge requests ${name}`, "", () => { S.mrNote = MR_NOTES[key]; setTimeout(() => $("targetPicker").click()); }]),
+  ["Mockup: no account for this remote", "", () => notify({ key: "account", err: true, text: "No account for git.example.org. Add it in Settings, Accounts", tip: "No account for git.example.org. Add it in Settings, Accounts (click to open Accounts)", act: () => { clearNotice("account"); openSettings({ scope: "user", page: "accounts" }); } })],
+  ["Mockup: checking out", "", () => { notify({ key: "checkout", spin: true, text: `Checking out ${mrName(482)}…` }); setTimeout(() => clearNotice("checkout"), 3000); }],
+  ["Mockup: checkout kept", "", () => notify({ key: "checkout", err: true, text: `Kept the checkout of ${mrName(482)} with your changes: ~/.local/state/rever/worktrees/api-1f0c9a2e/482`, tip: `Kept the checkout of ${mrName(482)} with your changes: ~/.local/state/rever/worktrees/api-1f0c9a2e/482 (click to dismiss)`, act: () => clearNotice("checkout") })],
+  ["Mockup: checkout stays", "", () => notify({ key: "checkout", err: true, text: `The checkout of ${mrName(482)} has your changes, so it stays at 1e09bd4`, tip: `The checkout of ${mrName(482)} has your changes, so it stays at 1e09bd4 (click to dismiss)`, act: () => clearNotice("checkout") })],
+  ...[["loading", "loading"], ["failed to load", "failed"], ["none open", "none"], ["more than 100", "cut"], ["listed", ""]].map(([name, key]) => [`Mockup: merge requests ${name}`, "", () => { S.mrNote = MR_NOTES[key]?.(); setTimeout(() => $("targetPicker").click()); }]),
   ["Mockup: comments fail to load", "", () => { S.noThreads = true; jump(-1); }],
-  ["Mockup: a comment is cut", "", () => { OVERVIEW.threads.push({ id: `g${S.nextDraft++}`, msgs: [{ who: "devbot", body: "test_refresh … ok\n".repeat(6) + "\nCut here: the rest is on GitLab" }] }); jump(-1); }],
+  ["Mockup: a comment is cut", "", () => { OVERVIEW.threads.push({ id: `g${S.nextDraft++}`, msgs: [{ who: "devbot", body: "test_refresh … ok\n".repeat(6) + "\nCut here: the rest is on " + (onGitHub() ? "GitHub" : "GitLab") }] }); jump(-1); }],
   ["Mockup: rate limited", "", rateLimited],
   ["Mockup: a draft made in the browser", "", () => { S.browser.push("Can this wait for the next release?"); say(`${host()} has a draft of yours`); }],
-  ["Mockup: GitHub pending review", "", () => notify({ key: "pending", text: "A pending review on GitHub has 2 comments", act: (e) => menu(e, [["Include its comments", "", () => { clearNotice("pending"); S.drafts.push({ id: S.nextDraft++, file: REFRESH, hunk: 0, start: 4, end: 4, body: "Is tokio already a direct dependency?", sugg: null }, { id: S.nextDraft++, file: null, general: true, body: "Looks good once the timeout is configurable.", sugg: null }); renderDiff(); renderTitle(); }], ["Discard it", "", () => clearNotice("pending")]]) })],
   ["Mockup: ssh host key unknown", "", () => notify({ key: "hostkey", err: true, text: "devbox: unknown host key", tip: "Connect once with ssh devbox in a terminal to trust the host key", act: () => { clearNotice("hostkey"); newTerm(); curTerm().input = "ssh devbox"; renderTerm(); } })],
   ["Mockup: review loading", "", loadReview],
   ["Mockup: review fails to load", "", () => { S.badToken = false; S.load = "failed"; renderDiff(); }],

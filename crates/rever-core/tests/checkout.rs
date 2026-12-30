@@ -51,13 +51,17 @@ impl Session {
     }
 
     async fn start_serving(origin: &MrOrigin, server: FakeGitLab) -> Session {
+        Session::start_forge(origin, server, "").await
+    }
+
+    async fn start_forge(origin: &MrOrigin, server: FakeGitLab, forge: &str) -> Session {
         let sandbox = TempDir::new().unwrap();
         let bin = sandbox.path().join("bin");
         own_git(&bin);
         own_git(&sandbox.path().join("tools"));
         fake_editor(&bin, "fake-visual", &sandbox.path().join("editor.txt"), 0);
         origin.set_origin(&format!("{}/acme/api.git", server.url));
-        account(sandbox.path(), &server.url);
+        account(sandbox.path(), &server.url, forge);
         let core = Core::start(config(sandbox.path())).unwrap();
         let state = open(&core, &origin.repo).await;
         let session = Session {
@@ -312,11 +316,11 @@ fn config(sandbox: &Path) -> CoreConfig {
     }
 }
 
-fn account(sandbox: &Path, url: &str) {
+fn account(sandbox: &Path, url: &str, forge: &str) {
     fs::create_dir_all(sandbox.join("config")).unwrap();
     fs::write(
         sandbox.join("config/settings.toml"),
-        format!("[[accounts]]\nurl = \"{url}\"\n"),
+        format!("[[accounts]]\nurl = \"{url}\"\n{forge}"),
     )
     .unwrap();
     fs::create_dir_all(sandbox.join("state")).unwrap();
@@ -1151,4 +1155,26 @@ async fn leaving_does_not_stop_a_submit() {
         1
     );
     assert_eq!(s.notices(), Vec::<String>::new());
+}
+
+// E29 AC 60: the kept checkout of a pull request is named with #.
+// GIVEN a GitHub pull request checked out, with your change in src/log.rs
+// WHEN the uncommitted changes are opened
+// THEN the notice is "Kept the checkout of #482 with your changes: DIR"
+#[tokio::test]
+async fn a_kept_checkout_of_a_pull_request_is_named() {
+    let (_dir, origin) = fixture();
+    let server = FakeGitLab::start(origin.github_answer(TOKEN));
+    let s = Session::start_forge(&origin, server, "forge = \"github\"\n").await;
+    s.open_mr(482).await;
+    let dir = s.open_file("src/log.rs", 1).await;
+    changed_file(&s, &dir);
+
+    s.leave();
+
+    let kept = format!(
+        "Kept the checkout of #482 with your changes: {}",
+        dir.display()
+    );
+    s.notice(|text| text == kept).await;
 }

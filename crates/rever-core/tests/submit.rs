@@ -586,6 +586,7 @@ fn browser(origin: &MrOrigin, method: &str, path: &str, sent: Value) -> Answer {
         method: method.into(),
         path: path.into(),
         authorization: Some(format!("Bearer {TOKEN}")),
+        headers: Vec::new(),
         body: sent.to_string().into_bytes(),
     };
     origin.answer(TOKEN)(&request)

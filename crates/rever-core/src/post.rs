@@ -1,24 +1,30 @@
 use std::{
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use reqwest::Method;
 use rever_model::{
-    Anchor, DiffRefs, Draft, ForgeWrite, Hunk, LineRef, LineSide, Outcome, PostCall, PostReply,
-    ThreadList, counterpart, outgoing,
+    Anchor, DiffRefs, Draft, Forge, ForgeWrite, Hunk, LineRef, LineSide, Outcome, PostCall,
+    PostReply, ThreadList, counterpart, outgoing,
 };
 use serde_json::{Map, Value, json};
-use tokio::sync::oneshot;
+use tokio::{sync::oneshot, time::sleep};
 
 use crate::{
     forge::{Http, Sent, host},
     git::{Cli, Git, argv},
+    github,
     mr::{connect, is_sha, log_call, missing_mr},
     submit,
     threads::{self, discussions_path},
     tokens::Tokens,
 };
+
+// GitHub's list is read this long after an answer that was lost
+pub(crate) const LOST_PAUSE: Duration = Duration::from_secs(2);
+const LISTED_TRIES: u32 = 3;
+const LISTED_PAUSE: Duration = Duration::from_secs(1);
 
 pub(crate) async fn run(
     call: PostCall,
@@ -27,6 +33,7 @@ pub(crate) async fn run(
     uploads: PathBuf,
     answered: oneshot::Sender<()>,
 ) -> PostReply {
+    let forge = call.from.account.forge;
     let action = match &call.write {
         ForgeWrite::Comment { draft, .. } => match draft.anchor {
             Anchor::Reply { .. } => "reply",
@@ -65,7 +72,10 @@ pub(crate) async fn run(
             match checked {
                 Err(end) => end,
                 Ok(()) => {
-                    let sent = write(&http, &call, &git).await;
+                    let sent = match forge {
+                        Forge::GitLab => write(&http, &call, &git).await,
+                        Forge::GitHub => github::write(&http, &call).await,
+                    };
                     // quitting waits for the write, not for the read behind it
                     drop(answered);
                     let outcome = match sent {
@@ -74,8 +84,9 @@ pub(crate) async fn run(
                         Sent::Unknown(text) | Sent::Failed(text) => {
                             Outcome::Unknown(match &call.write {
                                 ForgeWrite::Comment { .. } => format!(
-                                    "{text}. The comment may have arrived: check !{number} before \
-                                     you post it again"
+                                    "{text}. The comment may have arrived: check {} before you post \
+                                     it again",
+                                    forge.mr_name(number)
                                 ),
                                 ForgeWrite::Resolve { .. }
                                 | ForgeWrite::Delete { .. }
@@ -90,9 +101,7 @@ pub(crate) async fn run(
                         | Outcome::Moved
                         | Outcome::Changed
                         | Outcome::Missing(..)
-                        | Outcome::Partly(_) => Some(
-                            threads::load(&http, &call.from.project, number, &call.diff_refs).await,
-                        ),
+                        | Outcome::Partly(_) => Some(listed(&http, &call, &outcome).await),
                     };
                     (outcome, threads)
                 }
@@ -104,6 +113,28 @@ pub(crate) async fn run(
     let error = failure_of(&outcome, &threads);
     log_call(&call.from, action, Some(number), started, error);
     PostReply { outcome, threads }
+}
+
+async fn listed(http: &Http, call: &PostCall, outcome: &Outcome) -> Result<ThreadList, String> {
+    let read = || threads::load(http, &call.from.project, call.number, &call.diff_refs);
+    // a comment that GitHub's list doesn't have yet would be posted a second time by you
+    let comment = call.from.account.forge == Forge::GitHub
+        && matches!(call.write, ForgeWrite::Comment { .. });
+    if comment && matches!(outcome, Outcome::Unknown(_)) {
+        sleep(LOST_PAUSE).await;
+    }
+    let mut list = read().await?;
+    if comment && let Outcome::Done(Some(note_id)) = *outcome {
+        for _ in 0..LISTED_TRIES {
+            let mut notes = list.threads.iter().flat_map(|thread| &thread.notes);
+            if notes.any(|note| note.note_id == note_id) {
+                break;
+            }
+            sleep(LISTED_PAUSE).await;
+            list = read().await?;
+        }
+    }
+    Ok(list)
 }
 
 pub(crate) fn failure_of<'a>(
@@ -134,7 +165,9 @@ async fn write(http: &Http, call: &PostCall, git: &Git) -> Sent {
             http.send(Method::DELETE, &path, None, permission, &note_gone)
                 .await
         }
-        ForgeWrite::Comment { draft, old_path } => {
+        ForgeWrite::Comment {
+            draft, old_path, ..
+        } => {
             let old_path = old_path.as_deref();
             let refs = &call.diff_refs;
             let body = match comment(git, &call.repo, refs, draft, old_path, "body").await {
@@ -158,7 +191,7 @@ async fn write(http: &Http, call: &PostCall, git: &Git) -> Sent {
                     Method::POST,
                     discussions,
                     "Merge Request: Create",
-                    missing_mr(&call.from.project, call.number),
+                    missing_mr(call.from.account.forge, &call.from.project, call.number),
                 ),
             };
             http.send(method, &path, Some(&body), permission, &missing)
@@ -179,7 +212,7 @@ pub(crate) async fn comment(
     key: &str,
 ) -> Result<Value, String> {
     let mut comment = json!({});
-    comment[key] = outgoing(draft).into();
+    comment[key] = outgoing(Forge::GitLab, draft).into();
     match &draft.anchor {
         Anchor::Reply { .. } | Anchor::Edit { .. } | Anchor::General => {}
         Anchor::File { path } => {

@@ -16,14 +16,16 @@ use crate::submit::{
     BrowserDraft, ReviewDraft, Verdict, ask, keep_lost, missing_text, not_submitted, pair,
     take_lost, unseen,
 };
-use crate::thread::{Note, Spot, Thread, ThreadList, display_lines, load_threads};
-use crate::{Anchor, Effect, NoticeSource, State, retain_notices, show_notice};
+use crate::thread::{Note, Spot, Thread, ThreadList, ThreadSource, display_lines, load_threads};
+use crate::{Anchor, Effect, Forge, NoticeSource, State, retain_notices, show_notice};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ForgeWrite {
     Comment {
         draft: Draft,
         old_path: Option<Arc<str>>,
+        // the thread's first note
+        reply_to: Option<u64>,
     },
     Resolve {
         thread_id: Arc<str>,
@@ -98,7 +100,7 @@ pub struct PostReply {
 }
 
 pub(crate) struct Route {
-    from: ForgeProject,
+    pub(crate) from: ForgeProject,
     number: u64,
     diff_refs: DiffRefs,
 }
@@ -115,8 +117,11 @@ impl State {
 }
 
 // GitLab runs /merge, /close and the like from any comment
-pub fn outgoing(draft: &Draft) -> String {
+pub fn outgoing(forge: Forge, draft: &Draft) -> String {
     let text = draft.body.replace('\r', "");
+    if forge == Forge::GitHub {
+        return text;
+    }
     let lines: Vec<&str> = text.split('\n').collect();
 
     // an HTML block, `>>>` or `$$` can swallow a fence line, and then no fence is certain
@@ -187,8 +192,11 @@ fn is_command(line: &str) -> bool {
 }
 
 // a text for comparing with one from the browser, whose commands GitLab runs and removes
-pub fn comparable(text: &str) -> String {
+pub fn comparable(forge: Forge, text: &str) -> String {
     let text = text.replace('\r', "");
+    if forge == Forge::GitHub {
+        return text.trim().to_owned();
+    }
     let kept: Vec<&str> = text.split('\n').filter(|line| !is_command(line)).collect();
     // GitLab removes only commands it knows, so a text of such lines alone can stay as it is
     match kept.join("\n").trim() {
@@ -227,7 +235,15 @@ pub(crate) fn post_now(state: &mut State, review_id: ReviewId, input: DraftInput
     let old_path = old_path(review, &draft.anchor);
     // with commits unchecked the line numbers belong to another version
     let other_lines = path_and_end(&draft.anchor).is_some() && review.target != review.history;
-    let highest_listed = review.threads.found.as_ref().map(highest);
+    let highest_listed = review
+        .threads
+        .found
+        .as_ref()
+        .map(|found| highest(found, &draft.anchor));
+    let reply_to = first_note_id(review, &draft.anchor);
+    // only the list names the note that GitHub takes a reply below, and tells a lost comment from
+    // an older one that says the same
+    let unlisted = review.threads.found.is_none() && !matches!(draft.anchor, Anchor::Edit { .. });
 
     let route = if other_lines {
         None
@@ -238,6 +254,15 @@ pub(crate) fn post_now(state: &mut State, review_id: ReviewId, input: DraftInput
     let Some(route) = route else {
         return keep_draft(state, review_id, draft);
     };
+    let forge = route.from.account.forge;
+    if unlisted && forge == Forge::GitHub {
+        let text = format!(
+            "The comments of {} aren't loaded yet",
+            forge.mr_name(route.number)
+        );
+        show_notice(state, NoticeSource::Action, text);
+        return keep_draft(state, review_id, draft);
+    }
     let paired = state.reviews.get(&review_id).and_then(|review| {
         let mut said: Vec<(&Draft, bool)> = review
             .drafts
@@ -253,7 +278,7 @@ pub(crate) fn post_now(state: &mut State, review_id: ReviewId, input: DraftInput
         if !said.iter().any(|&(_, goes)| goes) {
             said.push((&draft, true));
         }
-        pair(&said, &state.submission.browser, &[])
+        pair(forge, &said, &state.submission.browser, &[])
     });
     if let Some(text) = paired {
         show_notice(state, NoticeSource::Action, text);
@@ -273,7 +298,11 @@ pub(crate) fn post_now(state: &mut State, review_id: ReviewId, input: DraftInput
         state,
         review_id,
         Route { diff_refs, ..route },
-        ForgeWrite::Comment { draft, old_path },
+        ForgeWrite::Comment {
+            draft,
+            old_path,
+            reply_to,
+        },
     )
 }
 
@@ -368,7 +397,7 @@ pub(crate) fn posted(state: &mut State, job_id: JobId, reply: PostReply) -> Vec<
             | Outcome::Missing(..)
             | Outcome::Partly(_) => None,
         };
-        let mut newest = note_id;
+        let mut listed = None;
         // a list read for another version of the MR has its threads on other lines
         let same_version = state
             .reviews
@@ -376,7 +405,7 @@ pub(crate) fn posted(state: &mut State, job_id: JobId, reply: PostReply) -> Vec<
             .is_some_and(|review| review.diff_refs.as_ref() == Some(&post.diff_refs));
         match reply.threads.filter(|_| same_version) {
             Some(Ok(found)) => {
-                newest = newest.max(Some(highest(&found)));
+                listed = Some(found.clone());
                 effects.extend(take_newer_list(state, review_id, found));
             }
             Some(Err(text)) => {
@@ -408,7 +437,7 @@ pub(crate) fn posted(state: &mut State, job_id: JobId, reply: PostReply) -> Vec<
             &post,
             &reply.outcome,
             note_id,
-            newest,
+            listed.as_ref(),
         ));
     }
 
@@ -513,7 +542,12 @@ pub(crate) fn old_path(review: &Review, anchor: &Anchor) -> Option<Arc<str>> {
 
 pub(crate) fn route(state: &mut State, review_id: ReviewId) -> Option<Route> {
     let review = state.reviews.get(&review_id)?;
-    let Target::Mr { project, number } = &review.history else {
+    let Target::Mr {
+        forge,
+        project,
+        number,
+    } = &review.history
+    else {
         return None;
     };
     let number = *number;
@@ -523,7 +557,7 @@ pub(crate) fn route(state: &mut State, review_id: ReviewId) -> Option<Route> {
         .clone()
         .filter(|_| review.stored == Stored::Loaded);
     let Some(diff_refs) = diff_refs else {
-        let text = format!("!{number} isn't loaded yet");
+        let text = format!("{} isn't loaded yet", forge.mr_name(number));
         show_notice(state, NoticeSource::Action, text);
         return None;
     };
@@ -590,19 +624,34 @@ fn settle_post(
     post: &Post,
     outcome: &Outcome,
     note_id: Option<u64>,
-    newest: Option<u64>,
+    listed: Option<&ThreadList>,
 ) -> Vec<Effect> {
     let Some(review) = state.reviews.get(&review_id) else {
         return Vec::new();
     };
     let mut drafts = review.drafts.to_vec();
 
+    // GitHub counts the conversation apart from the review comments, and an edit adds no id
+    let same_row = |anchor: &Anchor| match (&post.history, &post.write) {
+        (
+            Target::Mr {
+                forge: Forge::GitHub,
+                ..
+            },
+            ForgeWrite::Comment { draft: posted, .. },
+        ) => {
+            !matches!(posted.anchor, Anchor::Edit { .. })
+                && (posted.anchor == Anchor::General) == (*anchor == Anchor::General)
+        }
+        _ => true,
+    };
     // posts take turns, so no note of this answer belongs to a comment still waiting
-    if let Some(newest) = newest {
-        for draft in &mut drafts {
-            if on_its_way(state, review, &draft.anchor, &draft.body) {
-                draft.sent = draft.sent.map(|sent| sent.max(newest));
-            }
+    for draft in &mut drafts {
+        if on_its_way(state, review, &draft.anchor, &draft.body) {
+            let listed = listed.map(|found| highest(found, &draft.anchor));
+            let answered = note_id.filter(|_| same_row(&draft.anchor));
+            let newest = listed.max(answered).unwrap_or(0);
+            draft.sent = draft.sent.map(|sent| sent.max(newest));
         }
     }
     match &post.write {
@@ -653,6 +702,9 @@ fn settle_without(state: &mut State, review_id: ReviewId, mut taken: Vec<u64>) -
     let Some(found) = &review.threads.found else {
         return Vec::new();
     };
+    let Target::Mr { forge, .. } = review.history else {
+        return Vec::new();
+    };
 
     let waiting: Vec<Draft> = review
         .drafts
@@ -662,7 +714,7 @@ fn settle_without(state: &mut State, review_id: ReviewId, mut taken: Vec<u64>) -
         .collect();
     let arrived: Vec<DraftId> = waiting
         .iter()
-        .zip(arrivals(&waiting, found, &mut taken))
+        .zip(arrivals(forge, &waiting, found, &mut taken))
         .filter_map(|(draft, note_id)| note_id.map(|_| draft.draft_id))
         .collect();
     if arrived.is_empty() {
@@ -678,13 +730,18 @@ fn settle_without(state: &mut State, review_id: ReviewId, mut taken: Vec<u64>) -
 }
 
 // the note each draft became, one note for one draft; the used ones go into `taken`
-pub fn arrivals(drafts: &[Draft], found: &ThreadList, taken: &mut Vec<u64>) -> Vec<Option<u64>> {
+pub fn arrivals(
+    forge: Forge,
+    drafts: &[Draft],
+    found: &ThreadList,
+    taken: &mut Vec<u64>,
+) -> Vec<Option<u64>> {
     let mut notes = vec![None; drafts.len()];
     // an outdated draft may stand anywhere, so it takes no note that has a draft of its own
     for outdated in [false, true] {
         for (draft, note_id) in drafts.iter().zip(&mut notes) {
             if draft.outdated == outdated {
-                *note_id = arrival(draft, found, taken);
+                *note_id = arrival(forge, draft, found, taken);
                 taken.extend(*note_id);
             }
         }
@@ -692,10 +749,10 @@ pub fn arrivals(drafts: &[Draft], found: &ThreadList, taken: &mut Vec<u64>) -> V
     notes
 }
 
-fn arrival(draft: &Draft, found: &ThreadList, taken: &[u64]) -> Option<u64> {
+fn arrival(forge: Forge, draft: &Draft, found: &ThreadList, taken: &[u64]) -> Option<u64> {
     let sent = draft.sent?;
     let me = found.me;
-    let text = outgoing(draft);
+    let text = outgoing(forge, draft);
     found
         .threads
         .iter()
@@ -725,7 +782,7 @@ fn in_place<'a>(thread: &'a Thread, draft: &Draft) -> &'a [Note] {
         {
             &thread.notes
         }
-        (Anchor::General, Spot::General) => first,
+        (Anchor::General, Spot::General) if thread.source != ThreadSource::Summary => first,
         (Anchor::Line { .. } | Anchor::File { .. }, Spot::Diff(at))
             if path_and_end(at) == path_and_end(anchor) =>
         {
@@ -740,6 +797,18 @@ fn in_place<'a>(thread: &'a Thread, draft: &Draft) -> &'a [Note] {
     }
 }
 
+fn first_note_id(review: &Review, anchor: &Anchor) -> Option<u64> {
+    let Anchor::Reply { thread_id } = anchor else {
+        return None;
+    };
+    let found = review.threads.found.as_ref()?;
+    let thread = found
+        .threads
+        .iter()
+        .find(|thread| thread.thread_id == *thread_id)?;
+    thread.notes.first().map(|note| note.note_id)
+}
+
 fn path_and_end(anchor: &Anchor) -> Option<(&str, Option<LineRef>)> {
     match anchor {
         Anchor::Line { path, end, .. } => Some((path, Some(*end))),
@@ -748,10 +817,17 @@ fn path_and_end(anchor: &Anchor) -> Option<(&str, Option<LineRef>)> {
     }
 }
 
-pub fn highest(found: &ThreadList) -> u64 {
+// the newest id in the row that a note of this anchor counts in
+pub fn highest(found: &ThreadList, anchor: &Anchor) -> u64 {
     found
         .threads
         .iter()
+        .filter(|thread| match thread.source {
+            ThreadSource::Discussion => true,
+            ThreadSource::Review => *anchor != Anchor::General,
+            ThreadSource::Conversation => *anchor == Anchor::General,
+            ThreadSource::Summary => false,
+        })
         .flat_map(|thread| &thread.notes)
         .map(|note| note.note_id)
         .max()
@@ -763,8 +839,9 @@ fn failed(state: &mut State, review_id: Option<ReviewId>, job_id: JobId, post: P
         .and_then(|review_id| state.reviews.get(&review_id))
         .filter(|review| review.stored == Stored::Loaded);
     let Some(review) = review else {
-        if let Target::Mr { number, .. } = post.history {
-            show_notice(state, NoticeSource::Action, format!("!{number}: {text}"));
+        if let Target::Mr { forge, number, .. } = post.history {
+            let text = format!("{}: {text}", forge.mr_name(number));
+            show_notice(state, NoticeSource::Action, text);
         }
         return;
     };

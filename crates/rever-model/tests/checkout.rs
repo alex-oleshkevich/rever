@@ -2,9 +2,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rever_model::{
-    Account, Commit, DiffRefs, Effect, FileDiff, FileKind, FileStatus, ForgeCall, ForgeReply,
-    GitJob, GitOutput, JobId, MrInfo, MrState, Msg, Push, Pushes, Rebase, Remote, Repo, Review,
-    ReviewId, Settings, Source, State, Target, ThreadList, UiMsg, about_account, update,
+    Account, Commit, DiffRefs, Effect, FileDiff, FileKind, FileStatus, Forge, ForgeCall,
+    ForgeReply, GitJob, GitOutput, JobId, MrInfo, MrState, Msg, Push, Pushes, Rebase, Remote, Repo,
+    Review, ReviewId, Settings, Source, State, Target, ThreadList, UiMsg, about_account, update,
 };
 
 const GITLAB: &str = "https://gitlab.com";
@@ -136,6 +136,7 @@ fn asking() -> (State, JobId) {
         Msg::Settings(Ok(Settings {
             accounts: vec![Account {
                 url: GITLAB.into(),
+                forge: Forge::GitLab,
                 ca: None,
             }],
             ..Settings::default()
@@ -462,7 +463,7 @@ fn leaving_the_mr_removes_its_checkout() {
 
         assert_eq!(
             left(&effects),
-            [Effect::LeaveMr(Path::new("/r").into(), 482)],
+            [Effect::LeaveMr(Path::new("/r").into(), Forge::GitLab, 482)],
             "way {index}"
         );
     }
@@ -559,7 +560,7 @@ fn account_failures_are_told_apart() {
         "HOST rejected the token: it is wrong, expired or revoked",
         "!482: No token for HOST: connect again with one",
         "The token lacks a permission: rever needs Merge Request: Read",
-        "No GitLab account for gitlab.com. Add it in Settings, Accounts",
+        "No account for gitlab.com. Add it in Settings, Accounts",
     ] {
         assert!(about_account(text), "{text}");
     }

@@ -1,5 +1,7 @@
 use std::{
     collections::BTreeMap,
+    env,
+    ffi::OsString,
     fs,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
@@ -10,7 +12,7 @@ use std::{
 #[cfg(target_os = "macos")]
 use apple_native_keyring_store::keychain::Store;
 use keyring_core::{CredentialStore, Entry, Error};
-use rever_model::{AccountError, Secret};
+use rever_model::{AccountError, Secret, TokenFrom};
 use tokio::{task::spawn_blocking, time::timeout};
 use tracing::warn;
 #[cfg(target_os = "windows")]
@@ -18,7 +20,7 @@ use windows_native_keyring_store::Store;
 #[cfg(target_os = "linux")]
 use zbus_secret_service_keyring_store::Store;
 
-use crate::store;
+use crate::{spawn, store};
 
 const KEYRING_WAIT: Duration = Duration::from_secs(120);
 
@@ -34,11 +36,74 @@ pub(crate) fn platform_keyring() -> Option<OpenKeyring> {
 pub(crate) struct Tokens {
     file: PathBuf,
     keyring: Option<OpenKeyring>,
+    search_path: Option<OsString>,
 }
 
 impl Tokens {
-    pub(crate) fn new(file: PathBuf, keyring: Option<OpenKeyring>) -> Tokens {
-        Tokens { file, keyring }
+    pub(crate) fn new(
+        file: PathBuf,
+        keyring: Option<OpenKeyring>,
+        search_path: Option<OsString>,
+    ) -> Tokens {
+        Tokens {
+            file,
+            keyring,
+            search_path,
+        }
+    }
+
+    pub(crate) fn from_env(host: &str) -> Option<(Secret, TokenFrom)> {
+        let suffix: String = host
+            .chars()
+            .map(|letter| {
+                if letter.is_ascii_alphanumeric() {
+                    letter.to_ascii_uppercase()
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let name = format!("REVER_TOKEN_{suffix}");
+        let token = env::var(&name).ok()?.trim().to_owned();
+        (!token.is_empty()).then(|| (Secret::new(token), TokenFrom::Env(name)))
+    }
+
+    pub(crate) async fn ask_gh(&self, host: &str) -> Option<Secret> {
+        // gh reads another *.github.com as github.com, and a.b.ghe.com as b.ghe.com
+        let tenant = host.strip_suffix(".ghe.com").unwrap_or_default();
+        if host.ends_with(".github.com") || tenant.contains('.') {
+            return None;
+        }
+
+        let found = which::which_in_global("gh", self.search_path.as_ref())
+            .ok()
+            .and_then(|mut hits| hits.next());
+        let Some(program) = found else {
+            warn!(host, "no token from gh: gh not found");
+            return None;
+        };
+        let mut command = spawn::command(&program);
+        command
+            .args(["auth", "token", "--hostname", host])
+            // gh would send these to any server that isn't GitHub's own
+            .env_remove("GH_ENTERPRISE_TOKEN")
+            .env_remove("GITHUB_ENTERPRISE_TOKEN")
+            // a killed gh can lose the token it has just renewed, and you are signed out
+            .kill_on_drop(false);
+
+        // the output is the token: only the exit status is ever logged
+        match timeout(KEYRING_WAIT, command.output()).await {
+            Ok(Ok(output)) => {
+                let token = str::from_utf8(&output.stdout).unwrap_or_default().trim();
+                if output.status.success() && !token.is_empty() {
+                    return Some(Secret::new(token.to_owned()));
+                }
+                warn!(host, status = output.status.code(), "no token from gh");
+            }
+            Ok(Err(error)) => warn!(host, error = error.to_string(), "no token from gh"),
+            Err(_) => warn!(host, "no token from gh: no answer in 2 minutes"),
+        }
+        None
     }
 
     pub(crate) async fn find(&self, url: &str) -> Result<Option<Secret>, AccountError> {
@@ -87,13 +152,7 @@ impl Tokens {
             self.write(tokens).await?;
         }
 
-        let deleted = self
-            .keyring(url, |entry| match entry.delete_credential() {
-                Err(Error::NoEntry) => Ok(()),
-                answer => answer,
-            })
-            .await;
-        match deleted {
+        match self.delete_from_keyring(url).await {
             Ok(Some(())) => Ok(()),
             Ok(None) => {
                 warn!("no keyring to delete the token from");
@@ -105,6 +164,24 @@ impl Tokens {
             }
             Err(error) => Err(error),
         }
+    }
+
+    // the keyring first: when it refuses, nothing has changed
+    pub(crate) async fn delete_everywhere(&self, url: &str) -> Result<(), AccountError> {
+        self.delete_from_keyring(url).await?;
+        let mut tokens = self.read().await?;
+        if tokens.remove(url).is_some() {
+            self.write(tokens).await?;
+        }
+        Ok(())
+    }
+
+    async fn delete_from_keyring(&self, url: &str) -> Result<Option<()>, AccountError> {
+        self.keyring(url, |entry| match entry.delete_credential() {
+            Err(Error::NoEntry) => Ok(()),
+            answer => answer,
+        })
+        .await
     }
 
     // Ok(None): there is no keyring

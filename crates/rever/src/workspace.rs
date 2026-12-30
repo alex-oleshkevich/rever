@@ -116,7 +116,7 @@ const SUBMIT_PADDING: f32 = 16.;
 const SUBMIT_GAP: f32 = 12.;
 // kept free below the popover
 const SUBMIT_MARGIN: f32 = 16.;
-const SUBMIT_FAILURE_LINES: usize = 3;
+const SUBMIT_FAILURE_LINES: usize = 5;
 const FOCUS_RING_ROOM: f32 = 4.;
 
 gpui_kit::actions!(
@@ -898,13 +898,13 @@ impl Workspace {
             .submit_form
             .update(cx, |form, cx| form.follow(&state, window, cx));
         if let Some((comments, verdict)) = posted
-            && let Some(Target::Mr { number, .. }) = review.map(|review| &review.history)
+            && let Some(Target::Mr { forge, number, .. }) = review.map(|review| &review.history)
         {
             if self.submit_form.read(cx).is_open() {
                 self.set_submit(false, cx);
                 self.focus_diff(window, cx);
             }
-            self.say(done_text(*number, comments, verdict), cx);
+            self.say(done_text(*forge, *number, comments, verdict), cx);
         }
 
         if let Some(review) = review {
@@ -1675,7 +1675,8 @@ impl Workspace {
             return None;
         }
         if let Some(opening) = &self.state.opening {
-            return Some(format!("Checking out !{}…", opening.number));
+            let name = opening.forge.mr_name(opening.number);
+            return Some(format!("Checking out {name}…"));
         }
         let project = active_project(&self.state)?;
         let what = match &project.load {
@@ -2170,7 +2171,16 @@ impl Workspace {
                     && review.part == Part::All
                     && placed.place == Place::Gone
             })
-            .map(|placed| self.gone_row(review, placed, true, cx))
+            .map(|placed| {
+                self.gone_row(
+                    review,
+                    placed,
+                    "Not in this diff",
+                    "Not in this diff",
+                    true,
+                    cx,
+                )
+            })
             .collect::<Vec<_>>();
         let save = outline_button("export-save", "Save as…", cx)
             .on_click(cx.listener(|this, _, window, cx| this.save_export(window, cx)));
@@ -2461,7 +2471,16 @@ impl Workspace {
         }
         let placed = rows.gone.get(index - rows.sent.len())?;
         let deletable = !self.state.submitting(review);
-        let row = self.gone_row(review, placed, deletable, cx);
+        // in this list only a GitHub review puts an outdated draft here
+        let (why, hint) = if placed.draft.outdated {
+            (
+                "Outdated, not sent",
+                "It is on an older version: edit it in the diff and use Comment now",
+            )
+        } else {
+            ("Not in this diff", "Not in this diff")
+        };
+        let row = self.gone_row(review, placed, why, hint, deletable, cx);
         // around `Delete`, which takes the focus
         Some(div().track_focus(focus).child(row).into_any_element())
     }
@@ -2497,6 +2516,8 @@ impl Workspace {
         &self,
         review: &Review,
         placed: &PlacedDraft,
+        why: &'static str,
+        hint: &'static str,
         deletable: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2505,7 +2526,6 @@ impl Workspace {
         let body = display_text(placed.draft.body.lines().next().unwrap_or_default());
         let location = short_location(&placed.draft.anchor);
         let restore = UiMsg::RestoreDraft(review_id, placed.draft.clone());
-        let outside = "Not in this diff";
         let delete = deletable.then(|| {
             text_button(("delete-draft", draft_id.0), "Delete", cx).on_click(cx.listener(
                 move |this, _, _, cx| {
@@ -2535,9 +2555,13 @@ impl Workspace {
                             .child(div().child(location.clone()).test_text(location))
                             .child(
                                 div()
+                                    .id(("gone-why", draft_id.0))
+                                    .min_w_0()
+                                    .truncate()
                                     .text_color(palette.modified)
-                                    .child(outside)
-                                    .test_text(outside),
+                                    .tooltip(text_tooltip(hint.into()))
+                                    .child(why)
+                                    .test_text(why),
                             ),
                     ),
             )

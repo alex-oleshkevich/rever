@@ -7,7 +7,7 @@ use std::{
 
 use reqwest::Method;
 use rever_model::{
-    Anchor, BrowserDraft, DiffRefs, Draft, ForgeProject, ForgeReply, Outcome, PostCall,
+    Anchor, BrowserDraft, DiffRefs, Draft, Forge, ForgeProject, ForgeReply, Outcome, PostCall,
     ReviewDraft, ThreadList, Verdict, arrivals, comparable, highest, name_of, outgoing,
 };
 use serde_json::{Value, json};
@@ -16,6 +16,7 @@ use tokio::sync::oneshot;
 use crate::{
     forge::{Answer, Http, Sent, cut, host, not_gitlab, parse_version},
     git::Git,
+    github_submit,
     mr::{Current, connect, is_sha, lacks, log_call, missing_mr, mr_answer, read_mr, text},
     post,
     store::{self, Publishing, Sending, Uploads},
@@ -30,7 +31,7 @@ const STATE_SINCE: [u16; 3] = [19, 2, 0];
 // GitLab works on a publish for up to 60 s, after up to 90 s in its queue
 const ARRIVING_SECS: u64 = 150;
 
-type Reply = (Outcome, Option<Result<ThreadList, String>>);
+pub(crate) type Reply = (Outcome, Option<Result<ThreadList, String>>);
 
 // what a submit sends
 #[derive(Clone, Copy)]
@@ -41,10 +42,10 @@ pub(crate) struct Carried<'a> {
 }
 
 // ends a submit before anything is public
-struct Stop {
-    text: String,
-    // of the draft GitLab refused
-    name: Option<String>,
+pub(crate) struct Stop {
+    pub(crate) text: String,
+    // of the draft that the forge refused
+    pub(crate) name: Option<String>,
 }
 
 impl From<String> for Stop {
@@ -75,6 +76,9 @@ pub(crate) async fn elsewhere(
     path: &Path,
     tokens: Tokens,
 ) -> Result<ForgeReply, String> {
+    if from.account.forge == Forge::GitHub {
+        return github_submit::elsewhere(from, number, drafts, path, tokens).await;
+    }
     let (_, http) = connect(from, tokens.clone()).await?;
     // without it rever can't tell your comments from others', nor see that one of yours arrived
     let user = http.get("/user").await.map_err(text)?;
@@ -144,6 +148,7 @@ pub(crate) async fn elsewhere(
         browser,
         lost: lost.into(),
         verdicts,
+        posted: Arc::default(),
     })
 }
 
@@ -156,7 +161,10 @@ pub(crate) async fn run(
     answered: oneshot::Sender<()>,
 ) -> (Outcome, Option<Result<ThreadList, String>>) {
     let started = Instant::now();
-    let published = publish(call, carried, git, tokens, path, answered).await;
+    let published = match call.from.account.forge {
+        Forge::GitLab => publish(call, carried, git, tokens, path, answered).await,
+        Forge::GitHub => github_submit::publish(call, carried, tokens, path, answered).await,
+    };
     let (outcome, threads, name) = match published {
         Ok((outcome, threads)) => (outcome, threads, None),
         Err(stop) => {
@@ -182,6 +190,9 @@ pub(crate) async fn before_comment(
     draft: &Draft,
     path: &Path,
 ) -> Result<(), Reply> {
+    if http.forge() == Forge::GitHub {
+        return github_submit::before_comment(http, call, draft, path).await;
+    }
     let mut uploads = store::load_uploads(path);
     if uploads == Uploads::default() {
         return Ok(());
@@ -229,7 +240,8 @@ async fn publish(
         return Err(lacks("User: Read").into());
     }
     let me = found.me;
-    let newest = highest(&found);
+    // every note of GitLab counts in one row of ids
+    let newest = highest(&found, &Anchor::General);
     let mut uploads = store::load_uploads(path);
     let mut browser = browser.to_vec();
     if let Some(claimed) = claim(&mut uploads, &listed, path)? {
@@ -266,7 +278,7 @@ async fn publish(
 
     let own: Vec<Draft> = drafts.iter().map(|carried| carried.draft.clone()).collect();
     let mut taken = Vec::new();
-    if arrivals(&own, &found, &mut taken)
+    if arrivals(Forge::GitLab, &own, &found, &mut taken)
         .iter()
         .any(Option::is_some)
     {
@@ -316,7 +328,7 @@ async fn publish(
         return Ok((Outcome::Unknown(text.into()), None));
     }
 
-    let not_found = missing_mr(project, number);
+    let not_found = missing_mr(call.from.account.forge, project, number);
     for ((carried, mut comment), held) in drafts.iter().zip(comments).zip(&mut held) {
         if held.is_some() {
             continue;
@@ -397,6 +409,7 @@ async fn publish(
         newest,
         since: now(),
         arrived: newest,
+        review: None,
     };
     let published = mark.clone();
     // without a draft there is nothing whose arrival could be waited for
@@ -569,7 +582,7 @@ async fn approve(http: &Http, call: &PostCall) -> Result<(), String> {
             &format!("{mr}/approve"),
             Some(&body),
             "Merge Request: Approve",
-            &missing_mr(&call.from.project, call.number),
+            &missing_mr(call.from.account.forge, &call.from.project, call.number),
         )
         .await;
     let failure = match sent {
@@ -655,7 +668,12 @@ async fn leftovers(
         Ended::Over(_) => {}
     }
 
-    let notes_of_it = arrivals(slice::from_ref(draft), &list, &mut Vec::new());
+    let notes_of_it = arrivals(
+        Forge::GitLab,
+        slice::from_ref(draft),
+        &list,
+        &mut Vec::new(),
+    );
     if notes_of_it.iter().any(Option::is_some) {
         let text = format!("This comment is already on {}", host(http.url()));
         return Ok(Some((Outcome::Unknown(text), Some(Ok(list)))));
@@ -854,7 +872,11 @@ fn notes_there(
                 (place, draft)
             })
             .unzip();
-        for (place, note_id) in places.into_iter().zip(arrivals(&drafts, list, &mut taken)) {
+        for (place, note_id) in
+            places
+                .into_iter()
+                .zip(arrivals(Forge::GitLab, &drafts, list, &mut taken))
+        {
             own[place] = note_id.is_some();
         }
     }
@@ -866,14 +888,14 @@ fn notes_there(
             if holds(listed, draft.draft_note_id) != there {
                 continue;
             }
-            let said = comparable(&draft.body);
+            let said = comparable(Forge::GitLab, &draft.body);
             let note = list
                 .threads
                 .iter()
                 .flat_map(|thread| &thread.notes)
                 .filter(|note| Some(note.author_id) == list.me)
                 .filter(|note| note.note_id > mark.newest && !taken.contains(&note.note_id))
-                .find(|note| comparable(&note.body) == said);
+                .find(|note| comparable(Forge::GitLab, &note.body) == said);
             if let Some(note) = note {
                 taken.push(note.note_id);
                 *other = true;
@@ -973,10 +995,11 @@ fn copies(draft: &Draft, entry: &DraftNote) -> bool {
         Anchor::Reply { thread_id } => Some(&**thread_id),
         _ => None,
     };
-    entry.thread_id.as_deref() == thread_id && trimmed(&entry.note) == trimmed(&outgoing(draft))
+    entry.thread_id.as_deref() == thread_id
+        && trimmed(&entry.note) == trimmed(&outgoing(Forge::GitLab, draft))
 }
 
-fn trimmed(text: &str) -> String {
+pub(crate) fn trimmed(text: &str) -> String {
     text.replace('\r', "").trim_end().to_owned()
 }
 
@@ -1051,7 +1074,7 @@ fn still_arriving(http: &Http, seconds: u64) -> Outcome {
     ))
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

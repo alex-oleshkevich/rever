@@ -218,6 +218,30 @@ fn field_tip(name: &str) -> SharedString {
     }
 }
 
+// the open form of a `field_button`
+pub(crate) fn open_field(
+    text: &Entity<TextareaState>,
+    scroll_in: Rc<Cell<bool>>,
+    name: &'static str,
+    cx: &App,
+) -> AnyElement {
+    let field = Textarea::new(text)
+        .aria_label(name)
+        .small()
+        .text_base()
+        .bg(cx.global::<Palette>().editor)
+        .py(px(FIELD_TEXT_PADDING));
+    div()
+        .id("open-field")
+        .tooltip(text_tooltip(field_tip(name)))
+        .key_context("Reply")
+        .relative()
+        .w_full()
+        .child(field)
+        .child(autoscroll(scroll_in))
+        .into_any_element()
+}
+
 pub fn composer_block(
     text: &Entity<TextareaState>,
     scroll_in: Rc<Cell<bool>>,
@@ -225,27 +249,9 @@ pub fn composer_block(
     pane: WeakEntity<ReviewPane>,
     cx: &App,
 ) -> AnyElement {
+    // the overview's field calls `open_field` itself: any other is a reply's
     if matches!(buttons, ComposerButtons::Field) {
-        let name = if &**text.read(cx).presentation().placeholder() == "Comment" {
-            "Comment on the merge request"
-        } else {
-            "Reply"
-        };
-        let field = Textarea::new(text)
-            .aria_label(name)
-            .small()
-            .text_base()
-            .bg(cx.global::<Palette>().editor)
-            .py(px(FIELD_TEXT_PADDING));
-        return div()
-            .id("open-field")
-            .tooltip(text_tooltip(field_tip(name)))
-            .key_context("Reply")
-            .relative()
-            .w_full()
-            .child(field)
-            .child(autoscroll(scroll_in))
-            .into_any_element();
+        return open_field(text, scroll_in, "Reply", cx);
     }
 
     let content = composer_content(text, scroll_in, buttons, pane, cx);
