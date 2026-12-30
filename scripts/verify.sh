@@ -2,7 +2,7 @@
 set -euo pipefail
 
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --keep-going -- -D warnings
 env -u GIT_SSH -u GIT_SSH_COMMAND cargo test --workspace --no-fail-fast
 cargo deny check licenses bans advisories sources
 

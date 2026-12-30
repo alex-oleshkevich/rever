@@ -583,7 +583,8 @@ fn a_first_load_offline_is_failed() {
 // AND with the server back the same choice loads the other diff
 #[test]
 fn an_offline_filter_goes_back_to_the_shown_diff() {
-    let choices: [(fn(ReviewId) -> UiMsg, Part, bool); 2] = [
+    type Choice = fn(ReviewId) -> UiMsg;
+    let choices: [(Choice, Part, bool); 2] = [
         (
             |review_id| UiMsg::ShowPart(review_id, Part::Staged),
             Part::Staged,
