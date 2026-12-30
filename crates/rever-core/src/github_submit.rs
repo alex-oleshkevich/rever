@@ -166,7 +166,7 @@ pub(crate) async fn publish(
     };
     uploads.publishing = Some(mark.clone());
     store::save_uploads(path, &uploads)?;
-    submit(&http, call, &mark, &review_id, verdict, path, answered).await
+    submit(&http, call, &mark, &review_id, verdict, answered).await
 }
 
 // Err: the comment isn't sent
@@ -174,10 +174,11 @@ pub(crate) async fn before_comment(
     http: &Http,
     call: &PostCall,
     draft: &Draft,
+    drafts: &[Draft],
     uploads: Uploads,
     path: &Path,
 ) -> Result<(), Reply> {
-    match leftovers(http, call, draft, uploads, path).await {
+    match leftovers(http, call, draft, drafts, uploads, path).await {
         Ok(None) => Ok(()),
         // as if it had just been posted: the draft goes, and the comment shows
         Ok(Some(list)) => Err((Outcome::Done(None), Some(Ok(list)))),
@@ -190,6 +191,7 @@ async fn leftovers(
     http: &Http,
     call: &PostCall,
     draft: &Draft,
+    drafts: &[Draft],
     mut uploads: Uploads,
     path: &Path,
 ) -> Result<Option<ThreadList>, String> {
@@ -201,10 +203,18 @@ async fn leftovers(
     {
         return Ok(Some(list));
     }
-    // a submitted mark stays: it may name other drafts
-    if posted.is_none() {
-        let mut found = pending(http, project, call.number).await?;
-        discard(http, &mut found, &mut uploads, path).await?;
+    match posted {
+        None => {
+            let mut found = pending(http, project, call.number).await?;
+            discard(http, &mut found, &mut uploads, path).await?;
+        }
+        // the mark stays while it names another draft
+        Some(posted)
+            if drafts
+                .iter()
+                .any(|other| other.draft_id != draft.draft_id && among(&posted, other)) => {}
+        // else it would take this draft for a posted one on the next try
+        Some(_) => forget(&mut uploads, path)?,
     }
     Ok(None)
 }
@@ -429,15 +439,26 @@ async fn settled(
 // one that was submitted in the browser doesn't have rever's general drafts in its text, nor the
 // comments that you deleted there
 fn posted(mark: &Publishing, sent: &Sent) -> Vec<Draft> {
-    let body = sent.body.replace('\r', "");
+    let whole = sent.body.replace('\r', "").trim() == summary(mark).trim();
     mark.drafts
         .iter()
         .filter(|(comment_id, carried)| match carried.draft.anchor {
-            Anchor::General => body.contains(outgoing(Forge::GitHub, &carried.draft).trim()),
+            Anchor::General => whole,
             _ => sent.comment_ids.contains(comment_id),
         })
         .map(|(_, carried)| carried.draft.clone())
         .collect()
+}
+
+// the general drafts are the text of the review
+fn summary(mark: &Publishing) -> String {
+    let general: Vec<String> = mark
+        .drafts
+        .iter()
+        .filter(|(_, carried)| carried.draft.anchor == Anchor::General)
+        .map(|(_, carried)| outgoing(Forge::GitHub, &carried.draft))
+        .collect();
+    general.join("\n\n")
 }
 
 // a draft without a mark is newer than the submit, even if it says the same
@@ -723,23 +744,17 @@ async fn submit(
     mark: &Publishing,
     review_id: &str,
     verdict: Verdict,
-    path: &Path,
     answered: oneshot::Sender<()>,
 ) -> Result<Reply, Stop> {
-    let general: Vec<String> = mark
-        .drafts
-        .iter()
-        .filter(|(_, carried)| carried.draft.anchor == Anchor::General)
-        .map(|(_, carried)| outgoing(Forge::GitHub, &carried.draft))
-        .collect();
     let event = match verdict {
         Verdict::Comment => "COMMENT",
         Verdict::Approve => "APPROVE",
         Verdict::RequestChanges => "REQUEST_CHANGES",
     };
     let mut variables = json!({ "review": review_id, "event": event });
-    if !general.is_empty() {
-        variables["body"] = general.join("\n\n").into();
+    let summary = summary(mark);
+    if !summary.is_empty() {
+        variables["body"] = summary.into();
     }
     let query = "
         mutation($review: ID!, $event: PullRequestReviewEvent!, $body: String) {
@@ -775,10 +790,9 @@ async fn submit(
         }
     }
 
-    // quitting waits for the submit, not for the read, and then the mark still tells what went out
+    // quitting waits for the submit, not for the read. The mark stays: the drafts leave the disk
+    // only after this answer, and until then it tells what went out
     drop(answered);
     let list = threads::load(http, &call.from.project, call.number, &call.diff_refs).await;
-    // a write that fails is logged, and the next check clears the file up
-    store::save_uploads(path, &Uploads::default()).ok();
     Ok((Outcome::Done(None), Some(list)))
 }

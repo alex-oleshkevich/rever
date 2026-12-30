@@ -25,7 +25,7 @@ const FNV_PRIME: u64 = 0x100000001b3;
 #[serde(default)]
 pub(crate) struct Uploads {
     pub ids: Vec<u64>,
-    // the text of each as it went up; an older file has none
+    // the text of each as it went up: only an upload that still has it is rever's to delete
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub said: HashMap<u64, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -43,13 +43,13 @@ impl Uploads {
         self.said.insert(id, note);
     }
 
-    // what you edited in the browser since is yours now, and rever doesn't delete it
+    // what you edited in the browser since is yours now; an older file doesn't tell what went up
     pub(crate) fn let_go<'a>(&mut self, listed: impl Iterator<Item = (u64, &'a str)>) {
         for (id, text) in listed {
             if self
                 .said
                 .get(&id)
-                .is_some_and(|said| trimmed(said) != trimmed(text))
+                .is_none_or(|said| trimmed(said) != trimmed(text))
             {
                 self.ids.retain(|&other| other != id);
                 self.said.remove(&id);

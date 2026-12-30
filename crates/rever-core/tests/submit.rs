@@ -320,7 +320,8 @@ impl Session {
     }
 
     fn set_mark(&self, field: &str, value: u64) {
-        let mut file = self.file();
+        let mut file: Value =
+            serde_json::from_slice(&fs::read(self.uploads_path()).unwrap()).unwrap();
         assert!(file["publishing"].is_object(), "{file}");
         file["publishing"][field] = value.into();
         fs::write(self.uploads_path(), file.to_string()).unwrap();
@@ -3503,6 +3504,46 @@ async fn an_upload_edited_in_the_browser_stays() {
     lifted.store(true, Ordering::SeqCst);
     let since = s.mark();
 
+    let state = s.check(review_id).await;
+
+    assert_eq!(s.times(since, DELETE_501), 0);
+    assert_eq!(browser_bodies(&state), ["Mine"]);
+}
+
+// E19 AC 117: nor does a publish that stopped half way delete your edit.
+// GIVEN a publish that posts "Why?" and answers 500, and its draft note is then edited to "Mine"
+// WHEN submitted, then checked
+// THEN there is no DELETE of 501 and "Mine" is a browser draft
+#[tokio::test]
+async fn an_edit_after_a_stopped_publish_stays() {
+    let (_dir, origin) = fixture();
+    origin.set_publish(stops_after(1));
+    let published = AtomicBool::new(false);
+    let server = server(&origin, move |request, answer| {
+        if call(request) == PUBLISH && !published.swap(true, Ordering::SeqCst) {
+            answer(request);
+            return reply(500, "");
+        }
+        let mut answered = answer(request);
+        if call(request) == LIST && published.load(Ordering::SeqCst) {
+            let mut notes: Value = serde_json::from_slice(&answered.body).unwrap();
+            for note in notes.as_array_mut().unwrap() {
+                if note["id"] == 501 {
+                    note["note"] = "Mine".into();
+                }
+            }
+            answered.body = notes.to_string().into_bytes();
+        }
+        answered
+    });
+    let s = Session::start(&origin, server).await;
+    let review_id = s.open_mr(482).await;
+    s.keep(review_id, token_2(), "Why?").await;
+    s.keep(review_id, log_1(), "And here?").await;
+    s.check(review_id).await;
+    let since = s.mark();
+
+    s.submit(review_id).await;
     let state = s.check(review_id).await;
 
     assert_eq!(s.times(since, DELETE_501), 0);

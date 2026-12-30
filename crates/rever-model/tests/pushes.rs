@@ -1193,6 +1193,8 @@ fn an_offline_comparison_can_be_refreshed_again() {
         assert_eq!(review(state).load, Load::Ready);
         assert_eq!(review(state).offline.as_deref(), Some(AWAY));
         assert_eq!(review(state).files, compared_files());
+        // E19 AC 114
+        assert!(!state.hide_whitespace);
         assert_eq!(state.refresh, Refresh::Idle);
     };
     let mut state = comparing(&[]);

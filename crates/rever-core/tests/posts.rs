@@ -1511,3 +1511,48 @@ async fn a_late_comment_is_not_posted_again() {
     assert_eq!(s.sent().len(), 1);
     assert!(draft_bodies(&state).is_empty());
 }
+
+// E19 AC 119: without User: Read nobody can tell whether the comment arrived.
+// GIVEN GET /user answers 403, and the server stores "Why?" and closes the connection
+// WHEN the draft is posted again
+// THEN there is one POST, the notice names User: Read and the draft stays
+#[tokio::test]
+async fn a_lost_comment_without_a_user_is_not_posted_again() {
+    let (_dir, origin) = fixture();
+    let answer = origin.answer(TOKEN);
+    let server = FakeGitLab::start(move |request| {
+        if request.path == "/api/v4/user" {
+            return reply(403, r#"{"error":"insufficient_granular_scope"}"#);
+        }
+        let answered = answer(request);
+        if request.method == "GET" {
+            answered
+        } else {
+            reply(0, "")
+        }
+    });
+    let s = Session::start(&origin, server).await;
+    let review_id = s.open_mr(482).await;
+    s.failure(review_id, Anchor::General, "Why?").await;
+    let state = s.core.state().borrow().clone();
+    let draft = current_review(&state).unwrap().drafts[0].clone();
+    for job_id in state.posts.keys() {
+        s.core.send(UiMsg::DismissPost(*job_id));
+    }
+    wait_for(&s.core, |state| state.posts.is_empty()).await;
+
+    let input = DraftInput {
+        draft_id: Some(draft.draft_id),
+        anchor: draft.anchor,
+        quote: draft.quote,
+        body: draft.body,
+        at: None,
+    };
+    s.core.send(UiMsg::PostNow(review_id, input));
+
+    let state = wait_for(&s.core, |state| has_failed(state, "Why?")).await;
+    let notice = &state.notices.last().expect("a notice").text;
+    assert!(notice.ends_with("rever needs User: Read"), "{notice}");
+    assert_eq!(s.sent().len(), 1);
+    assert_eq!(draft_bodies(&state), ["Why?"]);
+}

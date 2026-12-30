@@ -301,6 +301,15 @@ impl Review {
             .clone()
             .filter(|_| self.target == self.history)
     }
+
+    // the old diff stays, and so does what it is; answers with its whitespace setting
+    pub(crate) fn went_offline(&mut self, text: String) -> bool {
+        self.load = Load::Ready;
+        self.offline = Some(text.into());
+        let (part, hide_whitespace) = self.shown;
+        self.part = part;
+        hide_whitespace
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -894,10 +903,7 @@ pub(crate) fn git_done(
                 review.load = Load::Failed("git: unexpected output".into());
             }
             Err(text) if review.loaded && about_host(&text) => {
-                review.load = Load::Ready;
-                review.offline = Some(text.into());
-                // the old diff stays, and so does what it is
-                (review.part, state.hide_whitespace) = review.shown;
+                state.hide_whitespace = review.went_offline(text);
                 unreached = true;
             }
             Err(text) => review.load = Load::Failed(text.into()),

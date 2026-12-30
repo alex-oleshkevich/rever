@@ -736,6 +736,7 @@ async fn the_check_offers_the_verdicts_github_takes() {
 // THEN a review is opened on the head, each comment is added and the review is submitted
 // AND its text is "Sum", a blank line and "Five"
 // AND there is no draft, problem or notice, the comments show and the uploads file is empty
+// Superseded by E19 AC 118: the file keeps the mark until the next check
 #[tokio::test]
 async fn a_review_goes_out_as_one() {
     let (_dir, origin) = fixture();
@@ -780,6 +781,10 @@ async fn a_review_goes_out_as_one() {
     for body in ["One", "Two", "Three", "Four", "Sum\n\nFive"] {
         assert_eq!(said(&state, body), 1, "{body}");
     }
+    assert!(s.file()["publishing"].is_object(), "{}", s.file());
+
+    s.check(review_id).await;
+
     assert_eq!(s.file(), json!({ "ids": [] }));
 }
 
@@ -1879,6 +1884,7 @@ async fn the_drafts_stay_out_of_the_log() {
 // GIVEN !482 with a browser draft 501 and a file that names it, with a mark and no new field
 // WHEN the popover is checked
 // THEN rever deletes 501 as its own, lists no browser draft and drops the mark
+// Superseded by E19 AC 117: the file doesn't tell what went up, so 501 stays as a browser draft
 #[tokio::test]
 async fn an_old_uploads_file_of_gitlab_is_read() {
     let (_dir, origin) = fixture();
@@ -1903,8 +1909,8 @@ async fn an_old_uploads_file_of_gitlab_is_read() {
     let state = s.checked().await;
 
     assert_eq!(state.submission.load, Some(Load::Ready));
-    assert_eq!(s.times(since, GITLAB_DELETE_501), 1, "{:?}", s.calls(since));
-    assert!(state.submission.browser.is_empty());
+    assert_eq!(s.times(since, GITLAB_DELETE_501), 0, "{:?}", s.calls(since));
+    assert_eq!(browser_bodies(&state), ["Left behind"]);
     assert!(s.file()["publishing"].is_null(), "{}", s.file());
 }
 
@@ -1977,4 +1983,62 @@ async fn a_quit_after_the_submit_loses_the_summary_draft() {
     s.restart().await;
     let review_id = s.open_mr(482).await;
     assert_found(&s, review_id).await;
+}
+
+// E19 AC 118: the mark of an arrived review doesn't swallow a new comment that says the same.
+// GIVEN a review submitted with the summary "Sum", and GitHub loses the first comment after it
+// WHEN "Sum" is posted now, and then again
+// THEN the second one is posted, and the uploads file is empty
+#[tokio::test]
+async fn a_comment_like_the_summary_is_posted() {
+    let (_dir, origin) = fixture();
+    let github = github(&origin);
+    let lost = AtomicBool::new(false);
+    let server = server(&github, move |request, answer| {
+        if call(request) == POST_ISSUE && !lost.swap(true, Ordering::SeqCst) {
+            return closed();
+        }
+        answer(request)
+    });
+    let s = Session::start(&origin, server).await;
+    let review_id = s.open_mr(482).await;
+    s.check(review_id).await;
+    s.submit(review_id, "Sum", Verdict::Comment).await;
+    let since = s.mark();
+
+    s.comment_now(review_id, None, Anchor::General, "Sum");
+    let state = s.post_failed().await;
+    for job_id in state.posts.keys() {
+        s.core.send(UiMsg::DismissPost(*job_id));
+    }
+    s.comment_now(review_id, Some("Sum"), Anchor::General, "Sum");
+
+    wait_for(&s.core, |state| {
+        state.posts.is_empty() && drafts(state).is_empty() && settled(state)
+    })
+    .await;
+    assert_eq!(s.times(since, POST_ISSUE), 2, "{:?}", s.calls(since));
+    assert_eq!(s.file(), json!({ "ids": [] }));
+}
+
+// E19 AC 120: a summary that you wrote anew in the browser is not rever's.
+// GIVEN AC 124's refusal with the summary "Sum" and a line draft
+// AND the review then submitted in the browser with "Sum, after the fix"
+// WHEN checked
+// THEN the line draft is gone and "Sum" stays
+#[tokio::test]
+async fn a_summary_changed_in_the_browser_stays() {
+    let (_dir, origin) = fixture();
+    let github = github(&origin);
+    let s = Session::start(&origin, looks_open(&github)).await;
+    let review_id = s.open_mr(471).await;
+    s.keep(review_id, on_new("src/session.rs", 1), "One").await;
+    s.check(review_id).await;
+    s.submit(review_id, "Sum", Verdict::Approve).await;
+    let review = json!({ "event": "COMMENT", "body": "Sum, after the fix" });
+    mutate(&github, SUBMIT, review);
+
+    let state = s.check(review_id).await;
+
+    assert_eq!(draft_bodies(&state), ["Sum"]);
 }

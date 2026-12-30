@@ -188,6 +188,7 @@ pub(crate) async fn before_comment(
     http: &Http,
     call: &PostCall,
     draft: &Draft,
+    drafts: &[Draft],
     path: &Path,
 ) -> Result<(), Reply> {
     let mut uploads = store::load_uploads(path);
@@ -199,7 +200,7 @@ pub(crate) async fn before_comment(
         };
     }
     if http.forge() == Forge::GitHub {
-        return github_submit::before_comment(http, call, draft, uploads, path).await;
+        return github_submit::before_comment(http, call, draft, drafts, uploads, path).await;
     }
     match leftovers(http, call, draft, &mut uploads, path).await {
         Ok(None) => Ok(()),
@@ -212,6 +213,9 @@ async fn not_there(http: &Http, call: &PostCall, draft: &Draft) -> Result<(), Re
     let list = threads::load(http, &call.from.project, call.number, &call.diff_refs)
         .await
         .map_err(|text| (Outcome::Refused(text), None))?;
+    if list.me.is_none() {
+        return Err((Outcome::Refused(lacks("User: Read")), None));
+    }
     let found = arrivals(http.forge(), slice::from_ref(draft), &list, &mut Vec::new());
     if found.iter().any(Option::is_some) {
         return Err((Outcome::Done(None), Some(Ok(list))));
@@ -506,7 +510,7 @@ async fn publish(
     // after a 204 GitLab has removed what it posted
     if failure.is_some() {
         for &(draft_note_id, note) in &noted {
-            if note && holds(&left, draft_note_id) {
+            if note && unchanged(&published, &left, draft_note_id) {
                 match delete(&http, &notes, draft_note_id).await {
                     Ok(()) => left.retain(|entry| entry.draft_note_id != draft_note_id),
                     Err(_) => kept.push(draft_note_id),
@@ -531,9 +535,10 @@ async fn publish(
     uploads
         .said
         .retain(|&draft_note_id, _| holds(&left, draft_note_id));
-    for draft_note_id in kept {
-        if !uploads.ids.contains(&draft_note_id) {
-            uploads.ids.push(draft_note_id);
+    for entry in &left {
+        let draft_note_id = entry.draft_note_id;
+        if kept.contains(&draft_note_id) && !uploads.ids.contains(&draft_note_id) {
+            uploads.add(draft_note_id, entry.note.clone());
         }
     }
     uploads.publishing = None;
@@ -839,7 +844,7 @@ async fn end_mark(
     let (_, others) = notes_there(&mark, listed, list);
     let lost = lost(&mark, &others, listed);
     for (draft, note) in mark.browser.iter().zip(others) {
-        if note && holds(listed, draft.draft_note_id) {
+        if note && unchanged(&mark, listed, draft.draft_note_id) {
             remove(http, notes, uploads, listed, draft.draft_note_id, path).await?;
         }
     }
@@ -1089,6 +1094,26 @@ fn holds(listed: &[DraftNote], draft_note_id: u64) -> bool {
     listed
         .iter()
         .any(|entry| entry.draft_note_id == draft_note_id)
+}
+
+// still what was published, so deleting it loses nothing
+fn unchanged(mark: &Publishing, listed: &[DraftNote], draft_note_id: u64) -> bool {
+    let own = mark
+        .drafts
+        .iter()
+        .find(|(other, _)| *other == draft_note_id)
+        .map(|(_, carried)| outgoing(Forge::GitLab, &carried.draft));
+    let said = own.or_else(|| {
+        let mut browser = mark.browser.iter();
+        browser
+            .find(|draft| draft.draft_note_id == draft_note_id)
+            .map(|draft| draft.body.to_string())
+    });
+    said.is_some_and(|said| {
+        listed.iter().any(|entry| {
+            entry.draft_note_id == draft_note_id && trimmed(&entry.note) == trimmed(&said)
+        })
+    })
 }
 
 fn unseen(found: &[DraftNote], ids: &[u64]) -> bool {

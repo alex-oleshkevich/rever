@@ -141,6 +141,7 @@ async fn effects_task(
                 let history = call.history.clone();
                 let uploads = store::uploads_path(&dir, &repo, &history);
                 let submit = matches!(call.write, ForgeWrite::Submit { .. });
+                let kept = drafts.clone();
                 let saved = spawn_blocking(move || {
                     if submit {
                         store::save_submit(&dir, &repo, &history, &drafts)
@@ -167,7 +168,7 @@ async fn effects_task(
                 tokio::spawn(async move {
                     // one at a time, its read included: an older list must never arrive last
                     let _turn = posting.lock().await;
-                    let reply = post::run(call, git, tokens, uploads, answered).await;
+                    let reply = post::run(call, &kept, git, tokens, uploads, answered).await;
                     results.send(Msg::Posted(job_id, reply)).await.ok();
                 });
                 writes.push(answer);

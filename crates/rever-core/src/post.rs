@@ -28,6 +28,8 @@ const LISTED_PAUSE: Duration = Duration::from_secs(1);
 
 pub(crate) async fn run(
     call: PostCall,
+    // all of the review as saved, the one that goes included
+    drafts: &[Draft],
     git: Git,
     tokens: Tokens,
     uploads: PathBuf,
@@ -65,7 +67,7 @@ pub(crate) async fn run(
             let checked = if let ForgeWrite::Comment { draft, .. } = &call.write
                 && !matches!(draft.anchor, Anchor::Edit { .. })
             {
-                submit::before_comment(&http, &call, draft, &uploads).await
+                submit::before_comment(&http, &call, draft, drafts, &uploads).await
             } else {
                 Ok(())
             };

@@ -491,8 +491,7 @@ pub(crate) fn forge_done(
         ) => Vec::new(),
         Err(text) => {
             if review.loaded && about_host(&text) {
-                review.load = Load::Ready;
-                review.offline = Some(text.into());
+                state.hide_whitespace = review.went_offline(text);
             } else {
                 review.load = Load::Failed(text.into());
                 review.offline = None;
