@@ -25,8 +25,8 @@ pub use draft::{
     move_anchor,
 };
 pub use forge::{
-    DiffRefs, ForgeCall, ForgeProject, ForgeReply, Mr, MrGroups, MrList, project_path, reads_as_mr,
-    remote_name,
+    DiffRefs, ForgeCall, ForgeProject, ForgeReply, Mr, MrGroups, MrList, is_project_of,
+    project_path, reads_as_mr, remote_name,
 };
 pub use post::{
     ForgeWrite, Outcome, Post, PostCall, PostReply, PostState, arrivals, comparable, highest,

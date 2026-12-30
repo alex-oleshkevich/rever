@@ -472,6 +472,10 @@ fn links_are_resolved() {
         ("", None),
         ("https://x.example/\u{202e}", None),
         ("https://x.example/a b", None),
+        // E19 AC 123
+        ("https://x.example/a>b", None),
+        ("https://x.example/<a", None),
+        ("https://x.example/a`b", None),
     ];
 
     for (url, link) in cases {

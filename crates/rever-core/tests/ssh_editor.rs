@@ -2,6 +2,7 @@
 
 use std::{
     env, fs,
+    os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::Command,
     sync::Arc,
@@ -745,4 +746,41 @@ async fn a_kept_checkout_as_a_project_keeps_its_neighbours() {
         fs::read_to_string(dir.join("src/log.rs")).unwrap(),
         "mine\n"
     );
+}
+
+// E19 AC 123: what rever keeps of a private repository is private too.
+// GIVEN an MR of a server
+// WHEN a file is opened
+// THEN only you can enter rever's folder of checkouts there, and its state folder here
+#[tokio::test]
+async fn the_folders_of_rever_are_private() {
+    let mr = Mr::open().await;
+
+    mr.checkout().await;
+
+    let there = mr.sandbox.checkouts_dir().join(mr.sandbox.id());
+    for folder in [there, mr.sandbox.root.join("state")] {
+        let mode = fs::metadata(&folder).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700, "{folder:?}");
+    }
+}
+
+// E19 AC 123: a link of the MR that leads into the checkout of another.
+// GIVEN the checkout with beside.rs, a link to a file in the folder next to it
+// WHEN beside.rs is opened
+// THEN it is refused as one that leads out
+#[tokio::test]
+async fn a_link_to_another_checkout_is_refused() {
+    let mr = Mr::open().await;
+    let dir = mr.checkout().await;
+    let other = dir.with_file_name("7");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("theirs.rs"), "theirs\n").unwrap();
+    symlink("../7/theirs.rs", dir.join("beside.rs")).unwrap();
+
+    mr.session.edit("beside.rs", 1);
+
+    mr.session
+        .notice(|text| text == "Couldn't open in editor: beside.rs leads out of the checkout")
+        .await;
 }

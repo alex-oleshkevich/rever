@@ -447,6 +447,10 @@ fn distrusted(host: &str, stderr: &[u8]) -> Option<String> {
     let (_, rest) = stderr.split_once("detected dubious ownership in repository at '")?;
     // the path can hold a quote itself
     let (path, _) = rest.lines().next()?.rsplit_once('\'')?;
+    // `*` would trust every folder there
+    if !path.starts_with('/') {
+        return None;
+    }
     let path: String = display_lines(path).chars().take(ERROR_LIMIT).collect();
     let path = shlex::try_quote(&path).ok()?;
     Some(format!(

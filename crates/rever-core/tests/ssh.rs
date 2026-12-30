@@ -930,6 +930,11 @@ async fn a_refusal_of_the_server_has_its_text() {
         distrusted,
         "other doesn't trust this folder, which belongs to another user. If you do, run there: git config --global --add safe.directory \"/srv/it's\""
     );
+
+    // E19 AC 123: `*` would trust every folder there
+    sandbox.ssh.distrust("*");
+    let distrusted = session.open_failed(remote("third", &repo)).await;
+    assert!(!distrusted.contains("safe.directory"), "{distrusted}");
 }
 
 // E19 AC 26: a session that the user opens after a failure is found.

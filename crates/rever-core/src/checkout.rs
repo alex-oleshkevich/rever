@@ -1,7 +1,7 @@
 use std::{
     ffi::{OsStr, OsString},
     io, iter,
-    path::{Path, PathBuf},
+    path::{Component::ParentDir, Path, PathBuf},
     sync::Arc,
 };
 
@@ -36,6 +36,8 @@ const MARK: &str = "refs/worktree/rever";
 // below a server's HOME, then this computer's id
 const SERVER_CHECKOUTS: &str = ".local/state/rever/worktrees";
 const EXISTS: &str = r#"[ -e "$1/.git" ] && printf y; :"#;
+// a repository in a private folder has its checkout in one too
+const PRIVATE: &str = r#"umask 077; mkdir -p "$1" && chmod 700 "$1""#;
 // where it leads; nothing: it isn't there
 const RESOLVE: &str = r#"[ -d "$1" ] || exit 0; cd "$1" && pwd -P"#;
 // git's own lock on a worktree that it is still filling
@@ -104,6 +106,10 @@ impl Checkouts {
             self.discard_unmarked(cli, repo, &folder).await;
         }
 
+        if let Some(host) = &cli.host {
+            let dir = self.server_dir(host).await?;
+            host.shell(repo, PRIVATE, &[dir.into()], &[], None).await?;
+        }
         // twice forced: an entry whose folder was deleted would refuse, a foreign folder still does
         let mut args = argv(&["worktree", "add", "-f", "-f", "--quiet", "--detach"]);
         args.extend([server_path(&folder).into(), sha.into()]);
@@ -158,7 +164,11 @@ impl Checkouts {
         let Some((dir, resolved)) = self.roots(cli, repo).await else {
             return;
         };
-        let inside = |path: &Path| path.starts_with(&dir) || path.starts_with(&resolved);
+        // the server says the paths, and they are removed
+        let inside = |path: &Path| {
+            let below = |root: &PathBuf| path != root && path.starts_with(root);
+            (below(&dir) || below(&resolved)) && !path.components().any(|part| part == ParentDir)
+        };
         // a kept checkout opened as a project
         if inside(&server_path(repo)) || repo.canonicalize().is_ok_and(|repo| inside(&repo)) {
             return;

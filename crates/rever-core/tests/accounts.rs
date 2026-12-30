@@ -2342,6 +2342,7 @@ async fn a_locked_keyring_keeps_the_file_token() {
 // WHEN x.github.com and a.b.ghe.com are connected with an empty token
 // THEN the form says "Enter a token, or sign in with gh auth login"
 // AND gh didn't run
+// AND the same with a port (E19 AC 123)
 #[cfg(unix)]
 #[tokio::test]
 async fn gh_is_not_asked_for_a_host_it_reads_as_another() {
@@ -2351,7 +2352,12 @@ async fn gh_is_not_asked_for_a_host_it_reads_as_another() {
     fs::create_dir_all(&bin).unwrap();
     fake_gh(&bin, &format!("echo ran > '{}'\nexit 1", marker.display()));
 
-    for url in ["https://x.github.com", "https://a.b.ghe.com"] {
+    for url in [
+        "https://x.github.com",
+        "https://a.b.ghe.com",
+        "https://x.github.com:8443",
+        "https://a.b.ghe.com:8443",
+    ] {
         let core = start_in(root.path(), None, &bin);
         core.send(connect_github(url, ""));
         wait_check(

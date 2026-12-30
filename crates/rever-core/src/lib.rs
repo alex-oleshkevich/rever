@@ -22,14 +22,14 @@ mod tokens;
 
 use std::{
     ffi::OsString,
-    fs::{File, OpenOptions, TryLockError, create_dir_all},
+    fs::{File, OpenOptions, TryLockError},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
-use crate::{git::Git, runtime::Paths, tokens::Tokens};
+use crate::{git::Git, runtime::Paths, ssh::private_folder, tokens::Tokens};
 use etcetera::{BaseStrategy, HomeDirError, choose_base_strategy};
 use rever_model::{Msg, update};
 use tokio::{
@@ -81,7 +81,7 @@ impl CoreConfig {
             .state_dir()
             .unwrap_or_else(|| strategy.data_dir())
             .join("rever");
-        create_dir_all(&state_dir)?;
+        private_folder(&state_dir)?;
         Ok(CoreConfig {
             config_dir: strategy.config_dir().join("rever"),
             state_dir,
@@ -126,7 +126,8 @@ pub struct Core {
 
 impl Core {
     pub fn start(config: CoreConfig) -> Result<Core, StartError> {
-        create_dir_all(&config.state_dir)?;
+        // checkouts of private repositories, drafts and the log
+        private_folder(&config.state_dir)?;
         let lock_path = config.state_dir.join("rever.lock");
         let lock = OpenOptions::new()
             .create(true)

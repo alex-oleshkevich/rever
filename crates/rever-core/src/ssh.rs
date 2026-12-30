@@ -640,7 +640,7 @@ fn own_path(folder: &str) -> String {
     format!("ControlPath=\"{}/%C\"", folder.replace('%', "%%"))
 }
 
-fn private_folder(folder: &Path) -> io::Result<()> {
+pub(crate) fn private_folder(folder: &Path) -> io::Result<()> {
     fs::create_dir_all(folder)?;
     #[cfg(unix)]
     fs::set_permissions(folder, Permissions::from_mode(0o700))?;

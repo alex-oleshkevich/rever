@@ -211,6 +211,11 @@ pub fn project_path(path: &str) -> Option<&str> {
     (path.contains('/') && path.split('/').all(is_name)).then_some(path)
 }
 
+// GitHub has no groups below an owner
+pub fn is_project_of(forge: Forge, path: &str) -> bool {
+    forge != Forge::GitHub || path.matches('/').count() == 1
+}
+
 fn forge_project(remote: &Remote, account: &Account) -> Option<ForgeProject> {
     let address = address(account);
     let (path, ssh) = match remote_url(&remote.url)? {
@@ -222,9 +227,10 @@ fn forge_project(remote: &Remote, account: &Account) -> Option<ForgeProject> {
             (path, Some(remote.url.clone()))
         }
     };
+    let project = project_path(path).filter(|path| is_project_of(account.forge, path))?;
     Some(ForgeProject {
         account: account.clone(),
-        project: project_path(path)?.into(),
+        project: project.into(),
         ssh,
     })
 }

@@ -15,9 +15,10 @@ use crate::{spawn, ssh::Queue};
 const ON_SERVER: &str = r#"[ -e "$1" ] || { printf gone; exit; }
 w=${HOME%/}/.local/state/rever/worktrees
 w=$(cd "$w" 2>/dev/null && pwd -P) || w=/dev/null
-case $(pwd -P)/$1 in "$w"/*)
+p=$(pwd -P)
+case $p/$1 in "$w"/*)
   f=$(readlink -f -- "$1") || { printf out; exit; }
-  case $f in "$w"/*) ;; *) printf out; exit ;; esac
+  case $f in "$p"/*) ;; *) printf out; exit ;; esac
 esac
 printf %s "$PWD/$1""#;
 
@@ -51,7 +52,7 @@ async fn launch(
 ) -> Result<(), String> {
     let io_error = |error: io::Error| format!("Couldn't open in editor: {error}");
     let path = match &file.server {
-        None => here(file.repo.join(&*file.path), &file.checkouts_dir)?,
+        None => here(file)?,
         Some(server) => there(server, &file.repo, &file.path).await?,
     };
     let (program, argv) = candidates(visual.as_deref(), editor.as_deref())
@@ -92,12 +93,13 @@ async fn launch(
     Ok(())
 }
 
-fn here(path: PathBuf, checkouts_dir: &Path) -> Result<PathBuf, String> {
+fn here(file: &File) -> Result<PathBuf, String> {
+    let path = file.repo.join(&*file.path);
     if !path.exists() {
         return Err(not_on_disk(&path));
     }
     // the MR chooses where a link in its checkout points, maybe to a file of yours
-    if path.starts_with(checkouts_dir) && !stays_in(&path, checkouts_dir) {
+    if path.starts_with(&file.checkouts_dir) && !stays_in(&path, &file.repo) {
         return Err(leads_out(&path));
     }
     Ok(path)

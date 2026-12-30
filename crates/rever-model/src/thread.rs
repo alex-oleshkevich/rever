@@ -102,7 +102,9 @@ pub fn display_lines(text: &str) -> String {
 }
 
 pub fn link_url(project_url: &str, url: &str) -> Option<String> {
-    if url.contains(char::is_whitespace) || display_lines(url) != url {
+    // the last three would end the link that it is written into
+    let ends = |c: char| c.is_whitespace() || matches!(c, '<' | '>' | '`');
+    if url.contains(ends) || display_lines(url) != url {
         return None;
     }
 

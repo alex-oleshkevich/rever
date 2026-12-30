@@ -367,6 +367,11 @@ fn a_github_address_opens_the_pull_request() {
         assert_eq!(review(&state).target, mr_482(), "{text}");
     }
 
+    // E19 AC 123: GitHub has no groups, so this is no project of it
+    let mut state = ready("https://github.com/acme/group/api.git", true);
+    let effects = open_mr(&mut state, "#482");
+    assert!(forge_calls(&effects).is_empty(), "{effects:?}");
+
     let mut state = ready("https://github.com/wei/pull.git", true);
     open_mr(&mut state, "https://github.com/wei/pull/pull/5");
     assert_eq!(

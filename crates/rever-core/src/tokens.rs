@@ -75,8 +75,9 @@ impl Tokens {
 
     pub(crate) async fn ask_gh(&self, host: &str) -> Option<Secret> {
         // gh reads another *.github.com as github.com, and a.b.ghe.com as b.ghe.com
-        let tenant = host.strip_suffix(".ghe.com").unwrap_or_default();
-        if host.ends_with(".github.com") || tenant.contains('.') {
+        let name = host.split(':').next().unwrap_or(host);
+        let tenant = name.strip_suffix(".ghe.com").unwrap_or_default();
+        if name.ends_with(".github.com") || tenant.contains('.') {
             return None;
         }
 

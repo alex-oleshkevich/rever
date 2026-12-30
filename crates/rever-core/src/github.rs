@@ -8,7 +8,7 @@ use reqwest::{Method, StatusCode, Url, header::HeaderMap};
 use rever_model::{
     AccountError, Anchor, DiffRefs, Forge, ForgeWrite, LACKS_PERMISSION, LineRef, LineSide, Mr,
     MrInfo, MrState, Note, PostCall, Push, Spot, Thread, ThreadList, ThreadSource, display_lines,
-    outgoing, project_path,
+    is_project_of, outgoing, project_path,
 };
 use serde_json::{Value, json};
 use tokio::task::{JoinSet, spawn_blocking};
@@ -111,7 +111,9 @@ pub(crate) async fn pushes(
         return Ok(Vec::new());
     };
     // it goes into a request path
-    let repository = project_path(repository).ok_or_else(strange)?;
+    let repository = project_path(repository)
+        .filter(|path| is_project_of(Forge::GitHub, path))
+        .ok_or_else(strange)?;
 
     let mut url = http.url().clone();
     url.query_pairs_mut()
