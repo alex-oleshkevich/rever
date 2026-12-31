@@ -1,6 +1,6 @@
 ---
 name: work-loop
-description: How to carry a change from start to hand-back in rever. Group related tasks into batches, build and verify each batch together, lint and test what it touches, run the real app, fix findings, iterate at most three times, then stop for the user or ask for review. Use for every implementation task, bead or epic, before writing the first line and before saying anything is done.
+description: How to carry a change from start to hand-back in rever. Group related tasks into batches, build and verify each batch together, lint and test what it touches, run the real app, fix findings, iterate at most three times, then stop for the user or land it through a pull request. Use for every implementation task, bead or epic, before writing the first line and before saying anything is done.
 ---
 
 # Work loop
@@ -35,7 +35,7 @@ Every round runs all of these against the whole batch:
    streaming): measure against the frame budget in `PLAN.md` §8 before and after.
 4. **Security review** for every change to tokens, forges, ssh, git invocation, agents, MCP or
    rendering of remote text. Write the result to `var/reports/<epic>-security.md`: scope, each
-   finding with severity, `file:line`, the probe and its output, and its fix or bead.
+   finding with severity, `file:line`, the probe and its output, and its fix.
 5. **Record findings**: every failure, warning, wrong output, rough edge, or gap against the
    epic's acceptance criteria.
 
@@ -47,8 +47,8 @@ Fix every finding, then run step 3 again on the whole batch. **At most three rou
 
 - **Still failing after three rounds → stop.** Report what fails, what was tried each round and
   your best hypothesis. Wait for the user.
-- **Clean round → ask the user to review.** Report changed files, what each round found and
-  fixed, and the evidence from the final round (commands, output, screenshots). Do not close
-  beads or start the next batch until the user has reviewed.
+- **Clean round → land it** through a pull request per `AGENTS.md`, then report changed files,
+  what each round found and fixed, and the evidence from the final round (commands, output,
+  screenshots).
 - When the user asks "why", answer with concrete examples: the actual messages, inputs and
   outputs, before and after.

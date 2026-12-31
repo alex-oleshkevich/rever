@@ -28,6 +28,9 @@ lint-one crate:
 check-one crate:
     cargo clippy -p {{crate}} --lib -- -D warnings
 
+build:
+    cargo build --release --locked -p rever
+
 run *args:
     scripts/run.sh {{args}}
 
